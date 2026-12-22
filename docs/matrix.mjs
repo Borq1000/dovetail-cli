@@ -1,0 +1,13 @@
+import fs from 'node:fs'
+const lines=fs.readFileSync('mds/task.md','utf8').split(/\r?\n/)
+const status=JSON.parse(fs.readFileSync('docs/evidence.json','utf8'))
+let out='# Dovetail Code • состояние проекта\n\nЕдинственное ТЗ — [редакция 1.0](mds/task.md). Исходное состояние — только этот файл, без Git и исходников. Среда Windows, PowerShell, Node 22.16 и локальный Node 24.24, Docker Desktop. Выпуск 1.0 не подтверждён.\n\nДля продолжения см. [план](ROADMAP.md), [проверки](TEST_REPORT.md) и [ограничения](KNOWN_ISSUES.md). Обновлять docs/evidence.json и запускать node docs/matrix.mjs. Номер указывает на полный текст условия, включая все части абзаца.\n'
+let code=false
+for(let [i,line] of lines.entries()){
+ if(line.startsWith('```'))code=!code
+ if(code||!line||line.startsWith('```')||i<10||i>=378||/^\| (?:-|Команда|Пакет|Профиль |Группа |Сущность |Этап |ID )/.test(line))continue
+ if(line.startsWith('#')){out+='\n'+line+'\n\n| ТЗ | Требование | Статус и проверка |\n|---|---|---|\n';continue}
+ let label=line.replace(/^([> |-]+|\d+\. )/,'').replace(/\s*\|\s*/g,' · ').replace(/\s+/g,' ')
+ out+='| [L'+(i+1)+'](mds/task.md#L'+(i+1)+') | '+(label.length>160?label.slice(0,160).replaceAll('`','')+'…':label)+' | '+(status[i+1]||'Открыто')+' |\n'
+}
+fs.writeFileSync('STATUS.md',out)
