@@ -1,0 +1,139 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { Profile } from "./types.js";
+
+export class ProtocolError extends Error {}
+
+export function credential(p: Profile) {
+  if (!p.apiKeyEnv) return "";
+  const key = process.env[p.apiKeyEnv];
+  if (!key || /[\r\n]/.test(key))
+    throw new ProtocolError("Missing or invalid " + p.apiKeyEnv);
+  return key;
+}
+
+function retryMs(value: string | null) {
+  if (!value) return 300;
+  const ms = /^\d+$/.test(value)
+    ? 1000 * Number(value)
+    : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, ms) : 300;
+}
+
+// Never retry transport failures with unknown completion state. Only 429
+// explicitly rejects generation. 5xx retry is restricted to catalogue GETs.
+export async function request(
+  p: Profile,
+  suffix: string,
+  signal: AbortSignal,
+  body?: unknown,
+) {
+  const token = credential(p);
+  for (let i = 0; ; i++) {
+    let response: Response;
+    try {
+      response = await fetch(p.baseURL.replace(/\/+$/, "") + suffix, {
+        signal,
+        redirect: "manual",
+        method: body ? "POST" : "GET",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: "Bearer " + token } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw new ProtocolError(
+        signal.aborted
+          ? "Provider timeout or cancellation"
+          : "Network failure, result unknown",
+      );
+    }
+    if (response.ok) return response;
+    await response.body?.cancel();
+    const code = response.status;
+    const ms = retryMs(response.headers.get("retry-after"));
+    if (i === 0 && (code === 429 || (!body && code >= 500)) && ms <= 2000) {
+      await delay(ms, undefined, { signal });
+      continue;
+    }
+    const reason =
+      code === 401
+        ? "check API key"
+        : code === 403
+          ? "check account and model access"
+          : code === 429
+            ? "rate limited, retry after " + ms + " ms"
+            : code >= 300 && code < 400
+              ? "redirect refused"
+              : "provider request failed";
+    throw new ProtocolError("HTTP " + code + " " + reason);
+  }
+}
+
+async function* chunks(response: Response) {
+  if (!response.body) throw new ProtocolError("Empty response");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const reader = response.body.getReader();
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > 16 * 1024 * 1024)
+        throw new ProtocolError("Response too large");
+      yield decoder.decode(value, { stream: true });
+    }
+    yield decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+export async function readJson(response: Response) {
+  let text = "";
+  for await (const chunk of chunks(response)) text += chunk;
+  return JSON.parse(text);
+}
+
+export async function* frames(
+  response: Response,
+  mode: "sse" | "ndjson" | "json",
+) {
+  if (mode === "json") {
+    yield await readJson(response);
+    return;
+  }
+  let buffer = "",
+    data: string[] = [];
+  for await (const chunk of chunks(response)) {
+    buffer += chunk;
+    let start = 0,
+      end;
+    while ((end = buffer.indexOf("\n", start)) !== -1) {
+      const line = buffer.slice(start, end).replace(/\r$/, "");
+      start = end + 1;
+      if (mode === "ndjson") {
+        if (line.trim()) yield JSON.parse(line);
+      } else if (line === "") {
+        if (data.length) {
+          const value = data.join("\n");
+          data = [];
+          if (value.trim() === "[DONE]") {
+            yield null;
+            return;
+          }
+          const frame = JSON.parse(value);
+          if (!frame || typeof frame !== "object" || Array.isArray(frame))
+            throw new ProtocolError("Invalid event payload");
+          yield frame;
+        }
+      } else if (line.startsWith("data:"))
+        data.push(line.slice(5).replace(/^ /, ""));
+    }
+    buffer = buffer.slice(start);
+  }
+  if (mode === "ndjson" && buffer.trim()) yield JSON.parse(buffer);
+  else if (data.length || buffer.trim())
+    throw new ProtocolError("Truncated event");
+}

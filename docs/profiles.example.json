@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "defaultProfile": "ollama",
+  "profiles": {
+    "hetzner": {
+      "provider": "hetzner",
+      "protocol": "chat-completions",
+      "baseURL": "https://inference.hetzner.com/v1",
+      "apiKeyEnv": "HETZNER_INFERENCE_TOKEN",
+      "model": "zai-org/GLM-5.3",
+      "effort": "high"
+    },
+    "mistral": {
+      "provider": "mistral",
+      "protocol": "chat-completions",
+      "baseURL": "https://api.mistral.ai/v1",
+      "apiKeyEnv": "MISTRAL_API_KEY",
+      "model": "devstral-latest"
+    },
+    "openai": {
+      "provider": "openai",
+      "protocol": "responses",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "model": "gpt-4.1"
+    },
+    "zai": {
+      "provider": "zai",
+      "protocol": "chat-completions",
+      "baseURL": "https://api.z.ai/api/paas/v4",
+      "apiKeyEnv": "ZAI_API_KEY",
+      "model": "glm-5.3",
+      "capabilities": {
+        "streamingTools": "no"
+      }
+    },
+    "ollama": {
+      "provider": "ollama",
+      "protocol": "ollama",
+      "baseURL": "http://127.0.0.1:11434",
+      "model": "qwen3:8b"
+    },
+    "custom": {
+      "provider": "custom",
+      "protocol": "chat-completions",
+      "baseURL": "http://127.0.0.1:8080/v1",
+      "model": "local"
+    }
+  }
+}

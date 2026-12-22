@@ -1,0 +1,361 @@
+import fs from "node:fs";
+import { randomUUID, createHash } from "node:crypto";
+import { join, dirname, relative, isAbsolute } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createTwoFilesPatch } from "diff";
+import { safePath, redact } from "../security/path.js";
+
+export const sha = (s: string | Buffer) =>
+  createHash("sha256").update(s).digest("hex");
+export const MAX = 1048576;
+export type Version = { hash: string; mode: number } | null;
+export interface Change {
+  path: string;
+  rename?: string;
+  before: Version;
+  after: Version;
+}
+interface Transaction {
+  id: string;
+  changes: Change[];
+}
+interface History {
+  done: Transaction[];
+  redo: Transaction[];
+  points: string[];
+  pending?: { kind: "undo" | "redo" | "edit"; tx: Transaction };
+}
+const same = (a: Version, b: Version) =>
+  a?.hash === b?.hash && a?.mode === b?.mode;
+const reverse = (changes: Change[]) =>
+  changes
+    .toReversed()
+    .map(({ path, rename, before, after }) => ({
+      path: rename ?? path,
+      rename: rename ? path : undefined,
+      before: after,
+      after: before,
+    }));
+export function textFile(buf: Buffer) {
+  if (buf.length > MAX || buf.includes(0))
+    throw Error("Binary or oversized file");
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
+}
+export function normalize(root: string, path: string, write = false) {
+  if (
+    !path ||
+    (process.platform !== "win32" && path.includes("\\")) ||
+    isAbsolute(path) ||
+    /[\x00-\x1f]/.test(path) ||
+    path.split(/[\\/]/).includes("..")
+  )
+    throw Error("Use workspace-relative paths");
+  return (
+    relative(root, safePath(root, path, write)).replaceAll("\\", "/") || "."
+  );
+}
+export function current(root: string, path: string) {
+  const absolute = safePath(root, path);
+  let info: fs.Stats;
+  try {
+    info = fs.lstatSync(absolute);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT")
+      return { version: null, text: "" };
+    throw e;
+  }
+  if (!info.isFile() || info.nlink !== 1 || info.size > MAX)
+    throw Error("Unsafe or oversized file");
+  const fd = fs.openSync(
+    absolute,
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0),
+  );
+  try {
+    const stat = fs.fstatSync(fd);
+    if (
+      stat.size > MAX ||
+      !stat.isFile() ||
+      (info.dev !== 0 && stat.dev !== info.dev) ||
+      stat.ino !== info.ino ||
+      stat.nlink !== 1 ||
+      safePath(root, path) !== absolute
+    )
+      throw Error("File changed while opening");
+    const buf = Buffer.alloc(stat.size + 1);
+    const length = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (length !== stat.size) throw Error("File changed while reading");
+    const text = textFile(buf.subarray(0, length));
+    return { text, version: { hash: sha(text), mode: stat.mode & 0o777 } };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function preview(
+  path: string,
+  before: string | null,
+  after: string | null,
+) {
+  const patch = createTwoFilesPatch(
+    before === null ? "/dev/null" : "a/" + path,
+    after === null ? "/dev/null" : "b/" + path,
+    before ?? "",
+    after ?? "",
+    undefined,
+    undefined,
+    { timeout: 150 },
+  );
+  if (patch === undefined) throw Error("Diff too large");
+  return redact(patch);
+}
+
+function save(path: string, text: string) {
+  const tmp = path + "." + randomUUID();
+  try {
+    fs.writeFileSync(tmp, text, { flag: "wx", flush: true, mode: 0o600 });
+    fs.renameSync(tmp, path);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+export class Journal {
+  private folder: string;
+  private manifest: string;
+  constructor(
+    readonly root: string,
+    state: string,
+    session: string,
+  ) {
+    this.folder = join(state, "patches", sha(root), sha(session));
+    this.manifest = join(this.folder, "history.json");
+    fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+  }
+  history(): History {
+    return fs.existsSync(this.manifest)
+      ? JSON.parse(fs.readFileSync(this.manifest, "utf8"))
+      : { done: [], redo: [], points: [] };
+  }
+  lock<T>(fn: (h: History) => T) {
+    const db = new DatabaseSync(join(this.folder, "..", "writer.sqlite"));
+    try {
+      db.exec("PRAGMA busy_timeout=1000; BEGIN IMMEDIATE");
+      return fn(this.history());
+    } finally {
+      db.close();
+    }
+  }
+  private persist(h: History) {
+    save(this.manifest, JSON.stringify(h));
+  }
+  private content(v: Version) {
+    if (!v) return null;
+    const text = fs.readFileSync(join(this.folder, v.hash), "utf8");
+    if (sha(text) !== v.hash) throw Error("Invalid snapshot");
+    return text;
+  }
+  private check(path: string, expected: Version) {
+    const now = current(this.root, path);
+    if (!same(now.version, expected))
+      throw Error(
+        "Conflict: " + path + " changed; inspect /diff before retrying",
+      );
+    const dest = safePath(this.root, path, true);
+    if (expected && normalize(this.root, path, true) !== path)
+      throw Error("Conflict: path case changed");
+    return dest;
+  }
+  private write({ path, rename, before, after }: Change) {
+    const dest = this.check(path, before);
+    if (rename) {
+      if (
+        safePath(this.root, rename, true) !== dest ||
+        rename.toLowerCase() !== path.toLowerCase()
+      )
+        throw Error("Conflict: rename target changed");
+      fs.renameSync(dest, join(this.root, rename));
+      this.check(rename, after);
+      return;
+    }
+    if (!after) {
+      fs.unlinkSync(dest);
+    } else {
+      const bytes = this.content(after)!;
+      const tmp = join(dirname(dest), ".dovetail-" + randomUUID() + ".tmp");
+      fs.mkdirSync(dirname(dest), { recursive: true });
+      this.check(path, before);
+      const fd = fs.openSync(tmp, "wx", 0o600);
+      try {
+        try {
+          fs.writeFileSync(fd, bytes);
+          fs.fchmodSync(fd, after.mode);
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        this.check(path, before);
+        if (before) fs.renameSync(tmp, dest);
+        else {
+          fs.linkSync(tmp, dest);
+          fs.unlinkSync(tmp);
+        }
+      } finally {
+        if (fs.existsSync(tmp) && safePath(this.root, path, true) === dest)
+          fs.rmSync(tmp, { force: true });
+      }
+    }
+    this.check(path, after);
+  }
+  private finalize(h: History) {
+    const { tx, kind } = h.pending!;
+    if (kind === "undo") {
+      h.done.pop();
+      h.redo.push(tx);
+    } else {
+      if (kind === "redo") h.redo.pop();
+      else h.redo = [];
+      h.done.push(tx);
+    }
+    delete h.pending;
+    this.persist(h);
+  }
+  recover() {
+    return this.lock((h) => {
+      if (!h.pending) return "";
+      const { tx, kind } = h.pending;
+      const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
+      const report = changes.map(({ path, rename, before, after }) => {
+        const { version } = current(this.root, path);
+        return {
+          path,
+          state:
+            same(version, after) &&
+            (!rename || normalize(this.root, rename) === rename)
+              ? "applied"
+              : same(version, before) &&
+                  (!rename || normalize(this.root, path) === path)
+                ? "unchanged"
+                : "conflict",
+        };
+      });
+      if (report.every((item) => item.state === "applied")) this.finalize(h);
+      else {
+        for (let i = changes.length - 1; i >= 0; i--) {
+          if (report[i].state !== "applied") continue;
+          this.write(reverse([changes[i]])[0]);
+          report[i].state = "rolled back";
+        }
+        if (!report.some((item) => item.state === "conflict")) {
+          delete h.pending;
+          this.persist(h);
+        }
+      }
+      return JSON.stringify(report);
+    });
+  }
+  commit(
+    kind: "edit" | "undo" | "redo",
+    patch?: Change[],
+    blobs?: Map<string, string>,
+  ) {
+    return this.lock((h) => {
+      if (h.pending) throw Error("Pending patch: recover before writing");
+      const tx = patch
+        ? { id: randomUUID(), changes: patch }
+        : (kind === "undo" ? h.done : h.redo).at(-1);
+      if (!tx) throw Error("Nothing to " + kind);
+      const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
+      for (const c of changes) this.check(c.path, c.before);
+      for (const [hash, text] of blobs ?? [])
+        save(join(this.folder, hash), text);
+      for (const c of changes) {
+        this.content(c.before);
+        this.content(c.after);
+      }
+      h.pending = { kind, tx };
+      this.persist(h);
+      for (const c of changes) this.write(c);
+      this.finalize(h);
+      return JSON.stringify({
+        id: tx.id,
+        changes: changes.map((c) => ({
+          path: c.rename ?? c.path,
+          hash: c.after?.hash ?? null,
+        })),
+      });
+    });
+  }
+  previewHistory(kind: "undo" | "redo") {
+    const h = this.history();
+    if (h.pending) throw Error("Pending patch: recover before writing");
+    const tx = (kind === "undo" ? h.done : h.redo).at(-1);
+    if (!tx) throw Error("Nothing to " + kind);
+    const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
+    return (
+      tx.id +
+      "\n" +
+      changes
+        .map((c) => {
+          this.check(c.path, c.before);
+          return (
+            (c.before?.hash ?? "new") +
+            "\n" +
+            (c.rename
+              ? "Rename " + c.path + " → " + c.rename
+              : preview(c.path, this.content(c.before), this.content(c.after)))
+          );
+        })
+        .join("\n")
+    );
+  }
+  checkpoint() {
+    return this.lock((h) => {
+      const point = h.done.at(-1)?.id ?? "base";
+      h.points.push(point);
+      this.persist(h);
+      return point;
+    });
+  }
+  diff(path?: string) {
+    const h = this.history();
+    let result = "";
+    const last = new Map<string, Version>();
+    for (const tx of [...h.done, ...(h.pending ? [h.pending.tx] : [])]) {
+      for (const c of tx.changes) {
+        if (path && path !== c.path && path !== c.rename) continue;
+        if (c.rename) {
+          safePath(this.root, c.rename);
+          result +=
+            "Agent " + tx.id + "\nRename " + c.path + " → " + c.rename + "\n";
+          last.delete(c.path);
+          last.set(c.rename, c.after);
+          continue;
+        }
+        safePath(this.root, c.path);
+        if (last.has(c.path) && !same(last.get(c.path)!, c.before))
+          result +=
+            "External\n" +
+            preview(
+              c.path,
+              this.content(last.get(c.path)!),
+              this.content(c.before),
+            );
+        result +=
+          (tx === h.pending?.tx ? "Pending " : "Agent ") +
+          tx.id +
+          "\n" +
+          preview(c.path, this.content(c.before), this.content(c.after));
+        last.set(c.path, c.after);
+        if (result.length > 120000) return result.slice(0, 120000) + "\n…";
+      }
+    }
+    for (const [name, v] of last) {
+      const now = current(this.root, name);
+      if (!same(now.version, v))
+        result +=
+          "External\n" +
+          preview(name, this.content(v), now.version ? now.text : null);
+    }
+    return result;
+  }
+}

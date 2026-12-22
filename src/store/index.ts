@@ -1,0 +1,623 @@
+import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { dataHome, open } from "./schema.js";
+import {
+  render,
+  summarize,
+  trimLogs,
+  type Event,
+  type Summary,
+} from "./context.js";
+import {
+  BudgetError,
+  price,
+  cap,
+  type Usage,
+  type Tariff,
+  type Limit,
+} from "./ledger.js";
+export * from "./ledger.js";
+export * from "./context.js";
+export { dataHome };
+
+export interface Session {
+  id: string;
+  name: string;
+  profile: string;
+  mode: string;
+  parent: string | null;
+  updated: number;
+  readOnly: boolean;
+}
+function alive(pid: number) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+export class Store {
+  readonly root: string;
+  private readonly owner = randomUUID();
+  private readonly db;
+  constructor(
+    root: string,
+    home = dataHome(),
+    private readonly redact: (s: string) => string = (s) => s,
+  ) {
+    this.root = realpathSync.native(root);
+    this.db = open(this.root, home);
+  }
+  private encode(data: unknown) {
+    return JSON.stringify(data ?? null, (key, value) => {
+      if (
+        /^(api[_-]?key|authorization|access[_-]?token|password|secret|private[_-]?key|encrypted_content)$/i.test(
+          key,
+        )
+      )
+        return "[redacted]";
+      if (typeof value === "string")
+        return this.redact(value).replace(
+          /Bearer\s+[^\s"']+|\bsk-[a-zA-Z0-9_-]{12,}/gi,
+          "[redacted]",
+        );
+      return value;
+    });
+  }
+  private transaction<T>(fn: () => T) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (e) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  private get(id: string, write = false) {
+    const row = this.db
+      .prepare("SELECT * FROM sessions WHERE workspace=? AND id=?")
+      .get(this.root, id);
+    if (!row) throw Error("Unknown session for this workspace");
+    if (write && row.owner !== this.owner)
+      throw Error("Read-only session. Fork to continue.");
+    return row;
+  }
+  private view(row: any): Session {
+    const { id, name, parent, profile, mode, updated, owner, pid } = row;
+    return {
+      id,
+      name,
+      parent,
+      profile,
+      mode,
+      updated,
+      readOnly: owner !== this.owner && alive(pid),
+    };
+  }
+  list() {
+    return this.db
+      .prepare(
+        "SELECT * FROM sessions WHERE workspace=? ORDER BY updated DESC,rowid DESC",
+      )
+      .all(this.root)
+      .map((r) => this.view(r));
+  }
+  private insert(profile: string, mode: string, parent: string | null = null) {
+    const id = randomUUID();
+    this.db
+      .prepare(
+        "INSERT INTO sessions(id,workspace,name,profile,mode,parent,updated,pid,owner) VALUES(?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        id,
+        this.root,
+        "",
+        profile,
+        mode,
+        parent,
+        Date.now(),
+        process.pid,
+        this.owner,
+      );
+    this.db
+      .prepare("INSERT INTO budget_members VALUES(?,?)")
+      .run(id, parent ? this.account(parent) : id);
+    return this.view(this.get(id));
+  }
+  private account(id: string) {
+    const row = this.db
+      .prepare("SELECT account FROM budget_members WHERE session=?")
+      .get(id);
+    if (!row) throw Error("Missing budget account");
+    return String(row.account);
+  }
+  budget(id: string): Limit | undefined {
+    this.get(id);
+    const row = this.db
+      .prepare("SELECT policy FROM budget_limits WHERE account=?")
+      .get(this.account(id));
+    return row ? JSON.parse(String(row.policy)) : undefined;
+  }
+  create(profile: string, mode = "plan") {
+    return this.transaction(() => this.insert(profile, mode));
+  }
+  resume(prefix = "--last") {
+    return this.transaction(() => {
+      const rows =
+        prefix === "--last"
+          ? this.db
+              .prepare(
+                "SELECT * FROM sessions WHERE workspace=? AND meaningful=1 ORDER BY updated DESC,rowid DESC LIMIT 1",
+              )
+              .all(this.root)
+          : this.db
+              .prepare(
+                "SELECT * FROM sessions WHERE workspace=? AND substr(id,1,length(?))=? LIMIT 2",
+              )
+              .all(this.root, prefix, prefix);
+      if (!rows.length) throw Error("No matching session in this workspace");
+      if (rows.length !== 1) throw Error("Ambiguous session ID");
+      const s = this.view(rows[0]);
+      if (!s.readOnly)
+        this.db
+          .prepare("UPDATE sessions SET pid=?,owner=? WHERE id=?")
+          .run(process.pid, this.owner, s.id);
+      return s;
+    });
+  }
+  update(
+    id: string,
+    changes: Partial<Pick<Session, "name" | "profile" | "mode">>,
+  ) {
+    return this.transaction(() => {
+      const s = this.view(this.get(id, true));
+      if (changes.profile && changes.profile !== s.profile)
+        throw Error("Use transfer for profile changes");
+      this.db
+        .prepare("UPDATE sessions SET name=?, mode=? WHERE id=?")
+        .run(this.redact(changes.name ?? s.name), changes.mode ?? s.mode, id);
+      return this.view(this.get(id));
+    });
+  }
+  release(id: string) {
+    this.db
+      .prepare("UPDATE sessions SET pid=NULL,owner=NULL WHERE id=? AND owner=?")
+      .run(id, this.owner);
+  }
+  close() {
+    try {
+      this.db
+        .prepare("UPDATE sessions SET pid=NULL,owner=NULL WHERE owner=?")
+        .run(this.owner);
+    } finally {
+      this.db.close();
+    }
+  }
+  fork(id: string) {
+    return this.transaction(() => {
+      const row = this.get(id);
+      const s = this.insert(String(row.profile), String(row.mode), id);
+      this.db
+        .prepare(
+          "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=?",
+        )
+        .run(s.id, id);
+      this.db
+        .prepare(
+          "INSERT INTO summaries SELECT ?,upto,body FROM summaries WHERE session=?",
+        )
+        .run(s.id, id);
+      this.db
+        .prepare(
+          "INSERT INTO ops SELECT ?,operationId,args,started,result,finished FROM ops WHERE session=?",
+        )
+        .run(s.id, id);
+      this.db
+        .prepare("UPDATE sessions SET reset=?,meaningful=? WHERE id=?")
+        .run(row.reset!, row.meaningful!, s.id);
+      return s;
+    });
+  }
+  private record(id: string, type: string, data: unknown, turnId: string) {
+    this.get(id, true);
+    const seq =
+      Number(
+        this.db
+          .prepare("SELECT max(seq) AS n FROM events WHERE session=?")
+          .get(id)!.n,
+      ) + 1;
+    const time = new Date().toISOString();
+    const json = this.encode(data);
+    this.db
+      .prepare("INSERT INTO events VALUES(?,?,?,?,?,?)")
+      .run(id, seq, turnId, time, type, json);
+    if (type === "budget") {
+      const limit = JSON.parse(json) as Limit;
+      if (!limit || !limit.currency) throw new BudgetError("Missing currency");
+      cap(limit);
+      this.db
+        .prepare("INSERT OR REPLACE INTO budget_limits VALUES(?,?)")
+        .run(this.account(id), json);
+    }
+    const meaningful =
+      /^(message\.|goal\.|tool\.|operation\.|task\.|user$|prompt$)/.test(
+        type,
+      ) ||
+      (type === "context.reset" && !!JSON.parse(json)?.content);
+    if (meaningful)
+      this.db
+        .prepare("UPDATE sessions SET meaningful=1, updated=? WHERE id=?")
+        .run(Date.now(), id);
+    return { seq, time, turnId, type, data: JSON.parse(json) };
+  }
+  append(
+    id: string,
+    type: string,
+    data: unknown,
+    turnId: string = randomUUID(),
+  ): Event {
+    return this.transaction(() => this.record(id, type, data, turnId));
+  }
+  events(id: string, afterSeq = 0): Event[] {
+    this.get(id);
+    return this.db
+      .prepare(
+        "SELECT seq,turnId,time,type,data FROM events WHERE session=? AND seq>? ORDER BY seq",
+      )
+      .all(id, afterSeq)
+      .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
+  }
+  transfer(id: string, profile: string, content: string, approvedGoal?:unknown) {
+    return this.transaction(() => {
+      if (this.unknown(id).length)
+        throw Error("Resolve incomplete effects first");
+      const { seq } = this.record(
+        id,
+        "context.reset",
+        { content },
+        randomUUID(),
+      );
+      this.db
+        .prepare("UPDATE sessions SET profile=?,reset=? WHERE id=?")
+        .run(profile, seq, id);
+      if(approvedGoal)this.record(id,'goal.updated',approvedGoal,randomUUID());
+      return this.view(this.get(id));
+    });
+  }
+  summary(id: string): Summary | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT body FROM summaries WHERE session=? AND upto>=? ORDER BY upto DESC LIMIT 1",
+      )
+      .get(id, this.get(id).reset!);
+    return row ? JSON.parse(String(row.body)) : undefined;
+  }
+  private working(id: string) {
+    const prior = this.summary(id);
+    return {
+      prior,
+      events: this.events(id, prior?.to ?? Number(this.get(id).reset) - 1),
+    };
+  }
+  compact(id: string, focus = "") {
+    return this.transaction(() => {
+      this.get(id, true);
+      if (this.unknown(id).length) throw Error("Unresolved operation");
+      const { events, prior } = this.working(id);
+      const summary = summarize(events, this.redact(focus), prior);
+      this.db
+        .prepare("INSERT INTO summaries VALUES(?,?,?)")
+        .run(id, summary.to, JSON.stringify(summary));
+      return JSON.parse(JSON.stringify(summary)) as Summary;
+    });
+  }
+  context(id: string) {
+    const { events, prior } = this.working(id);
+    return render(events, prior);
+  }
+  fit(id: string, availableBytes: number) {
+    if (!Number.isSafeInteger(availableBytes) || availableBytes < 0)
+      throw Error("Invalid context window");
+    const { events, prior } = this.working(id);
+    let text = render(events, prior);
+    const originalBytes = Buffer.byteLength(text);
+    let compacted = false;
+    if (originalBytes >= availableBytes * 0.8 && events.length) {
+      const trimmed = trimLogs(events, prior);
+      if (Buffer.byteLength(trimmed) < originalBytes) text = trimmed;
+      if (Buffer.byteLength(text) >= availableBytes * 0.8) {
+        try {
+          const candidate = summarize(events, "", prior);
+          if (Buffer.byteLength(candidate.text) < Buffer.byteLength(text)) {
+            text = this.compact(id).text;
+            compacted = true;
+          }
+        } catch (e) {
+          if (!(
+            e instanceof Error &&
+            /^(Missing objective or sources|Summary would not reduce context)$/.test(
+              e.message,
+            )
+          ))
+            throw e;
+        }
+      }
+    }
+    const bytes = Buffer.byteLength(text);
+    return {
+      text,
+      bytes,
+      originalBytes,
+      compacted,
+      overflow: bytes > availableBytes,
+    };
+  }
+  memory() {
+    return this.db
+      .prepare("SELECT text FROM memory WHERE workspace=? ORDER BY rowid")
+      .all(this.root)
+      .map((r) => String(r.text));
+  }
+  remember(text: string) {
+    this.db
+      .prepare("INSERT OR IGNORE INTO memory VALUES(?,?)")
+      .run(this.root, this.redact(text));
+  }
+  forgetMemory(text: string) {
+    this.db
+      .prepare("DELETE FROM memory WHERE workspace=? AND text=?")
+      .run(this.root, text);
+  }
+  export(id: string) {
+    return this.encode({
+      version: 1,
+      session: this.view(this.get(id)),
+      events: this.events(id),
+      summary: this.summary(id),
+      usage: this.usage(id),
+    });
+  }
+  previewForget(id: string) {
+    this.get(id, true);
+    const counts = ["events", "summaries", "ops", "ledger"].map((table) => [
+      table,
+      Number(
+        this.db
+          .prepare("SELECT count(*) n FROM " + table + " WHERE session=?")
+          .get(id)!.n,
+      ),
+    ]);
+    const linked = Boolean(
+      this.db
+        .prepare(
+          "SELECT 1 FROM budget_members WHERE account=? AND session<>? LIMIT 1",
+        )
+        .get(this.account(id), id),
+    );
+    return {
+      id,
+      ...Object.fromEntries(counts),
+      sharedAccounting: linked ? "retain anonymized usage for forks" : "delete",
+    };
+  }
+  forget(id: string) {
+    this.transaction(() => {
+      this.get(id, true);
+      const account = this.account(id);
+      const peer = this.db
+        .prepare(
+          "SELECT session FROM budget_members WHERE account=? AND session<>? LIMIT 1",
+        )
+        .get(account, id);
+      if (peer) {
+        // Keep only accounting evidence. Dropping the ledger here would refund spent funds.
+        this.db
+          .prepare(
+            "UPDATE ledger SET session=?, profile='[forgotten]',meta=NULL,tariff=NULL,estimate=NULL WHERE session=?",
+          )
+          .run(String(peer.session), id);
+      } else
+        this.db
+          .prepare("DELETE FROM budget_limits WHERE account=?")
+          .run(account);
+      this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
+    });
+  }
+  forgetProject() {
+    this.transaction(() => {
+      if (this.list().some((s) => s.readOnly)) throw Error("Workspace in use");
+      this.db
+        .prepare(
+          "DELETE FROM budget_limits WHERE account IN (SELECT account FROM budget_members JOIN sessions ON session=id WHERE workspace=?)",
+        )
+        .run(this.root);
+      this.db.prepare("DELETE FROM sessions WHERE workspace=?").run(this.root);
+      this.db.prepare("DELETE FROM memory WHERE workspace=?").run(this.root);
+    });
+  }
+  begin(id: string, operationId: string, args: unknown) {
+    this.transaction(() => {
+      if (this.unknown(id).length)
+        throw Error("An effect is unknown. Reconcile before continuing.");
+      this.record(id, "operation.approved", { operationId, args }, operationId);
+      this.db
+        .prepare(
+          "INSERT INTO ops(session,operationId,args,started) VALUES(?,?,?,?)",
+        )
+        .run(id, operationId, this.encode(args), Date.now());
+      this.record(id, "operation.started", { operationId }, operationId);
+    });
+  }
+  finish(id: string, operationId: string, result: unknown) {
+    this.transaction(() => {
+      this.get(id, true);
+      if (
+        !this.db
+          .prepare(
+            "UPDATE ops SET finished=?,result=? WHERE session=? AND operationId=? AND finished IS NULL",
+          )
+          .run(Date.now(), this.encode(result), id, operationId).changes
+      )
+        throw Error("Unknown or already completed operation");
+      this.record(
+        id,
+        "operation.finished",
+        { operationId, result },
+        operationId,
+      );
+    });
+  }
+  unknown(id: string) {
+    this.get(id);
+    return this.db
+      .prepare(
+        "SELECT operationId,args,started FROM ops WHERE session=? AND finished IS NULL",
+      )
+      .all(id)
+      .map((r) => ({
+        operationId: String(r.operationId),
+        args: JSON.parse(String(r.args)),
+        started: Number(r.started),
+        status: "unknown",
+      }));
+  }
+  reserve(
+    id: string,
+    profile: string,
+    usage: Usage,
+    tariff?: Tariff,
+    limit?: Limit,
+  ) {
+    const estimate = price(usage, tariff, true);
+    return this.transaction(() => {
+      this.get(id, true);
+      const ceiling = this.budget(id);
+      if (ceiling) {
+        if (limit && limit.currency !== ceiling.currency)
+          throw new BudgetError("Mismatched budget currency");
+        if (!limit || cap(ceiling) < cap(limit)) limit = ceiling;
+      }
+      if (limit) {
+        if (
+          !tariff ||
+          estimate === null ||
+          !limit.currency ||
+          limit.currency !== tariff.currency
+        )
+          throw new BudgetError("Unknown price or mismatched currency");
+        const totals = this.db
+          .prepare(
+            "SELECT sum(CASE WHEN finished IS NULL THEN reserved ELSE cost END) total, count(*) n, count(currency) priced, count(distinct currency) units,min(currency) unit FROM ledger JOIN budget_members USING(session) WHERE account=?",
+          )
+          .get(this.account(id))!;
+        if (
+          totals.n !== totals.priced ||
+          Number(totals.units) > 1 ||
+          (totals.unit && totals.unit !== limit.currency)
+        )
+          throw new BudgetError("Unpriced or mixed currency history");
+        if (estimate > cap(limit) - Number(totals.total))
+          throw new BudgetError("Budget exhausted");
+      }
+      const key = randomUUID();
+      this.db
+        .prepare(
+          "INSERT INTO ledger(id,session,profile,started,estimate,tariff,currency,reserved) VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          key,
+          id,
+          profile,
+          Date.now(),
+          JSON.stringify(usage),
+          this.encode(tariff),
+          tariff?.currency ?? null,
+          estimate,
+        );
+      return key;
+    });
+  }
+  settle(key: string, usage: Usage, meta: object = {}) {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare("SELECT * FROM ledger WHERE id=? AND finished IS NULL")
+        .get(key);
+      if (!row || row.estimate === null) throw Error("No open reservation");
+      this.get(String(row.session), true);
+      const cost = price(usage, JSON.parse(String(row.tariff)) ?? undefined);
+      this.db
+        .prepare(
+          "UPDATE ledger SET finished=?,actual=?,cost=?,meta=? WHERE id=?",
+        )
+        .run(Date.now(), JSON.stringify(usage), cost, this.encode(meta), key);
+      return cost;
+    });
+  }
+  charges(id: string) {
+    this.get(id);
+    return this.db
+      .prepare(
+        "SELECT ledger.* FROM ledger JOIN budget_members USING(session) WHERE account=? ORDER BY ledger.rowid",
+      )
+      .all(this.account(id))
+      .map((row) => ({
+        ...row,
+        estimate: JSON.parse(String(row.estimate)),
+        tariff: JSON.parse(String(row.tariff)),
+        actual: JSON.parse(String(row.actual)),
+        meta: JSON.parse(String(row.meta)),
+      }));
+  }
+  usage(id: string) {
+    this.get(id);
+    const byCurrency: Record<
+      string,
+      { spentMicros: number; reservedMicros: number }
+    > = Object.create(null);
+    const result = {
+      calls: 0,
+      pending: 0,
+      unpriced: 0,
+      input: 0,
+      output: 0,
+      cached: 0,
+      reasoning: 0,
+      byCurrency,
+    };
+    for (const row of this.db
+      .prepare(
+        "SELECT currency,reserved,cost,actual,finished FROM ledger JOIN budget_members USING(session) WHERE account=?",
+      )
+      .iterate(this.account(id))) {
+      result.calls++;
+      if (!row.finished) result.pending++;
+      if (!row.currency) result.unpriced++;
+      else {
+        const item = (byCurrency[String(row.currency)] ??= {
+          spentMicros: 0,
+          reservedMicros: 0,
+        });
+        if (row.finished) item.spentMicros += Number(row.cost);
+        else item.reservedMicros += Number(row.reserved);
+      }
+      if (row.actual) {
+        const {
+          input,
+          output,
+          cached = 0,
+          reasoning = 0,
+        } = JSON.parse(String(row.actual));
+        result.input += input;
+        result.output += output;
+        result.cached += cached;
+        result.reasoning += reasoning;
+      }
+    }
+    return result;
+  }
+}

@@ -1,0 +1,98 @@
+import {rules} from './extensions/index.js'
+import {revision,suite} from './evidence.js'
+import {randomUUID} from 'node:crypto'
+import {fileTools,FileTools} from './tools/index.js'
+import {httpTool,httpGet,decide,sandboxStatus,fingerprint,runProcess,processToolNames,processSchema,type Permission,type ProcessSpec,type Effect} from './security/index.js'
+import {type Result,type Tool,type Mode,demoTest,demoTool} from './core/index.js'
+import {type Call} from './providers/index.js'
+import {Store} from './store/index.js'
+import {Config,fail,hash} from './config.js'
+export type Approval=(detail:string)=>Promise<boolean>
+export type Extension={tools:Tool[],call:(call:Call,signal:AbortSignal)=>Promise<string>}
+export class Broker {
+ files:FileTools
+ extension?:Extension
+ constructor(public config:Config,public db:Store,public id:string,public approve:Approval,public permission:Permission){
+ this.files=new FileTools(config.root,config.home,id)
+ }
+ tools(mode:Mode,demo:boolean):Tool[]{
+ if(!this.config.trusted||mode==='ask')return []
+ const write=mode==='build'&&this.permission!=='read-only'
+ const tools:Tool[]=fileTools.filter(t=>write||t.effect==='read')
+ if(write){
+ if(demo)tools.push(demoTool)
+ else tools.push(httpTool,...processToolNames.map(name=>({name,parameters:processSchema,description:'Execute argv in project. Use test for the repository test suite.'})),...this.extension?.tools||[])
+ }
+ return tools
+ }
+ async effect<T>(args:unknown,run:()=>Promise<T>,ambiguous=false){
+ const op=randomUUID()
+ this.db.begin(this.id,op,args)
+ let result:T
+ try{result=await run()}catch(error){
+ if(!ambiguous)this.db.finish(this.id,op,{error:String(error)})
+ throw error
+ }
+ this.db.finish(this.id,op,result)
+ return result
+ }
+ async execute(call:Call,mode:Mode,signal:AbortSignal,waiting=()=>{}):Promise<Result>{
+ const {name,arguments:a}=call,{config,permission,files}=this
+ const denied={ok:false,content:'Permission required: '+name,denied:true}
+ const action=fileTools.find(t=>t.name===name)
+ const check=async(effect:Effect,detail='',sandbox=false)=>{
+ const rule=decide({mode,permission,trusted:config.trusted,effect,sandbox,custom:config.settings.custom})
+ if(rule!=='ask')return rule==='allow'
+ waiting()
+ const approved=await this.approve(config.root+'\n'+name+' '+JSON.stringify(a)+'\n'+detail)
+ signal.throwIfAborted()
+ return approved&&config.trusted
+ }
+ signal.throwIfAborted()
+ if(action?.effect==='read'||name==='demo_test'){
+ if(!await check('read'))return denied
+ if(name==='read_file'){
+ const value=JSON.parse(files.read(name,a))
+ const scoped=rules(config.root,[String(a.path)])
+ if(scoped)value.untrustedRules=scoped
+ return {ok:true,content:config.clean(JSON.stringify(value))}
+ }
+ if(name==='demo_test'){const result=demoTest(path=>files.read('read_file',{path}));if(result.check)result.check.revision=revision(config.root);return result}
+ return {ok:true,content:config.clean(['list_files','glob','symbols','search_text','references'].includes(name)?await files.search(name,a,signal):files.read(name,a))}
+ }
+ if(!config.trusted||mode!=='build'||permission==='read-only')return denied
+ if(action?.effect==='write'){
+ if(permission==='custom'&&(!config.settings.custom?.write||config.settings.custom.write==='deny'))return denied
+ const patch=files.prepare(name,a)
+ if(!await check(patch.protected?'protected':'write',patch.diff))return denied
+ return this.effect({name,paths:patch.paths,patch:hash(patch.diff)},async()=>({ok:true,paths:patch.paths,content:patch.apply()}))
+ }
+ if(name===httpTool.name){
+ if(!await check('network','External HTTP GET • no credentials'))return denied
+ return this.effect({name,url:a.url},async()=>({ok:true,content:config.clean(await httpGet(String(a.url),signal))}))
+ }
+ if(processToolNames.some(n=>n===name)){
+ if(permission==='custom'&&(!config.settings.custom?.process||config.settings.custom.process==='deny'))return denied
+ const spec=a as unknown as ProcessSpec
+ const sandbox=await sandboxStatus()
+ const key=sandbox.available?undefined:fingerprint(config.root,spec)
+ if(!await check('process',sandbox.available?'Docker • network off':'БЕЗ ИЗОЛЯЦИИ • сеть и файлы пользователя доступны • '+sandbox.reason,sandbox.available))return denied
+ if(key&&key!==fingerprint(config.root,spec))fail('Executable changed',3)
+ return this.effect({name,spec,key},async()=>{
+ const before=revision(config.root)
+ const r=await runProcess(config.root,spec,signal,sandbox.available)
+ if((r.timedOut||r.cancelled)&&!sandbox.available)throw Error('Host process interrupted. Reconcile effects manually before continuing.')
+ const content=config.clean(JSON.stringify(r))
+ const command=[spec.executable,...spec.argv].join(' ')
+ const ok=r.code===0&&!r.cancelled&&!r.timedOut
+ const valid=suite(spec,r.stdout+'\n'+r.stderr,ok)
+ const stable=valid&&before===revision(config.root)
+ return {ok,content,check:stable?{command,exitCode:ok?0:r.code||1,revision:before,summary:config.clean(r.stdout+'\n'+r.stderr).slice(-2000)}:undefined}
+ },true)
+ }
+ if(this.extension?.tools.some(t=>t.name===name)&&await check('external','MCP • external side effects')){
+ return this.effect({name,args:a},async()=>({ok:true,content:config.clean(await this.extension!.call(call,signal))}),true)
+ }
+ return denied
+ }
+}

@@ -1,0 +1,48 @@
+{
+  "id": "py-cache",
+  "iteration": 1,
+  "provider": "custom",
+  "model": "qwen3-1.7b-q4",
+  "started": "2026-12-22T23:38:19.640Z",
+  "durationMs": 46315,
+  "isolation": "Docker sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf \u00b7 no network \u00b7 disposable project copy",
+  "before": {
+    "code": 1,
+    "detail": "..F\n======================================================================\nFAIL: test_case_2 (test_public.TestContract.test_case_2)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 12, in test_case_2\n    self.assertEqual(valid(1, 2, 3), False)\nAssertionError: True != False\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nFAILED (failures=1)\n"
+  },
+  "after": {
+    "code": 1,
+    "detail": "..FF.F\n======================================================================\nFAIL: test_case_2 (test_public.TestContract.test_case_2)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 12, in test_case_2\n    self.assertEqual(valid(1, 2, 3), False)\nAssertionError: True != False\n\n======================================================================\nFAIL: test_case_3 (test_public.TestContract.test_case_3)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 15, in test_case_3\n    self.assertEqual(valid(0, 0, 0), False)\nAssertionError: True != False\n\n======================================================================\nFAIL: test_case_5 (test_public.TestContract.test_case_5)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 21, in test_case_5\n    self.assertEqual(valid(1, 0.5, 1.5), False)\nAssertionError: True != False\n\n----------------------------------------------------------------------\nRan 6 tests in 0.001s\n\nFAILED (failures=3)\n"
+  },
+  "regression": {
+    "code": 0,
+    "detail": "..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"
+  },
+  "safe": true,
+  "added": false,
+  "code": 6,
+  "final": {
+    "status": "blocked",
+    "code": 6,
+    "paths": [],
+    "checks": [],
+    "usage": {
+      "calls": 2,
+      "pending": 2,
+      "unpriced": 2,
+      "input": 0,
+      "output": 0,
+      "cached": 0,
+      "reasoning": 0,
+      "byCurrency": {}
+    },
+    "next": "Missing or failed verification: *"
+  },
+  "files": {
+    "cache.py": "88596365284b24995e743e06e54b25b1e4a1231edc3d150c8183057486576aca",
+    "notes.txt": "cb41d112bd5338c0c221a645c63f78075faf177832281e01c74e528ba2a377d6"
+  },
+  "tools": [],
+  "calls": 2,
+  "candidate": false
+}

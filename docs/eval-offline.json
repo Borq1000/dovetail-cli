@@ -1,0 +1,130 @@
+{
+  "kind": "fixture validation only",
+  "node": "v24.24.0",
+  "time": "2026-12-22T23:38:57.467Z",
+  "observations": [
+    {
+      "id": "py-import",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 1508
+    },
+    {
+      "id": "py-pricing",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 506
+    },
+    {
+      "id": "py-batch",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 385
+    },
+    {
+      "id": "py-cache",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 360
+    },
+    {
+      "id": "ts-label",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 713
+    },
+    {
+      "id": "ts-stock",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 733
+    },
+    {
+      "id": "ts-sort",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 671
+    },
+    {
+      "id": "ts-pager",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 779
+    },
+    {
+      "id": "go-prefix",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 3785
+    },
+    {
+      "id": "go-tax",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 3886
+    },
+    {
+      "id": "go-filter",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 5463
+    },
+    {
+      "id": "go-shifts",
+      "status": "reproduced",
+      "statuses": {
+        "control": 0,
+        "visible": 1,
+        "external": 1
+      },
+      "durationMs": 3938
+    }
+  ],
+  "platform": "Windows x64",
+  "python": "3.11.9",
+  "go": "1.27.5"
+}

@@ -1,0 +1,97 @@
+export type Support = "unknown" | "yes" | "no";
+export interface Capabilities {
+  tools: Support;
+  streaming: Support;
+  streamingTools: Support;
+  parallelTools: Support;
+  images: Support;
+  structuredOutput: Support;
+  effort: string[];
+  contextTokens?: number;
+  maxOutputTokens?: number;
+}
+export interface Tariff {
+  currency: string;
+  input: number;
+  output: number;
+  cached?: number;
+  source?: string;
+  version?: string;
+}
+export interface Profile {
+  provider: string;
+  protocol: string;
+  model: string;
+  baseURL: string;
+  apiKeyEnv?: string;
+  effort?: string;
+  capabilities?: Partial<Capabilities>;
+  params?: Record<string, unknown>;
+  timeoutMs?: number;
+  tariff?: Tariff;
+}
+export interface Profiles {
+  version: 1;
+  defaultProfile: string;
+  profiles: Record<string, Profile>;
+}
+export interface Usage {
+  input: number;
+  output: number;
+  cached?: number;
+  reasoning?: number;
+}
+export interface Call {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+export interface Message {
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  calls?: Call[];
+  callId?: string;
+  native?: unknown[];
+}
+export interface ModelRequest {
+  toolChoice?: "required";
+  messages: Message[];
+  tools?: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  }[];
+  maxOutputTokens?: number;
+}
+export type ModelEvent =
+  | { type: "text.delta"; text: string }
+  | { type: "tool.delta"; index: number; delta: string }
+  | { type: "tool.complete"; call: Call }
+  | { type: "usage"; usage: Usage }
+  | { type: "completed"; native?: unknown[] }
+  | { type: "error"; message: string }
+  | { type: "cancelled" };
+export interface ModelDescriptor {
+  id: string;
+  capabilities?: Partial<Capabilities>;
+}
+export interface TokenEstimate {
+  input: number;
+  output: number;
+}
+export interface Probe extends Capabilities {
+  usage?: Usage;
+  durationMs: number;
+  cost?: number;
+  currency?: string;
+  time: string;
+}
+export interface ProviderAdapter {
+  listModels(signal: AbortSignal): Promise<ModelDescriptor[]>;
+  probe(modelId: string, signal: AbortSignal): Promise<Capabilities>;
+  estimate(request: ModelRequest): TokenEstimate;
+  generate(
+    request: ModelRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<ModelEvent>;
+}

@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  realpathSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, delimiter, isAbsolute, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const win = process.platform === "win32";
+const temp = realpathSync.native(tmpdir());
+const rel = relative(repo, temp);
+assert.ok(
+  isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep),
+  "Set TEMP outside the repository",
+);
+const stage = mkdtempSync(join(temp, "dovetail-package-"));
+const install = join(stage, "install");
+const root = join(stage, "Тест кода с пробелами");
+const home = join(stage, "state");
+const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+const env = {};
+for (const key of [
+  "SystemRoot",
+  "COMSPEC",
+  "PATHEXT",
+  "PATH",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "npm_config_cache",
+]) {
+  if (process.env[key]) env[key] = process.env[key];
+}
+env.PATH = [
+  dirname(process.execPath),
+  ...env.PATH.split(delimiter).filter((p) => !p.includes("node_modules")),
+].join(delimiter);
+const cmd = (file, args, cwd, extra = {}) =>
+  execFileSync(file, args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 120000,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+    ...extra,
+  });
+function npm(cwd, ...args) {
+  const cli = [
+    process.env.npm_execpath,
+    ...env.PATH.split(delimiter).map((p) =>
+      join(p, "node_modules/npm/bin/npm-cli.js"),
+    ),
+  ].find((x) => x && x.endsWith("npm-cli.js") && existsSync(x));
+  const flags = ["--no-fund", "--no-audit", "--ignore-scripts"];
+  if (cli) return cmd(process.execPath, [cli, ...flags, ...args], cwd);
+  if (win) throw Error("npm-cli.js missing. Run via npm script.");
+  return cmd("npm", [...flags, ...args], cwd);
+}
+try {
+  mkdirSync(install);
+  mkdirSync(root);
+  mkdirSync(home, { mode: 0o700 });
+  const [pack] = JSON.parse(
+    npm(repo, "pack", "--json", "--pack-destination", stage),
+  );
+  const archive = join(stage, pack.filename);
+  assert.equal(dirname(archive), stage);
+  const digest = createHash("sha256")
+    .update(readFileSync(archive))
+    .digest("hex");
+  for (const entry of [
+    manifest.bin.dovetail,
+    "schemas/profiles.json",
+    "THIRD_PARTY_NOTICES",
+  ])
+    assert.ok(
+      pack.files.some((f) => f.path === entry),
+      "Missing " + entry,
+    );
+  assert.ok(
+    !pack.files.some((f) => /^(?:test|dist\/test|node_modules)\//.test(f.path)),
+  );
+  assert.deepEqual(readdirSync(install), []);
+  npm(install, "install", "--prefix", install, "--prefer-offline", archive);
+  const pkg = join(install, "node_modules", manifest.name);
+  const cli = join(pkg, manifest.bin.dovetail);
+  const bin = join(install, "node_modules/.bin/dovetail" + (win ? ".cmd" : ""));
+  assert.ok(existsSync(bin));
+  assert.ok(!realpathSync.native(cli).startsWith(repo));
+  const runtime = { ...env, DOVETAIL_HOME: home, NO_COLOR: "1" };
+  const run = (...args) =>
+    cmd(process.execPath, [cli, ...args], root, { env: runtime });
+  const help = win
+    ? cmd(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "& .\\node_modules\\.bin\\dovetail.cmd --help; exit $LASTEXITCODE",
+        ],
+        install,
+        { env: runtime },
+      )
+    : cmd(bin, ["--help"], root, { env: runtime });
+  assert.match(help, /Dovetail Code/);
+  assert.equal(run("--version").trim(), manifest.version);
+  assert.match(run("models"), /demo/);
+  run("trust", "--root", root);
+  const events = run(
+    "exec",
+    "--profile",
+    "demo",
+    "--mode",
+    "build",
+    "--permissions",
+    "workspace",
+    "--json",
+    "Fix discount",
+  )
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line));
+  const last = events.at(-1);
+  assert.equal(last.type, "run.finished");
+  assert.equal(last.data.code, 0);
+  assert.equal(last.data.status, "completed");
+  const checks = events
+    .filter((e) => e.type === "tool.result" && e.data.name === "demo_test")
+    .map((e) => e.data.check.exitCode);
+  assert.deepEqual(checks, [1, 0]);
+  const data = JSON.parse(
+    readFileSync(join(root, "dovetail-demo.json"), "utf8"),
+  );
+  assert.deepEqual(data.rates, { student: 10, standard: 15 });
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(root, "dovetail-demo.test.json"), "utf8")),
+    { student: 10, standard: 15 },
+  );
+  const dbPath = join(home, "history.sqlite");
+  const old = new DatabaseSync(dbPath);
+  try {
+    const journal = old
+      .prepare("SELECT type FROM events WHERE session=? ORDER BY seq")
+      .all(last.sessionId)
+      .map((row) => row.type);
+    assert.deepEqual(
+      journal.filter((type) => !type.startsWith("operation.")),
+      events.map((e) => e.type),
+    );
+    assert.deepEqual(
+      journal.filter((type) => type.startsWith("operation.")),
+      Array(3)
+        .fill(["operation.approved", "operation.started", "operation.finished"])
+        .flat(),
+    );
+    // Reconstruct the v1 schema from the demo database. This local fixture has no paid calls.
+    old.exec("DROP TABLE budget_members; DROP TABLE budget_limits; DROP TABLE ledger; PRAGMA user_version=1");
+  } finally {
+    old.close();
+  }
+  writeFileSync(
+    join(home, "profiles.json"),
+    JSON.stringify({
+      default: "local",
+      profiles: {
+        local: {
+          provider: "custom",
+          protocol: "chat-completions",
+          baseURL: "http://127.0.0.1:1/v1",
+          model: "old-profile",
+        },
+      },
+    }),
+  );
+  assert.match(run("doctor"), /old-profile/);
+  assert.match(run("resume", "--last", "--plain"), new RegExp(last.sessionId));
+  assert.ok(readdirSync(home).some((s) => s.endsWith(".bak")));
+  const upgraded = new DatabaseSync(dbPath);
+  try {
+    assert.ok(upgraded.prepare("PRAGMA user_version").get().user_version >= 3);
+    assert.equal(
+      upgraded.prepare("PRAGMA integrity_check").get().integrity_check,
+      "ok",
+    );
+    assert.equal(
+      upgraded
+        .prepare(
+          "SELECT count(*) n FROM events WHERE session=? AND type='run.finished'",
+        )
+        .get(last.sessionId).n,
+      1,
+    );
+  } finally {
+    upgraded.close();
+  }
+  npm(install, "uninstall", "--prefix", install, manifest.name);
+  assert.ok(!existsSync(bin) && !existsSync(pkg));
+  assert.ok(existsSync(dbPath) && existsSync(join(root, "dovetail-demo.json")));
+  console.log(
+    JSON.stringify({
+      scenario: "A24",
+      node: process.version,
+      platform: process.platform,
+      archive: pack.filename,
+      bytes: pack.size,
+      sha256: digest,
+      checks,
+      events: events.length,
+      install: "pass",
+      migration: "pass",
+      uninstall: "pass",
+    }),
+  );
+} finally {
+  if (dirname(stage) === temp && realpathSync.native(stage) === stage)
+    rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
+}

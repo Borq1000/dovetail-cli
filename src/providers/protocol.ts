@@ -1,0 +1,346 @@
+import { randomUUID, createHash } from "node:crypto";
+import type {
+  Call,
+  Profile,
+  ModelRequest,
+  ModelEvent,
+  Usage,
+} from "./types.js";
+import { ProtocolError, frames, credential, request } from "./transport.js";
+import { capabilities } from "./config.js";
+
+export function scope(p: Profile) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        p.provider,
+        p.baseURL,
+        p.protocol,
+        p.model,
+        credential(p),
+      ]),
+    )
+    .digest("hex");
+}
+
+function ensure(valid: unknown): asserts valid {
+  if (!valid)
+    throw new ProtocolError("Malformed or ambiguous provider response");
+}
+
+function messages(p: Profile, r: ModelRequest) {
+  const pending = new Map<string, string>();
+  const encoded: unknown[] = [];
+  for (const m of r.messages) {
+    if (m.role === "tool") {
+      const id = m.callId && pending.get(m.callId);
+      ensure(id);
+      pending.delete(m.callId!);
+      encoded.push(
+        p.protocol === "responses"
+          ? { type: "function_call_output", call_id: id, output: m.content }
+          : p.protocol === "ollama"
+            ? { role: "tool", tool_name: id, content: m.content }
+            : { role: "tool", tool_call_id: id, content: m.content },
+      );
+      continue;
+    }
+    ensure(!pending.size);
+    if (m.role === "assistant" && m.calls?.length) {
+      const packet = m.native?.[0] as {
+        scope: string;
+        items: unknown[];
+        ids: string[];
+      };
+      ensure(
+        packet?.scope === scope(p) && packet.ids.length === m.calls.length,
+      );
+      m.calls.forEach((c, i) => pending.set(c.id, packet.ids[i]));
+      encoded.push(...packet.items);
+    } else encoded.push({ role: m.role, content: m.content });
+  }
+  ensure(!pending.size);
+  return encoded;
+}
+
+export function prepare(p: Profile, r: ModelRequest) {
+  const cap = capabilities(p);
+  const input = messages(p, r);
+  const tools =
+    cap.tools === "no" || !r.tools?.length
+      ? undefined
+      : r.tools.map(({ name, description, parameters }) => ({
+          name,
+          description,
+          parameters,
+        }));
+  const stream =
+    cap.streaming !== "no" && (!tools || cap.streamingTools !== "no");
+  const base = { model: p.model, stream };
+  const limit = Math.min(
+    r.maxOutputTokens ?? 2048,
+    cap.maxOutputTokens ?? Infinity,
+  );
+  ensure(Number.isSafeInteger(limit) && limit > 0);
+  if (p.protocol === "responses")
+    return {
+      suffix: "/responses",
+      body: {
+        ...p.params,
+        ...base,
+        store: false,
+        input,
+        include: ["reasoning.encrypted_content"],
+        reasoning: p.effort ? { effort: p.effort } : undefined,
+        max_output_tokens: limit,
+        tools: tools?.map((t) => ({ type: "function", ...t, strict: false })),
+      },
+    };
+  const chat = {
+    ...base,
+    messages: input,
+    tools: tools?.map((t) => ({ type: "function", function: t })),
+  };
+  if (p.protocol === "ollama")
+    return {
+      suffix: "/api/chat",
+      body: { ...chat, options: { ...p.params, num_predict: limit } },
+    };
+  return {
+    suffix: "/chat/completions",
+    body: {
+      ...p.params,
+      ...chat,
+      reasoning_effort: p.effort,
+      ...(p.provider === "openai"
+        ? { store: false, max_completion_tokens: limit }
+        : { max_tokens: limit }),
+      tool_choice:
+        p.provider === "custom" && tools && r.toolChoice === "required"
+          ? "required"
+          : undefined,
+      stream_options:
+        stream && ["openai", "hetzner"].includes(p.provider)
+          ? { include_usage: true }
+          : undefined,
+    },
+  };
+}
+
+function normalize(u: any): Usage | undefined {
+  if (!u) return;
+  const input = u.input_tokens ?? u.prompt_tokens ?? u.prompt_eval_count;
+  const output = u.output_tokens ?? u.completion_tokens ?? u.eval_count;
+  if (input == null || output == null) return;
+  const cached =
+    u.input_tokens_details?.cached_tokens ??
+    u.prompt_tokens_details?.cached_tokens ??
+    0;
+  const reasoning =
+    u.output_tokens_details?.reasoning_tokens ??
+    u.completion_tokens_details?.reasoning_tokens ??
+    0;
+  ensure(
+    [input, output, cached, reasoning].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    ) &&
+      cached <= input &&
+      reasoning <= output,
+  );
+  return { input, output, cached, reasoning };
+}
+
+type Part = { name: string; args: string; id: string };
+export async function* generate(
+  p: Profile,
+  r: ModelRequest,
+  external: AbortSignal,
+): AsyncGenerator<ModelEvent> {
+  const signal = AbortSignal.any([
+    external,
+    AbortSignal.timeout(p.timeoutMs ?? 120000),
+  ]);
+  let usage: Usage | undefined;
+  try {
+    signal.throwIfAborted();
+    const { suffix, body } = prepare(p, r);
+    const response = await request(p, suffix, signal, body);
+    const ollama = p.protocol === "ollama",
+      responses = p.protocol === "responses";
+    const json =
+      !body.stream ||
+      response.headers.get("content-type")?.split(";")[0] ===
+        "application/json";
+    const parts = new Map<number, Part>();
+    let items: unknown[] = [],
+      text = "",
+      thinking = "",
+      finished = false,
+      done = json;
+    for await (const frame of frames(
+      response,
+      json ? "json" : ollama ? "ndjson" : "sse",
+    )) {
+      signal.throwIfAborted();
+      if (frame === null) {
+        done = true;
+        break;
+      }
+      ensure(!frame.error);
+      let delta = "";
+      if (responses) {
+        if (frame.type === "response.output_text.delta") delta = frame.delta;
+        if (frame.type === "response.function_call_arguments.delta") {
+          yield {
+            type: "tool.delta",
+            index: frame.output_index,
+            delta: frame.delta,
+          };
+        }
+        if (frame.type === "response.completed" || json) {
+          const result = json ? frame : frame.response;
+          usage = normalize(result.usage);
+          ensure(result.status === "completed" && Array.isArray(result.output));
+          items = result.output;
+          for (const item of result.output) {
+            if (item.type === "function_call") {
+              ensure(!item.status || item.status === "completed");
+              parts.set(parts.size, {
+                name: item.name,
+                id: item.call_id,
+                args: item.arguments,
+              });
+            }
+            if (item.type === "message" && !text)
+              for (const block of item.content)
+                delta += block.text ?? block.refusal ?? "";
+          }
+          finished = done = true;
+        } else
+          ensure(
+            !["response.failed", "response.incomplete", "error"].includes(
+              frame.type,
+            ),
+          );
+      } else {
+        const choices = frame.choices;
+        if (!ollama) {
+          usage = normalize(frame.usage) ?? usage;
+          ensure(Array.isArray(choices) && choices.length <= 1);
+          if (!choices.length) continue;
+        }
+        ensure(!finished);
+        const choice = ollama ? frame : choices[0];
+        ensure(choice.index == null || choice.index === 0);
+        const m = choice.message ?? choice.delta ?? {};
+        delta = Array.isArray(m.content)
+          ? m.content
+              .filter((b: any) => b.type === "text")
+              .map((b: any) => b.text)
+              .join("")
+          : (m.content ?? "");
+        if (ollama) thinking += m.thinking ?? "";
+        const calls = m.tool_calls ?? [];
+        ensure(Array.isArray(calls));
+        for (const [i, t] of calls.entries()) {
+          const index = ollama ? parts.size : (t.index ?? (json ? i : 0));
+          ensure(Number.isSafeInteger(index) && index >= 0 && index < 128);
+          const part = parts.get(index) ?? { name: "", args: "", id: "" };
+          if (t.id) {
+            ensure(!part.id || part.id === t.id);
+            part.id = t.id;
+          }
+          const f = t.function;
+          ensure(f);
+          if (f.name) {
+            ensure(!part.name || part.name === f.name);
+            part.name = f.name;
+          }
+          const arg =
+            typeof f.arguments === "string"
+              ? f.arguments
+              : JSON.stringify(f.arguments ?? "");
+          if (f.arguments != null) {
+            part.args += arg;
+            yield { type: "tool.delta", index, delta: arg };
+          }
+          parts.set(index, part);
+        }
+        if (ollama && frame.done) {
+          usage = normalize(frame);
+          ensure(!frame.done_reason || frame.done_reason === "stop");
+          finished = done = true;
+        } else if (choice.finish_reason) {
+          ensure(["stop", "tool_calls"].includes(choice.finish_reason));
+          ensure(choice.finish_reason !== "tool_calls" || parts.size);
+          finished = true;
+        }
+      }
+      ensure(typeof delta === "string");
+      if (delta) {
+        text += delta;
+        yield { type: "text.delta", text: delta };
+      }
+      if (finished && (ollama || responses)) break;
+    }
+    signal.throwIfAborted();
+    if (!finished || !done)
+      throw new ProtocolError("Incomplete provider stream");
+    const ids: string[] = [],
+      calls: Call[] = [];
+    for (const [i, part] of [...parts].sort(([a], [b]) => a - b)) {
+      const id = ollama ? part.name : part.id;
+      ensure(
+        i === calls.length &&
+          typeof id === "string" &&
+          id &&
+          !ids.includes(id) &&
+          typeof part.args === "string",
+      );
+      ensure(body.tools && r.tools?.some((t) => t.name === part.name));
+      const args = JSON.parse(part.args);
+      ensure(args && typeof args === "object" && !Array.isArray(args));
+      ids.push(id);
+      calls.push({ id: randomUUID(), name: part.name, arguments: args });
+    }
+    ensure(calls.length || text);
+    if (!responses)
+      items = [
+        {
+          role: "assistant",
+          content: text,
+          ...(thinking ? { thinking } : {}),
+          tool_calls: calls.map((c, i) =>
+            ollama
+              ? { function: { name: c.name, arguments: c.arguments } }
+              : {
+                  type: "function",
+                  id: ids[i],
+                  function: {
+                    name: c.name,
+                    arguments: JSON.stringify(c.arguments),
+                  },
+                },
+          ),
+        },
+      ];
+    if (usage) yield { type: "usage", usage };
+    for (const call of calls) yield { type: "tool.complete", call };
+    yield {
+      type: "completed",
+      ...(calls.length ? { native: [{ scope: scope(p), items, ids }] } : {}),
+    };
+  } catch (e) {
+    if (usage) yield { type: "usage", usage };
+    if (external.aborted) yield { type: "cancelled" };
+    else
+      yield {
+        type: "error",
+        message: signal.aborted
+          ? "Provider timeout"
+          : e instanceof ProtocolError
+            ? e.message
+            : "Invalid provider response or broken transport",
+      };
+  }
+}

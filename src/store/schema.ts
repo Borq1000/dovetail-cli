@@ -1,0 +1,116 @@
+import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { join, relative, isAbsolute, sep } from "node:path";
+import { homedir } from "node:os";
+
+export function dataHome() {
+  return process.platform === "win32"
+    ? join(
+        process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"),
+        "Dovetail",
+      )
+    : join(
+        process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
+        "dovetail",
+      );
+}
+
+const schema = [
+  `CREATE TABLE sessions(
+ id TEXT PRIMARY KEY, workspace TEXT NOT NULL, profile TEXT, mode TEXT,
+ name TEXT, parent TEXT REFERENCES sessions(id) ON DELETE SET NULL, updated INTEGER,
+ pid INTEGER, owner TEXT, meaningful INTEGER DEFAULT 0, reset INTEGER DEFAULT 0
+);
+CREATE INDEX recent ON sessions(workspace,updated DESC);
+CREATE TABLE events(
+ session TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+ seq INTEGER, turnId TEXT, time TEXT, type TEXT, data TEXT,
+ PRIMARY KEY(session,seq)
+);
+CREATE TABLE ops(
+ session TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+ operationId TEXT, args TEXT, started INTEGER, result TEXT, finished INTEGER,
+ PRIMARY KEY(session,operationId)
+);
+CREATE TABLE summaries(
+ session TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+ upto INTEGER, body TEXT, PRIMARY KEY(session,upto)
+);
+CREATE TABLE memory(workspace TEXT, text TEXT, PRIMARY KEY(workspace,text));`,
+  `CREATE TABLE ledger(
+ id TEXT PRIMARY KEY, session TEXT REFERENCES sessions(id) ON DELETE CASCADE, profile TEXT,
+ started INTEGER, estimate TEXT, tariff TEXT, currency TEXT, reserved INTEGER,
+ finished INTEGER, actual TEXT, cost INTEGER, meta TEXT
+);
+CREATE INDEX account ON ledger(session);`,
+  `CREATE TABLE IF NOT EXISTS budget_members (
+ session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+ account TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS family ON budget_members(account);
+WITH RECURSIVE tree(session,account) AS (
+ SELECT id,id FROM sessions WHERE parent IS NULL
+ UNION ALL
+ SELECT s.id,t.account FROM sessions s JOIN tree t ON s.parent=t.session
+)
+INSERT OR IGNORE INTO budget_members SELECT * FROM tree;
+CREATE TABLE IF NOT EXISTS budget_limits (account TEXT PRIMARY KEY, policy TEXT NOT NULL);
+INSERT OR IGNORE INTO budget_limits
+ SELECT account, data FROM events JOIN budget_members USING(session)
+ WHERE type='budget' ORDER BY time DESC, seq DESC;`,
+];
+
+export function open(root: string, home: string) {
+  let path = ":memory:";
+  if (home !== path) {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const canonical = realpathSync.native(home);
+    const rel = relative(root, canonical);
+    if (!(rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)))
+      throw Error("Storage must be outside workspace");
+    if (
+      process.platform !== "win32" &&
+      (lstatSync(canonical).mode & 0o077) !== 0
+    )
+      throw Error("Use a private state directory with mode 0700");
+    path = join(canonical, "history.sqlite");
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      const st = lstatSync(path + suffix, { throwIfNoEntry: false });
+      if (st && (!st.isFile() || st.nlink !== 1))
+        throw Error("Unsafe database path");
+    }
+  }
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(
+      "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL",
+    );
+    if (path !== ":memory:") {
+      if (process.platform !== "win32") chmodSync(path, 0o600);
+      db.exec("PRAGMA journal_mode=WAL");
+    }
+    const version = () =>
+      Number(db.prepare("PRAGMA user_version").get()!.user_version);
+    const initial = version();
+    if (initial > schema.length) throw Error("A newer Dovetail is required");
+    if (initial < schema.length) {
+      if (initial && path !== ":memory:")
+        db.prepare("VACUUM INTO ?").run(
+          path + ".v" + initial + "." + randomUUID() + ".bak",
+        );
+      db.exec("BEGIN IMMEDIATE");
+      for (let i = version(); i < schema.length; i++) {
+        db.exec(schema[i]!);
+        db.exec("PRAGMA user_version=" + (i + 1));
+      }
+      db.exec("COMMIT");
+    }
+    if (db.prepare("PRAGMA quick_check(1)").get()?.quick_check !== "ok")
+      throw Error("Database recovery check failed");
+    return db;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+}

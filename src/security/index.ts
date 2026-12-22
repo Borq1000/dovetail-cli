@@ -1,0 +1,40 @@
+﻿export * from "./path.js";
+export * from "./process.js";
+export type Permission = "read-only" | "ask" | "workspace" | "custom";
+export type Effect =
+  "read" | "write" | "protected" | "process" | "network" | "external";
+export type Decision = "allow" | "ask" | "deny";
+export interface Policy {
+  mode: string;
+  permission: Permission;
+  trusted: boolean;
+  effect: Effect;
+  sandbox: boolean;
+  custom?: Partial<Record<Effect, Decision>>;
+}
+export function decide({
+  mode,
+  permission,
+  trusted,
+  effect,
+  sandbox,
+  custom,
+}: Policy): Decision {
+  if (!trusted || mode === "ask") return "deny";
+  if (effect === "read")
+    return permission === "custom" ? (custom?.read ?? "deny") : "allow";
+  if (!["build", "goal"].includes(mode) || permission === "read-only")
+    return "deny";
+  const choice =
+    permission === "workspace"
+      ? "allow"
+      : permission === "custom"
+        ? (custom?.[effect] ?? "deny")
+        : permission === "ask"
+          ? "ask"
+          : "deny";
+  if (choice !== "allow") return choice === "ask" ? "ask" : "deny";
+  if (effect === "write" || (effect === "process" && sandbox)) return "allow";
+  return "ask";
+}
+export * from "./http.js";
