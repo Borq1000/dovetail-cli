@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { AgentRegistry } from "../src/runtime/registry.js";
 import { Store } from "../src/store/index.js";
 import { Config } from "../src/config.js";
 import { Terminal } from "../src/tui/index.js";
@@ -26,10 +28,13 @@ for (const interrupt of [false, true])
   );
 test("F003 a coordinator returns a finding to its owner and reruns only the dependent review", (t) =>
   runCoordinator(t, false, true));
+test("F006 F138 F142 named skill follows only the designated saved specialist, then assignment off takes effect", (t) =>
+  runCoordinator(t, false, false, true));
 async function runCoordinator(
   t: test.TestContext,
   interrupt: boolean,
   rework = false,
+  specialists = false,
 ) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-board-")));
   const home = join(temp, "private"),
@@ -43,6 +48,78 @@ async function runCoordinator(
   writeFileSync(join(root, "source.txt"), "root");
   const config = new Config(home, root);
   config.trust(true);
+  if (specialists) {
+    for (const model of ["left", "right"])
+      config.save(model, {
+        provider: "custom",
+        protocol: "chat-completions",
+        model,
+        baseURL: "http://127.0.0.1:1",
+        capabilities: { tools: "yes", streaming: "no" },
+      });
+    const shim = join(temp, "terminal.mjs");
+    const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+    function visit(steps: string[]) {
+      writeFileSync(
+        shim,
+        [
+          'import {Terminal} from "' +
+            new URL("../src/tui/index.js", import.meta.url).href +
+            '";',
+          'for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,"isTTY",{value:true});',
+          'Terminal.prototype.ask=async function(){return "yes"};',
+          "Terminal.prototype.write=function(){};",
+          "Terminal.prototype.run=async function(dispatch){",
+          "for (const cmd of " +
+            JSON.stringify(steps) +
+            ") await dispatch(cmd,new AbortController().signal);",
+          "}",
+        ].join("\n"),
+      );
+      execFileSync(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(shim).href,
+          cli,
+          "--profile",
+          "demo",
+          "--plain",
+        ],
+        {
+          cwd: root,
+          windowsHide: true,
+          env: { ...process.env, DOVETAIL_HOME: home },
+          timeout: 20000,
+        },
+      );
+    }
+    visit([
+      '/roster create tracer {"profile":"right","instructions":"INITIAL_ONLY","mode":"review"}',
+      '/roster edit tracer {"instructions":"TRACER_ONLY_421","mode":"plan","profile":"left","tools":["read_file"],"maxSteps":4,"skills":["project:baseline"]}',
+      "/roster clone tracer checker",
+      '/roster edit checker {"instructions":"CHECKER_ONLY_151","profile":"right","skills":[]}',
+      "/roster team create quality tracer,checker,reviewer",
+    ]);
+    const roster = new AgentRegistry(config);
+    const members = roster.members("quality");
+    const doc = await roster.command("export team quality", async () => true);
+    visit([
+      "/roster team remove quality",
+      "/roster remove tracer",
+      "/roster remove checker",
+    ]);
+    assert.throws(() => roster.members("quality"));
+    visit(["/roster import " + JSON.stringify(doc)]);
+    assert.deepEqual(roster.members("quality"), members);
+    const revision = roster.revision();
+    visit([
+      '/roster import {"version":1,"agents":[],"teams":[{"name":"broken","members":["missing"]}]}',
+    ]);
+    assert.equal(roster.revision(), revision);
+    assert.deepEqual(roster.members("quality"), members);
+    assert.equal(roster.get("tracer").maxSteps, 4);
+  }
   const db = new Store(root, home);
   t.after(() => {
     db.close();
@@ -54,11 +131,25 @@ async function runCoordinator(
     overlap = 0;
   const children: string[] = [],
     last: string[] = [];
-  const protocol = interrupt
-    ? "coordinator-fence-fixture"
-    : rework
-      ? "coordinator-rework-fixture"
-      : "coordinator-fixture";
+  const payloads: { model: string; request: string }[] = [];
+  if (specialists) {
+    const dir = join(root, ".agents", "skills", "trace");
+    mkdirSync(dir, { recursive: true });
+    const baseline = join(root, ".agents", "skills", "baseline");
+    mkdirSync(baseline, { recursive: true });
+    writeFileSync(join(baseline, "SKILL.md"), "DEFAULT_SKILL_7736");
+    writeFileSync(
+      join(dir, "SKILL.md"),
+      "Detect cyclic imports. ASSIGNED_SKILL_9231",
+    );
+  }
+  const protocol = specialists
+    ? "coordinator-skills-fixture"
+    : interrupt
+      ? "coordinator-fence-fixture"
+      : rework
+        ? "coordinator-rework-fixture"
+        : "coordinator-fixture";
   let reviewer = 0;
   let revision = 0;
   const beforeRetry: string[] = [];
@@ -74,9 +165,11 @@ async function runCoordinator(
       return { input: 500, output: 100 };
     },
     async *generate(req) {
+      if (specialists)
+        payloads.push({ model: p.model, request: JSON.stringify(req) });
       if (p.model === "lead") {
         lead++;
-        if (lead === 1)
+        if (lead === 1 || (specialists && lead === 4))
           yield {
             type: "tool.complete",
             call: {
@@ -86,7 +179,7 @@ async function runCoordinator(
                 assignments: [
                   {
                     key: "a",
-                    agent: "architect",
+                    agent: specialists ? "tracer" : "architect",
                     objective: "Trace imports",
                     paths: [],
                     after: [],
@@ -94,7 +187,7 @@ async function runCoordinator(
                   },
                   {
                     key: "b",
-                    agent: "researcher",
+                    agent: specialists ? "checker" : "researcher",
                     objective: "Review stability",
                     paths: [],
                     after: [],
@@ -112,7 +205,7 @@ async function runCoordinator(
               },
             },
           };
-        else if (lead === 2)
+        else if (lead === 2 || (specialists && lead === 5))
           yield {
             type: "tool.complete",
             call: { id: "run", name: "team_run", arguments: {} },
@@ -213,6 +306,18 @@ async function runCoordinator(
         }
         return "yes";
       };
+      if (specialists) {
+        for (const line of [
+          "/team team quality",
+          "/skills assign plan project:trace",
+          "/skills assign tracer project:trace",
+          "Assess frontend and backend in parallel.",
+          "/skills assign tracer off",
+          "Assess frontend and backend again with fresh evidence.",
+        ])
+          await dispatch(line, new AbortController().signal);
+        return;
+      }
       for (const line of [
         interrupt ? "/team team" : "/team auto",
         "Assess independent frontend and backend modules in parallel. COORDINATOR_ONLY_902",
@@ -242,6 +347,37 @@ async function runCoordinator(
     JSON.stringify(reports),
   );
   assert.equal(overlap, 2);
+  if (specialists) {
+    assert.equal(children.length, 6, shown.join("\n").slice(-1800));
+    const left = payloads.filter((p) => p.model === "left");
+    const right = payloads.filter((p) => p.model === "right");
+    assert.equal(left.length, 2);
+    assert.equal(right.length, 2);
+    assert.doesNotMatch(JSON.stringify(payloads),/DEFAULT_SKILL_7736/);
+    for (const request of [...left, ...right]) {
+      assert.deepEqual(
+        JSON.parse(request.request).tools.map((x: { name: string }) => x.name),
+        ["read_file"],
+      );
+      assert.doesNotMatch(request.request, /INITIAL_ONLY/);
+    }
+    assert.match(left[0].request, /ASSIGNED_SKILL_9231/);
+    assert.deepEqual(
+      payloads.filter((p) => p.request.includes("ASSIGNED_SKILL_9231")),
+      [left[0]],
+    );
+    for (const entry of payloads) {
+      if (entry.model === "left")
+        assert.match(entry.request, /TRACER_ONLY_421/);
+      if (entry.model === "right")
+        assert.match(entry.request, /CHECKER_ONLY_151/);
+      if (entry.model !== "left")
+        assert.doesNotMatch(entry.request, /TRACER_ONLY_421/);
+      if (entry.model !== "right")
+        assert.doesNotMatch(entry.request, /CHECKER_ONLY_151/);
+    }
+    return;
+  }
   if (rework) {
     assert.equal(children.length, 5);
     assert.deepEqual(
@@ -261,10 +397,10 @@ async function runCoordinator(
     assert.match(last[0], /EDGE_VALIDATED/);
     assert.equal(db.usage(session.id).calls, 10);
     const [stats] = strategies(db, session.id);
-    const grouped = db.stats(session.id,"strategyRun").rows;
-    assert.equal(grouped.length,1);
-    assert.equal(grouped[0].calls,10);
-    assert.equal(grouped[0].byCurrency.USD.spentMicros,900);
+    const grouped = db.stats(session.id, "strategyRun").rows;
+    assert.equal(grouped.length, 1);
+    assert.equal(grouped[0].calls, 10);
+    assert.equal(grouped[0].byCurrency.USD.spentMicros, 900);
     assert.equal(stats.reworkRate, 1);
     assert.equal(stats.completedGoals, 0);
     return;

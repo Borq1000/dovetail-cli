@@ -2782,12 +2782,18 @@ export async function interactive(o: Options) {
         }
         if (name === "skills" && first === "assign") {
           const [role, names] = split(rest);
-          if (!role || !names) fail("/skills assign ROLE NAME[,NAME] | off");
-          if (names === "off") assigned.delete(role);
-          else {
-            const list = names.split(",");
+          if (!role || !names)
+            fail("/skills assign ROLE NAME[,NAME] | off | default");
+          const manual = ["plan", "review", "build", "research"].includes(role);
+          const target = manual ? role : "agent:" + role.replace(/^agent:/, "");
+          if (names === "default" || (names === "off" && manual)) {
+            assigned.delete(target);
+          } else {
+            if (!manual && registry.get(target.slice(6)).readPaths)
+              fail("A path-restricted specialist cannot receive workspace skills");
+            const list = names === "off" ? [] : names.split(",");
             await assignedSkills(home, root, list, approve);
-            assigned.set(role, list);
+            assigned.set(target, list);
           }
           show(Object.fromEntries(assigned));
           break;
@@ -3050,9 +3056,9 @@ export async function interactive(o: Options) {
     );
     const scoped = readPaths.some(paths => paths !== undefined);
     const skills =
-      thread || branch || readPaths.every(paths => paths !== undefined)
-        ? ""
-        : await assignedSkills(home, root, assigned.get(role) ?? [], approve);
+      kind === "delegate" && !thread && !branch
+        ? await assignedSkills(home, root, assigned.get(role) ?? [], approve)
+        : "";
     const inputs: string[] = thread ? [thread.context] : [];
     const snapshots: (import("./store/memory.js").MemorySnapshot | undefined)[] = [];
     const accounts = profiles.map((id) =>
@@ -3075,7 +3081,12 @@ export async function interactive(o: Options) {
       snapshots.push(memory);
       inputs.push(
         [
-          await assignedSkills(home, root, detail.spec.skills ?? [], approve),
+          await assignedSkills(
+            home,
+            root,
+            assigned.get("agent:" + detail.spec.name) ?? detail.spec.skills ?? [],
+            approve,
+          ),
           ...memory.lines,
         ]
           .filter(Boolean)

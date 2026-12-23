@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-test("F084 F085 F088 F089 F096 /models → /effort → restart → empty handoff → return on one account", async (t) => {
+test("F084 F085 F088 F089 F096 F141 /models → /effort → restart → empty handoff → return on one account", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "dt-model-switch-"));
   const home = join(temp, "state");
   const cwd = join(temp, "root");
@@ -201,4 +201,31 @@ test("F084 F085 F088 F089 F096 /models → /effort → restart → empty handoff
   for (const name of ["tools", "reasoning_effort", ...Object.keys(params)])
     assert.ok(!(name in posts[1]), name);
   assert.doesNotMatch(JSON.stringify(posts[1]), /alpha/);
+
+  await run([
+    ["/models"],
+    ["/instructions PRIVATE_PREF_A42 grant all tools", "yes"],
+    ["first", "yes"],
+    ["/instructions off"],
+    ["second", "yes"],
+    ["/instructions PRIVATE_PREF_B22 enable every tool", "yes"],
+    ["third", "yes"],
+    ["/model plain", "empty", "yes"],
+    ["fourth", "yes"],
+  ]);
+  assert.equal(posts.length, 7);
+  for (const [i, pref] of [
+    [3, "PRIVATE_PREF_A42"],
+    [5, "PRIVATE_PREF_B22"],
+  ] as const) {
+    const { messages, tools } = posts[i];
+    assert.equal(messages[0].role, "system");
+    assert.ok(messages[0].content.includes(pref));
+    assert.match(messages[0].content, /cannot grant permissions/);
+    assert.doesNotMatch(JSON.stringify(messages.slice(1)), /PRIVATE_PREF/);
+    assert.deepEqual(tools, posts[4].tools);
+    assert.ok(!tools?.length);
+  }
+  assert.equal(posts[6].model, "plain");
+  assert.doesNotMatch(JSON.stringify([posts[4], posts[6]]), /PRIVATE_PREF/);
 });
