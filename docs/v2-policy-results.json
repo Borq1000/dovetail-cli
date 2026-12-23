@@ -10,15 +10,15 @@
     "Полностью",
     "src/runtime/plan.ts, src/store/index.ts, src/interactive.ts, Broker",
     "test/plan44.test.ts, test/plan44.e2e.ts, test/custom_conpty.py, docs/plan44.md",
-    "Проверены обе роли и шесть политик, продолжение после согласования, прерывание до вызова модели, отказ при выборе исполнителя, изменение индекса и его флагов. Из plan запрет для авторов и в ask, и в workspace.",
+    "В интерактивном режиме проверены обе роли, шесть политик, возобновление, изменение индекса и его флагов. При отказе Git до согласования виден ID сохранённой задачи, новых запросов нет.",
     "В интерактивном сеансе. Отдельная команда exec имеет собственный режим. Снимок ограничен 30 000 файлов и 128 МиБ."
   ],
   "F043": [
-    "Частично",
-    "src/interactive.ts workers, src/broker.ts, src/runtime/worker-mcp.ts",
-    "test/workers.e2e.ts, test/mcp-scope.e2e.ts, test/file-rules.e2e.ts, test/access.test.ts, docs/ask46.md",
-    "В ask согласованы правки и запуск двух авторов в Docker, проверка после выбора и в основном проекте. Отказ отменил удаление и оба вызова MCP до отправки.",
-    "Дополнительная проверка отзыва при ответе и при отсутствии терминала продолжается."
+    "Полностью",
+    "src/interactive.ts prompts, src/broker.ts, src/mcp/index.ts",
+    "test/file-rules.e2e.ts, test/mcp-scope.e2e.ts, test/workers.e2e.ts, docs/review_ask47.md",
+    "Сборка 4c41a53. Отказ, разовое согласие, смена прав в очереди и перед отправкой, отказ без TTY. После потери ответа оба журнала требуют сверки. Отдельно проверены авторы и перенос.",
+    "Закрытие локальной отмены до вызова. Переданное внешнее действие не отзывается."
   ],
   "F044": [
     "Частично",
@@ -35,11 +35,11 @@
     "Статические признаки, поведение запускаемого кода не предсказывается"
   ],
   "F046": [
-    "Частично",
-    "src/security/index.ts authorize, src/security/process.ts sandboxStatus и runProcess, src/interactive.ts workers",
-    "test/security.test.ts A11, test/workers.e2e.ts A22, test/worker-protection.e2e.ts",
-    "Docker с python:3.11-slim исключил сеть и доступ к файлам хоста. С node:24-bookworm прошли сравнение и независимая проверка кандидата",
-    "Сеть, защищённые изменения и внешние эффекты требуют согласия. Произвольный процесс на хосте не изолирован"
+    "Полностью",
+    "src/broker.ts, src/security/process.ts, src/core/index.ts",
+    "test/policy.e2e.ts, test/process-rules.test.ts, test/workers.e2e.ts, docs/review_process47.md",
+    "4c41a53. В обеих ролях записан только разрешённый файл, Docker подтвердил отсутствие сети и доступных файлов хоста. Без образа автоматическое исполнение остановлено до поиска команды.",
+    "Docker с проверенным образом. Для отдельного интерактивного согласия на исполнение на хосте гарантий изоляции нет."
   ],
   "F047": [
     "Частично",
@@ -112,32 +112,32 @@
     "Обычные SHA-1 репозитории и чистый индекс. Изолированная локальная передача. Сетевой push не предусмотрен."
   ],
   "F057": [
-    "Частично",
-    "src/security/process-rules.ts, Broker, src/parallel/verification.ts",
-    "test/process-rules.test.ts, test/workers.e2e.ts, docs/process-rules.md",
-    "Node test, tsc, node --check и tsc --noEmit в Docker для обеих ролей. Обнаружен TS2322 с кодом 2, отклонены устаревшие согласия.",
-    "После объединения отдельно проверяется сохранение класса действия при повторе."
+    "Полностью",
+    "src/broker.ts, src/security/process-rules.ts, src/parallel/verification.ts",
+    "test/process-rules.test.ts, test/workers.e2e.ts, docs/review_process47.md",
+    "4c41a53. В обеих ролях команды test, build, проверка типов и синтаксиса имеют разные правила. Одна команда node под двумя классами проверена с отдельными согласиями и семью ID реального выполнения. Полностью пропущенная серия не зачтена.",
+    "Требуется совместимый образ и настроенные команды."
   ],
   "F058": [
-    "Частично",
-    "/deps test, см. docs/dependencies-v2.md",
-    "test/dependencies-v2.test.ts, test/process-rules.test.ts",
-    "Подтверждена установка из локальных архивов в Docker без сети и скриптов. После регрессии повторно проверен отказ без изоляции и при запрете процесса до подготовки /deps.",
-    "Требуется совместимый npm lock v3 и заранее подготовленный кэш. Нет общего менеджера пакетов"
+    "Полностью",
+    "src/dependencies.ts, src/interactive.ts, src/broker.ts",
+    "test/dependencies-v2.test.ts, docs/deps49.md",
+    "Проверены npm ci в одноразовой копии, импорт пакета тестом, версии и отказ при подмене, запрет сценариев и сети. У главного агента и назначенного специалиста отдельные согласия. Другому специалисту инструмент не выдан.",
+    "Только npm lock v3. Нужны Docker, локальный кэш, TTY и DOVETAIL_DEPS_TEST=1 для запроса моделью. Нет автоматического подтверждения цели этим инструментом."
   ],
   "F059": [
     "Частично",
-    "src/security/http.ts httpGet, src/security/search.ts searchRequest и parseSearch, src/broker.ts executeChecked",
-    "test/security.test.ts, test/job-tools.test.ts F178 F179, test/policy.e2e.ts A03",
-    "Отклонены локальные и служебные адреса, данные доступа в URL и файловые схемы. Контракт поиска исключил недопустимые ссылки. Публичный GET example.com в Windows прошёл",
-    "Правила HTTP не изолируют произвольный stdio и хост. Отдельный живой SearXNG не подключён"
+    "src/security/http.ts, src/security/search.ts, src/broker.ts, src/interactive.ts",
+    "test/network.e2e.ts, test/network.test.ts, test/network-tls.ts, docs/network48.md",
+    "В обеих ролях проверены явное разрешение и отказ. Локальный TLS принял один разрешённый GET, после отзыва повтор не поступил.",
+    "Ограничения GET не распространяются на независимый хост и stdio. Живой SearXNG не подключён."
   ],
   "F060": [
-    "Частично",
-    "src/mcp/index.ts Mcp.command и call, src/mcp/browser.ts localOrigin и installRelay",
-    "test/chrome.test.ts, test/mcp-v2.test.ts G11 с Chrome",
-    "Проверены отдельный headless-профиль, локальные действия и блокировка произвольного browser RPC. Запрос с токеном не дошёл до приложения",
-    "Вызов относится к external. Только согласованный loopback и ограниченные действия, нет независимого набора прав на страницы"
+    "Полностью",
+    "src/mcp/browser-control.ts, src/mcp/index.ts",
+    "test/browser-scope.test.ts, test/browser-loop.test.ts, docs/browser_scope47.md",
+    "4c41a53. Реальный Chrome в изолированных профилях, две роли. Отказ на иной вкладке, при изменении маршрута, недопустимой отправке формы и отзыве. Смена внесённого значения страницей обнаружена.",
+    "Точные планы включаются явно через allowArguments.inspect. Только утверждённые локальные страницы. Скрипты самой страницы могут менять DOM."
   ],
   "F061": [
     "Частично",
@@ -147,11 +147,11 @@
     "В CLI требуется build и ask либо workspace. Произвольный доверенный stdio-процесс получает права пользователя без изоляции ОС"
   ],
   "F062": [
-    "Частично",
+    "Полностью",
     "src/mcp/index.ts, src/runtime/worker-mcp.ts, src/broker.ts",
-    "test/mcp-v2.test.ts, test/mcp-scope.e2e.ts, docs/mcpscope43.md",
-    "Проверены allowTools и allowArguments для двух ролей и двух проектов, смена схемы, отзыв, отказ до отправки и запрет вызова чужого метода.",
-    "Политики проверены на локальном сервере. Повторное ревью идёт."
+    "test/mcp-scope.e2e.ts, test/mcp-v2.test.ts, docs/review_ask47.md",
+    "На 4c41a53 подтверждены два независимых набора методов, отказы при чужом методе, изменении схемы, аргументов и отзыве при согласовании. Проверены реальные счётчики вызовов локального сервера.",
+    "Явный allowArguments с точными вариантами, отдельное подтверждение каждой операции."
   ],
   "F063": [
     "Частично",
@@ -162,45 +162,45 @@
   ],
   "F064": [
     "Частично",
-    "src/security/path.ts safePath, src/tools/files.ts normalize, src/security/process.ts snapshot",
-    "test/security.test.ts A09 и A11, test/tools.test.ts, test/policy.e2e.ts",
-    "Обход через родительский путь, junction, hardlink и ADS отклонён. Docker-тест не прочёл файлы хоста",
-    "Для файловых инструментов действует запрет, нет узкого разрешения внешних корней. Он не распространяется на согласованные host и stdio"
+    "src/security/references.ts, src/security/path.ts, src/broker.ts, src/interactive.ts",
+    "test/references.test.ts, test/references.e2e.ts, docs/roots49.md, test/security.test.ts",
+    "Согласовано чтение внешнего справочника main и специалистом, исключены сосед, подмена корня, ссылки, скрытые пути и старые разрешения. После /roots remove доступ снят.",
+    "Только текст UTF-8 до 64 КиБ. Произвольный доверенный stdio и отдельно согласованный процесс на хосте требуют собственной изоляции."
   ],
   "F065": [
-    "Частично",
+    "Полностью",
     "src/interactive.ts approve и src/runtime/worker-mcp.ts attachServers",
-    "test/mail_conpty.py, test/access.test.ts, test/mcp-v2.test.ts",
-    "При создании файла в ask нужен новый ответ. Оператор управляет также setup, call и result отдельных исполнителей в ConPTY. Отзыв во время диалога остановил эффект",
-    "Для иных инструментов worker интерактивное согласование с родителем ограничено. В headless интерактивный вопрос невозможен"
+    "test/once_conpty.py, test/project-denials.test.ts, docs/once48.md",
+    "В одном вызове CLI и в рамках одного исполнителя первый create_file создал файл, повтор с тем же отпечатком отклонён. Проектное правило не сохранено. При смене доверия после открытия журнала запись не выполнена.",
+    "Интерактивная проверка разового доступа на создании файла. Для исполнения без терминала вопрос недоступен."
   ],
   "F066": [
-    "Частично",
+    "Полностью",
     "src/security/approvals.ts ApprovalBook.save, consume и clear, src/interactive.ts approve",
-    "test/scoped-approval.test.ts, test/approvals_conpty.py",
-    "Правило task работает до clear(task). Правило session сохраняется после очистки задачи",
-    "Граница задачи совпадает с текущим запуском. Действует только для части файловых изменений и изолированных процессов"
+    "test/scoped-approval.test.ts, test/scopes48_conpty.py, docs/scopes48.md",
+    "В ConPTY повтор того же изолированного теста в ходе задачи разрешён, следующая задача запросила новое решение. Исполнитель не получает разрешение родителя.",
+    "Текущая задача ограничена одним запуском. Работает для обычного изменения файлов и фиксированного процесса в Docker."
   ],
   "F067": [
-    "Частично",
+    "Полностью",
     "src/security/approvals.ts ApprovalBook.clear, src/interactive.ts reset и approve",
-    "test/scoped-approval.test.ts",
-    "Проверено удаление локального session при clear(session), отдельно от правил текущей задачи",
-    "Только в текущем процессе. Смена прав или открытие другого сеанса сбрасывают доступ. Не проверен отдельный повтор в дочерней задаче"
+    "test/scoped-approval.test.ts, test/scopes48_conpty.py, docs/scopes48.md",
+    "В ConPTY два вызова в сессии, отказ соседнему исполнителю, проверены отмена правила, ответвление и сброс. Вторая команда выполнилась без лишнего запроса.",
+    "Право действует в памяти процесса. Возобновление после выхода требует нового допуска."
   ],
   "F068": [
-    "Частично",
+    "Полностью",
     "src/security/approvals.ts ApprovalBook.persistent, save, consume и revoke, src/interactive.ts approve",
-    "test/scoped-approval.test.ts, test/approvals_conpty.py",
-    "Второй экземпляр увидел проектное правило. ConPTY показал 19 повторов после первого использования, смена теста потребовала подтверждения",
-    "Выбор учитывает отпечаток учётной записи, правила не распространяются на protected и MCP"
+    "test/scoped-approval.test.ts, test/scopes48_conpty.py, docs/scopes48.md",
+    "После перезапуска правило применено в том же проекте и только для владельца. Другой проект, изменённые аргументы и отзыв из другого процесса исключили повтор.",
+    "Выбор учитывает отпечаток учётной записи. Защищённые операции и MCP требуют отдельного решения."
   ],
   "F069": [
-    "Частично",
-    "src/security/approvals.ts canVarySource и binding, src/broker.ts executeChecked",
-    "test/scoped-approval.test.ts, test/approvals_conpty.py",
-    "Повтор принят только после правки указанного src/app.py. Глоб, изменённый argv, дополнительный файл и изменение зависимостей отклонены",
-    "До 32 явных путей исходников, 20 повторов и 24 часа. Только заранее перечисленные команды тестов и одноразовые копии Docker"
+    "Полностью",
+    "src/security/approvals.ts, src/broker.ts previewTestGrant, src/interactive.ts",
+    "test/scoped-approval.test.ts, test/scopes48_conpty.py, docs/scopes48.md",
+    "Предварительное совпадение /approvals match test не запускает процесс и не тратит повтор. Подтверждена смена исходного файла в Docker. Новая команда, каталог, тесты, зависимости и отзыв блокируют повтор.",
+    "До 32 путей к исходникам, 20 повторов и 24 часа. Предварительная проверка для /test из корня проекта."
   ],
   "F070": [
     "Полностью",
@@ -225,17 +225,17 @@
   ],
   "F073": [
     "Частично",
-    "src/security/approvals.ts ApprovalBook.guard и revoke, src/config.ts trustVersion, src/interactive.ts /approvals",
-    "test/authority.test.ts, test/approvals_conpty.py, test/hierarchy.e2e.ts, test/browser-profile.test.ts, test/worker-protection.e2e.ts",
-    "Другой экземпляр потерял право после revoke. Отзыв и повтор доверия между вопросом и записью не восстановили доступ, ConPTY подтвердил отзыв одного правила",
-    "Нельзя отменить уже совершённый эффект. Нет общего немедленного механизма остановки внешних stdio и всех процессов по ID правила"
+    "src/interactive.ts, src/broker.ts, src/security/approvals.ts",
+    "test/revoke48.test.ts, test/authority.test.ts, docs/revoke48.md",
+    "Второй процесс отзывает доверие после записи журнала и до действия. Закрыто девять исходных дефектов. В обеих ролях исключены отправка и вызов, проверены undo, redo, recover и checkpoint.",
+    "Проверяется остановка уже работающего изолированного дерева. Совершённые ранее эффекты не отзываются."
   ],
   "F074": [
-    "Частично",
-    "src/broker.ts executeChecked.check и src/interactive.ts /approvals history",
-    "test/policy-transition.test.ts, test/approvals_conpty.py",
-    "Отображаются действие, тип, ответ и отпечаток. Не показаны аргументы запроса",
-    "Ограничение до 100 решений, детализация причин автоматического допуска неполная"
+    "Полностью",
+    "src/security/permission-audit.ts, src/store/index.ts approvalHistory, src/broker.ts",
+    "test/permission-audit.test.ts, test/file-rules.e2e.ts, docs/permission-audit.md",
+    "После перезапуска сверены ID, оператор, выдача, повтор и отзыв правила, решения обеих ролей, результат, ответы при отказе и страницы. Параметры и контрольная строка не выданы.",
+    "Для операций Broker. Отзыв записан в сессии оператора. Предыдущий формат сохраняет исходную детализацию."
   ],
   "F098": [
     "Полностью",
@@ -302,10 +302,10 @@
   ],
   "F107": [
     "Частично",
-    "src/mcp/index.ts Mcp.command, Mcp.disconnect и Mcp.check",
-    "test/mcp-lifecycle.test.ts, test/mcp_lifecycle_conpty.py, docs/mcp-lifecycle.md",
-    "Вторая CLI отозвала доступ у работающего сервера первой. Проверены остановка дерева, рестарт, отказ и повторное согласование. Быстрая смена disable и enable аннулирует прежнее подключение.",
-    "В G11 на 340b645 не подтверждена остановка дерева процессов Windows. Изолированная повторная проверка успешна. Требуется исправление и полный повтор."
+    "src/mcp/index.ts, src/mcp/stdio.ts, src/mcp/windows-job.ts",
+    "test/mcp-lifecycle.test.ts, test/mcp-v2.test.ts, test/mcp_lifecycle_conpty.py, docs/mcp-lifecycle.md",
+    "В сборке 4c41a53 пройдены закрытие простаивающего дерева, отключение и повторное включение из другого сеанса. Старый вызов и согласование недействительны. Проверено повторное открытие в ConPTY.",
+    "Выявлено возобновление доступа при ручной подмене и восстановлении файла конфигурации. Повторный аудит в работе."
   ],
   "F108": [
     "Частично",
@@ -316,10 +316,10 @@
   ],
   "F109": [
     "Полностью",
-    "Mcp.disconnect, src/mcp/stdio.ts ManagedStdio",
+    "Mcp.disconnect, src/mcp/stdio.ts, src/mcp/windows-job.ts",
     "test/mcp-lifecycle.test.ts, docs/mcp-lifecycle.md, test/mcp-recovery.test.ts, docs/re-mcp41.md",
     "В Windows проверены отдельные пространства имён, остановка одного дерева во время вызова и согласования, отказ устаревшего вызова и доступность второго сервера. При отключении сервер подтвердил закрытие HTTP во время connect и read.",
-    "Закрытие штатного дерева с живым родителем. Потомки, покинувшие группу, авария родителя и откат совершённого действия вне гарантии."
+    "В Windows закрытие Job проверено и после выхода родителя. Отдельные группы POSIX и уже выполненные внешние действия вне гарантии."
   ],
   "F110": [
     "Частично",
@@ -357,11 +357,11 @@
     "Проверка имени и назначения в каталоге состояния. Требуется отдельное имя для каждой команды stdio. Код по разрешённому пути должен оставаться доверенным."
   ],
   "F115": [
-    "Частично",
+    "Полностью",
     "src/mcp/oauth.ts OAuthSession.login, discover, authorization, refresh и logout, src/mcp/index.ts Mcp.command",
     "test/mcp-auth.test.ts, test/mcp-n09.test.ts, docs/mcp_auth46.md",
-    "После двух отказов G11 воспроизведено закрытие простаивающих сокетов. В повторном прогоне на 0e98bd0 прошли вход, смена доступа и потеря ответа отзыва без повторного вызова.",
-    "Это контракт локального клиента с известным clientId. Сторонний issuer не проверялся. Вне Windows нет сохранения между запусками"
+    "4c41a53. Локальный OAuth с S256, состоянием и issuer, ресурсом, обновлением и повторным входом после отказа. Второй сеанс обнаружил смену доступа. Потеря ответа отзыва не вызвала повтор.",
+    "Локальный протокол с известным clientId. Отдельная учётная запись внешнего сервиса не проверялась. Вне Windows нет сохранения между запусками."
   ],
   "F116": [
     "Частично",
@@ -387,9 +387,9 @@
   "F119": [
     "Частично",
     "src/runtime/worker-mcp.ts attachServers, src/runner.ts",
-    "test/mcp-scope.e2e.ts, test/mcp-lifecycle.test.ts, docs/review_mcp45.md",
-    "Проверены роли исполнителей и адресаты согласований, закрытие простаивающего stdio после временной смены проекта.",
-    "Интерактивные режимы ask и workspace. G11 на 340b645 обнаружил проблему остановки простаивающего stdio в Windows. Повторный аудит в работе."
+    "test/mcp-scope.e2e.ts, test/mcp-lifecycle.test.ts, docs/review_mcp45.md, docs/review_ask47.md",
+    "Сборка 4c41a53. Два исполнителя с разными методами. Сверены адресат, ответы и журнал родителя, отключение простаивающего stdio после временной смены проекта. Повторный запуск требует нового согласования.",
+    "При ручном изменении и восстановлении файла конфигурации обнаружена возможность возврата старого допуска. Требуется повторная проверка."
   ],
   "F120": [
     "Полностью",
