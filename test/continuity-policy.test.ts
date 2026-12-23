@@ -243,7 +243,9 @@ test(
       const { id } = db.create("loop", "ask");
       const broker = new Broker(config, db, id, async () => true, "custom");
       const signal = AbortSignal.timeout(30000);
-      assert.ok((await broker.execute(command, "build", signal)).denied);
+      const denied = await broker.execute(command, "build", signal);
+      assert.ok(denied.denied);
+      db.append(id, "tool.result", { name: command.name, ...denied });
       assert.equal(broker.registry("build", false).length, 0);
       await assert.rejects(
         queryProject(root, "search", "observation", { authorize: () => false }),
@@ -302,11 +304,6 @@ test(
       });
       assert.equal(captured.length, 1);
       assert.ok(captured[0].includes("No workspace access"));
-      db.append(id, "tool.result", {
-        name: "test",
-        ok: false,
-        content: "Access denied ".repeat(100),
-      });
       const summary = db.compact(id);
       for (const text of [
         captured[0],
