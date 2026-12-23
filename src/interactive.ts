@@ -2678,15 +2678,7 @@ export async function interactive(o: Options) {
           signal.throwIfAborted();
           if (!reconciliation.trim()) return;
           assertPrompt(db, id, reconciliation);
-          db.finish(id, op.operationId, {
-            reconciled: "manual; do not retry",
-            reconciliation,
-          });
-          record("decision", {
-            operationId: op.operationId,
-            reconciliation,
-            instruction: "Already handled. Never repeat.",
-          });
+          db.reconcileOperation(id, op.operationId, reconciliation, turn);
         }
         if (unresolved.length) {
           show("Сверка записана. Проверьте /tasks перед /continue");

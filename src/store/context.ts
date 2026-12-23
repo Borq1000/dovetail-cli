@@ -42,6 +42,14 @@ export interface EvidenceView {
   through: number;
   revision?: string;
 }
+export function receiptScope(name: unknown, paths: unknown) {
+  return {
+    name: typeof name === "string" ? name : undefined,
+    paths: Array.isArray(paths)
+      ? paths.slice(0, 50).map((p) => String(p).slice(0, 256))
+      : undefined,
+  };
+}
 /** A crash can split the durable finish and the agent's tool.result. Restore a
  * narrow receipt in the working context, never the process output, MCP payload,
  * command arguments or headers. Normal tool results already carry the outcome. */
@@ -84,10 +92,7 @@ export function projectReceipts(events: Event[]) {
       type: "decision",
       data: {
         operationId,
-        name: args?.name,
-        paths: Array.isArray(paths)
-          ? paths.slice(0, 50).map((p) => String(p).slice(0, 256))
-          : undefined,
+        ...receiptScope(args?.name, paths),
         exitCode: Number.isSafeInteger(exitCode) ? exitCode : undefined,
         status: result?.reconciled
           ? "reconciled"

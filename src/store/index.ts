@@ -28,6 +28,7 @@ import {
   projectChecks,
   projectEvent,
   projectReceipts,
+  receiptScope,
   updateSummary,
   type EvidenceView,
   render,
@@ -1182,23 +1183,48 @@ export class Store {
     });
   }
   finish(id: string, operationId: string, result: unknown) {
+    this.transaction(() => this.recordFinish(id, operationId, result));
+  }
+  reconcileOperation(
+    id: string,
+    operationId: string,
+    reconciliation: string,
+    turnId: string,
+  ) {
+    // Closing an unknown effect releases the workspace. Its operator decision
+    // must be durable in the very same commit, including on a second crash.
     this.transaction(() => {
-      this.get(id, true);
-      if (
-        !this.db
-          .prepare(
-            "UPDATE ops SET finished=?,result=? WHERE session=? AND operationId=? AND finished IS NULL",
-          )
-          .run(Date.now(), this.encode(result), id, operationId).changes
-      )
-        throw Error("Unknown or already completed operation");
+      if (!reconciliation.trim()) throw Error("Provide reconciliation evidence");
+      const op = this.unknown(id).find((o) => o.operationId === operationId);
+      if (!op) throw Error("Unknown or already completed operation");
+      this.recordFinish(id, operationId, {
+        reconciled: "manual; do not retry",
+        reconciliation,
+      });
       this.record(
         id,
-        "operation.finished",
-        { operationId, result },
-        operationId,
+        "decision",
+        {
+          operationId,
+          ...receiptScope(op.args?.name, op.args?.paths),
+          reconciliation,
+          instruction: "Already handled. Never repeat.",
+        },
+        turnId,
       );
     });
+  }
+  private recordFinish(id: string, operationId: string, result: unknown) {
+    this.get(id, true);
+    if (
+      !this.db
+        .prepare(
+          "UPDATE ops SET finished=?,result=? WHERE session=? AND operationId=? AND finished IS NULL",
+        )
+        .run(Date.now(), this.encode(result), id, operationId).changes
+    )
+      throw Error("Unknown or already completed operation");
+    this.record(id, "operation.finished", { operationId, result }, operationId);
   }
   unknown(id: string) {
     this.get(id);
