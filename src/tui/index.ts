@@ -413,7 +413,11 @@ export class Terminal {
         );
         return;
       }
-      if (/^\/tell\s/.test(command) || (stop && stop[1] !== p.approval.owner)) {
+      if (
+        /^\/tell\s/.test(command) ||
+        /^\/agent\s+\S+\s+(?:pause|resume)$/.test(command) ||
+        (stop && stop[1] !== p.approval.owner)
+      ) {
         try {
           if (!this.options.control?.(command))
             throw Error("Command not available");

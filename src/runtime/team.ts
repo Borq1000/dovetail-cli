@@ -36,6 +36,7 @@ type Member = ContextMetrics & {
   task: string;
   attempt: string;
   started: number;
+  stepId?: string;
   pausedAt?: number;
   pausedMs?: number;
   state: string;
@@ -93,6 +94,7 @@ function verificationProblem(state: string, reason: string) {
 
 export class Team {
   onFinish?: (id: string, state: string) => void;
+  onPaused?: (id: string, attempt: string) => void;
   onMetrics?: () => void;
   focused(): Readonly<Member> | undefined {
     return this.members.get(this.focus);
@@ -662,11 +664,23 @@ export class Team {
       this.metrics(member);
       return;
     }
+    // Pause and resume checkpoints share the ledger's step identity. A
+    // not-yet-reserved request must never inherit the preceding step.
+    if (type === "request.reserved" || type === "tool.started")
+      member.stepId =
+        typeof data.stepId === "string" && /^[\da-f-]{36}$/.test(data.stepId)
+          ? data.stepId
+          : undefined;
     if (type === "tool.started") member.tool = String(data.name);
     if (type === "tool.result" || type === "tool.rejected")
       member.tool = undefined;
     if (type === "state.changed") {
-      member.state = String(data.state);
+      // The kernel can still be finishing a request or preparing a tool.
+      // Only Channel.ready() can acknowledge a cooperative pause.
+      const state = String(data.state);
+      if (state === "planning") member.stepId = undefined;
+      if (member.state !== "pausing" && member.pausedAt === undefined)
+        member.state = state;
       if (
         [
           "failed",
@@ -674,14 +688,14 @@ export class Team {
           "awaiting_confirmation",
           "cancelled",
           "paused",
-        ].includes(member.state)
+        ].includes(state)
       ) {
         // Verification details can include private criteria and live user
         // instructions even on a timeout or failed check. The operator can
         // inspect the exact criteria in the task or worker log.
-        const reason = String(data.reason ?? member.state);
+        const reason = String(data.reason ?? state);
         member.problem =
-          verificationProblem(member.state, reason) ??
+          verificationProblem(state, reason) ??
           this.displayText(reason).slice(0, 250);
       }
     }
@@ -849,11 +863,14 @@ export class Channel {
   }
   resume() {
     if (!this.hold || !this.live) return;
+    const hold = this.hold;
+    const reached = this.member.pausedAt !== undefined;
     this.endPause(Date.now());
-    this.hold.release();
-    this.hold = undefined;
     this.member.state = "running";
     this.team.changed(this.member);
+    this.hold = undefined;
+    hold.release();
+    return reached ? "resumed" : "withdrawn";
   }
   private endPause(now: number) {
     if (this.member.pausedAt === undefined) return;
@@ -871,13 +888,15 @@ export class Channel {
       : this.signal;
     while (this.hold) {
       signal.throwIfAborted();
+      const hold = this.hold;
       // The request can precede this safe point by a long-running operation.
       if (this.member.pausedAt === undefined) {
         this.member.state = "paused";
         this.member.pausedAt = Date.now();
         this.team.changed(this.member);
+        this.team.onPaused?.(this.member.id, this.member.attempt);
+        signal.throwIfAborted();
       }
-      const hold = this.hold;
       // An individual timeout must not resolve the shared pause latch.
       let wake!: () => void;
       const interrupted = new Promise<void>((resolve) => {
@@ -962,6 +981,7 @@ export class Channel {
     this.member.ended = Date.now();
     this.endPause(this.member.ended);
     this.member.state = this.signal.aborted ? "cancelled" : state;
+    this.member.stepId = undefined;
     this.member.tool = undefined;
     this.member.summary = summary
       ? this.team.displayText(summary).slice(0, 1600)

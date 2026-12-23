@@ -535,7 +535,7 @@ export async function interactive(o: Options) {
         }
         return true;
       case "agent": {
-        const member = team.active.get(who);
+        const channel = team.active.get(who);
         if (action === "open") {
           if (team.active.size)
             fail("Wait for active agents to finish. Use /agent ID to steer.");
@@ -563,13 +563,31 @@ export async function interactive(o: Options) {
           show(team.history(who));
           return true;
         }
-        if (!member && who !== "main" && who !== "all")
+        if (!channel && who !== "main" && who !== "all")
           fail("No active agent " + who);
         if (!action) team.focus = who;
-        else if (!member) fail("Choose an active agent");
-        else if (action === "pause") member.pause();
-        else if (action === "resume") member.resume();
-        else if (action === "stop") member.stop();
+        else if (!channel) fail("Choose an active agent");
+        else if (action === "pause" || action === "resume") {
+          if (channel.signal.aborted)
+            fail(tr("Исполнитель останавливается", "Agent stopping"));
+          if (action === "pause") {
+            channel.pause();
+            if (channel.member.pausedAt !== undefined)
+              onPaused(who, channel.member.attempt);
+            else
+              show(who + " · " + tr("Пауза запрошена", "Pause requested"));
+          } else {
+            const result = channel.resume();
+            const message =
+              result === "resumed"
+                ? tr("Работа продолжена", "Resumed")
+                : result === "withdrawn"
+                  ? tr("Запрос на паузу отменён", "Pause request withdrawn")
+                  : tr("Нет запроса на паузу", "No pending pause");
+            show(who + " · " + message);
+          }
+          return true;
+        } else if (action === "stop") channel.stop();
         else fail("/agent ID [open|pause|resume|stop|log]");
         show({ focus: team.focus, agents: canRead() ? team.list() : [] });
         return true;
@@ -687,7 +705,13 @@ export async function interactive(o: Options) {
     ui.refresh();
     if (canRead()) ui.notify(id, state);
   }
+  function onPaused(id: string, attempt: string) {
+    if (!canRead()) return;
+    const state = tr("На паузе", "Paused");
+    show(`${id} · ${state} · /agent ${id} resume · ${attempt}`);
+  }
   team.onFinish = onFinish;
+  team.onPaused = onPaused;
   team.onMetrics = () => ui.refresh();
   function show(x: unknown) {
     ui.write(c.clean(fmt(x) ?? ""));
@@ -1036,6 +1060,7 @@ export async function interactive(o: Options) {
     teamDepth = 1;
     roster = "";
     team.onFinish = onFinish;
+    team.onPaused = onPaused;
     team.onMetrics = () => ui.refresh();
     if (team.inbox().length)
       show({
