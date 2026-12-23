@@ -1,10 +1,14 @@
 import {
   runProcess,
+  localDocker,
+  type ConsoleInput,
   processSchema,
   type SandboxInputs,
   type ProcessSpec,
   type sandboxStatus,
 } from "./process.js";
+
+import { inspectOwned, discard, type Owner, type Claim } from "./ownership.js";
 
 const identifier = { type: "string", minLength: 1, maxLength: 64 };
 export const jobTools = [
@@ -50,11 +54,16 @@ type Job = {
   controller: AbortController;
   finished: Promise<void>;
   authorized: () => boolean;
+  input?: ConsoleInput;
+  pty: boolean;
+  cleanupPending: boolean;
 };
 
 export class JobSupervisor {
   private jobs = new Map<string, Job>();
   constructor(
+    private owner: () => Owner,
+    private ledger: () => { type: string; data: Record<string, unknown> }[],
     private clean: (value: string) => string,
     private report: (kind: string, data: Record<string, unknown>) => void,
   ) {}
@@ -69,33 +78,110 @@ export class JobSupervisor {
       pid,
       container,
       started,
+      pty: job.pty,
+      cleanupPending: !!ended && job.cleanupPending,
       elapsedMs: (ended ?? Date.now()) - started,
       code,
       truncated,
       ...(logs ? { stdout: job.stdout, stderr: job.stderr } : {}),
     };
   }
-  list() {
-    return [...this.jobs.values()].map((job) => this.describe(job));
+  list(forModel = false) {
+    return [...this.jobs.values()]
+      .filter((job) => !forModel || !job.pty)
+      .map((job) => this.describe(job));
+  }
+  input(id: string, text: string) {
+    const job = this.find(id);
+    if (!job.authorized() || job.status !== "running" || !job.input)
+      throw Error("PTY not writable");
+    job.input(text);
+  }
+  has(id: string) {
+    return this.jobs.has(id);
+  }
+  private outstanding() {
+    const open = new Map<string, Claim>();
+    for (const { type, data } of this.ledger()) {
+      if (type === "job.claim")
+        open.set(String(data.id), data as unknown as Claim);
+      if (type === "job.finished" && !data.cleanupPending)
+        open.delete(String(data.id));
+      if (type === "job.reconciled") open.delete(String(data.id));
+    }
+    for (const job of this.jobs.values())
+      if (!job.ended || !job.cleanupPending) open.delete(job.id);
+    return open;
+  }
+  async recover(
+    action: "stop" | "log" | "status",
+    id: string,
+    signal: AbortSignal,
+  ) {
+    const claim = this.outstanding().get(id);
+    if (!claim) throw Error("No orphaned job receipt");
+    const owner = this.owner();
+    const local = await localDocker(signal);
+    const guard = () => {
+      signal.throwIfAborted();
+      if (action === "log" && owner.generation !== this.owner().generation)
+        throw Error("Trust changed");
+    };
+    const result = await inspectOwned(owner, claim, local, action, guard);
+    guard();
+    if (action === "stop") {
+      this.report("job.reconciled", result);
+      const job = this.jobs.get(id);
+      if (job) job.cleanupPending = false;
+      discard(owner.home, claim);
+    }
+    if ("stdout" in result)
+      return {
+        ...result,
+        stdout: this.clean(result.stdout ?? "").slice(-16000),
+        stderr: this.clean(result.stderr ?? "").slice(-16000),
+      };
+    return result;
+  }
+  async lost(signal: AbortSignal) {
+    const items = [];
+    for (const id of this.outstanding().keys()) {
+      signal.throwIfAborted();
+      try {
+        items.push(await this.recover("status", id, signal));
+      } catch {
+        items.push({ id, status: "unverified" });
+      }
+    }
+    return items;
   }
   private find(id: string) {
     const job = this.jobs.get(id);
     if (!job) throw Error("Unknown background job");
     return job;
   }
-  log(id: string) {
+  log(id: string, forModel = false) {
     const job = this.find(id);
+    if (forModel && job.pty) throw Error("Private user PTY");
     if (!job.authorized()) throw Error("Job access revoked");
     return this.describe(job, true);
   }
-  async stop(id: string) {
+  async stop(id: string, forModel = false) {
     const job = this.find(id);
+    if (forModel && job.pty) throw Error("Private user PTY");
     job.controller.abort();
     await job.finished;
+    if (!forModel && job.cleanupPending)
+      await this.recover("stop", id, AbortSignal.timeout(20000));
     return this.describe(job);
   }
   async close() {
-    await Promise.all([...this.jobs.keys()].map((id) => this.stop(id)));
+    await Promise.all(
+      [...this.jobs.values()].map((j) => {
+        j.controller.abort();
+        return j.finished;
+      }),
+    );
     this.jobs.clear();
   }
   async start(
@@ -108,6 +194,7 @@ export class JobSupervisor {
     guard: () => void,
     inputs?: SandboxInputs,
     beforeStart?: () => void,
+    pty = false,
   ) {
     if (!sandbox.available) throw Error("Background tasks require Docker");
     if (this.active >= 4 || this.jobs.has(id)) throw Error("Job limit reached");
@@ -118,6 +205,8 @@ export class JobSupervisor {
     }
     const job: Job = {
       id,
+      pty,
+      cleanupPending: false,
       status: "starting",
       started: Date.now(),
       stdout: "",
@@ -174,8 +263,22 @@ export class JobSupervisor {
           job[key] = this.clean(content.slice(0, end + 1)).slice(-16000);
         job.truncated ||= truncated || end >= 16000;
       },
+      {
+        id,
+        owner: this.owner(),
+        onClaim: (claim) => {
+          this.report("job.claim", { ...claim });
+          job.cleanupPending = true;
+        },
+        input: pty
+          ? (write) => {
+              job.input = write;
+            }
+          : undefined,
+      },
     )
       .then((result) => {
+        job.cleanupPending = false;
         job.code = result.code;
         job.status = result.cancelled
           ? "cancelled"

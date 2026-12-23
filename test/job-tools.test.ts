@@ -162,3 +162,53 @@ test(
     );
   },
 );
+
+test(
+  "F177 ordinary nonzero process exit leaves no orphaned Docker claim",
+  { skip: !process.env.DOVETAIL_TEST_PYTHON_IMAGE },
+  async (t) => {
+    const { b, run } = setup(t);
+    b.enableJobs();
+    process.env.DOVETAIL_SANDBOX_IMAGE = process.env.DOVETAIL_TEST_PYTHON_IMAGE;
+    const r = await run("start_process", {
+      executable: "python3",
+      argv: ["-c", "raise SystemExit(17)"],
+    });
+    assert(r.ok, r.content);
+    const { id } = JSON.parse(r.content);
+    for (let i = 0; i < 175 && b.jobs!.active; i++) await delay(100);
+    assert.equal(b.jobs!.log(id).code, 17);
+    assert.deepEqual(await b.jobs!.lost(AbortSignal.timeout(10000)), []);
+  },
+);
+
+test(
+  "F175 explicit isolated PTY accepts user input and rejects model attachment",
+  { skip: !process.env.DOVETAIL_TEST_PYTHON_IMAGE },
+  async (t) => {
+    const { b, run, root } = setup(t);
+    b.enableJobs();
+    process.env.DOVETAIL_SANDBOX_IMAGE = process.env.DOVETAIL_TEST_PYTHON_IMAGE;
+    writeFileSync(
+      join(root, "tty.py"),
+      'import sys\nassert sys.stdin.isatty() and sys.stdout.isatty()\nprint("READY",flush=True)\nv=input()\nprint("ECHO_"+v,flush=True)\n',
+    );
+    assert(
+      !b.registry("build", false).some((r) => r.tool.name === "start_pty"),
+    );
+    const out = await run("start_pty", {
+      executable: "python3",
+      argv: ["tty.py"],
+    });
+    const { id } = JSON.parse(out.content);
+    for (let i = 0; i < 100 && !b.jobs!.log(id).stdout?.includes("READY"); i++)
+      await delay(100);
+    assert.match(b.jobs!.log(id).stdout!, /READY/);
+    await assert.rejects(run("process_status", { id }), /Private/);
+    await assert.rejects(run("stop_process", { id }), /Private/);
+    b.jobs!.input(id, "HELLO");
+    for (let i = 0; i < 100 && b.jobs!.active; i++) await delay(100);
+    assert.match(b.jobs!.log(id).stdout!, /ECHO_HELLO/);
+    assert.equal(b.jobs!.log(id).code, 0);
+  },
+);

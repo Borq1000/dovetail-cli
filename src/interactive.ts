@@ -1354,9 +1354,14 @@ export async function interactive(o: Options) {
           break;
         }
         writer();
-        const [executable, ...argv] = parseCommand(arg);
+        const pty = first === "--pty";
+        const [executable, ...argv] = parseCommand(pty ? rest : arg);
         const result = await broker.execute(
-          { name: "start_process", arguments: { executable, argv }, id: turn },
+          {
+            name: pty ? "start_pty" : "start_process",
+            arguments: { executable, argv },
+            id: turn,
+          },
           s.mode as Mode,
           signal,
         );
@@ -1366,12 +1371,32 @@ export async function interactive(o: Options) {
       case "jobs":
         if (first === "stop") {
           writer();
-          show(await broker.jobs!.stop(rest));
+          show(
+            broker.jobs!.has(rest)
+              ? await broker.jobs!.stop(rest)
+              : await broker.jobs!.recover("stop", rest, signal),
+          );
         } else {
           trusted();
-          if (first === "log") show(broker.jobs!.log(rest));
-          else if (!arg || first === "list") show(broker.jobs!.list());
-          else fail("Use /jobs [log|stop <id>]");
+          if (first === "log")
+            show(
+              broker.jobs!.has(rest)
+                ? broker.jobs!.log(rest)
+                : await broker.jobs!.recover("log", rest, signal),
+            );
+          else if (first === "lost") show(await broker.jobs!.lost(signal));
+          else if (first === "input") {
+            writer();
+            if (s.mode !== "build") fail("Use /build before PTY input");
+            const text = await ui.ask(
+              "Ввод PTY попадёт программе и может появиться в журнале. Не вводите секреты. > ",
+              true,
+            );
+            signal.throwIfAborted();
+            trusted();
+            broker.jobs!.input(rest, text);
+          } else if (!arg || first === "list") show(broker.jobs!.list());
+          else fail("Use /jobs [lost|log|stop|input <id>]");
         }
         break;
       case "run":

@@ -63,7 +63,12 @@ function effectOf(name: string): Effect {
   if (name === demoTool.name) return "read";
   if (name === httpTool.name || name === webSearch.name) return "network";
   if (name === "process_status") return "read";
-  if (name === "start_process" || name === "stop_process") return "process";
+  if (
+    name === "start_process" ||
+    name === "start_pty" ||
+    name === "stop_process"
+  )
+    return "process";
   if (processToolNames.some((n) => n === name)) return "process";
   return fileTools.find((t) => t.name === name)?.effect ?? "external";
 }
@@ -74,6 +79,13 @@ export class Broker {
   jobs?: JobSupervisor;
   enableJobs() {
     this.jobs ??= new JobSupervisor(
+      () => ({
+        home: this.config.home,
+        root: this.config.root,
+        session: this.id,
+        generation: this.config.trustVersion,
+      }),
+      () => this.db.events(this.id),
       (value) => this.config.clean(value),
       (kind, data) => {
         this.db.append(this.id, kind, data);
@@ -266,13 +278,15 @@ export class Broker {
       inputs?: SandboxInputs,
     ) => {
       const rule = authorize(policy(effect, sandbox));
-      if (rule !== "ask") return rule === "allow";
+      if (rule !== "ask" && !(name === "start_pty" && rule === "allow"))
+        return rule === "allow";
       waiting();
       const preview =
         config.root + "\n" + name + " " + JSON.stringify(a) + "\n" + detail;
       const scoped =
         (effect === "process" &&
           sandbox &&
+          name !== "start_pty" &&
           !!inputs &&
           !process.env.DOVETAIL_SANDBOX_RUNTIME) ||
         effect === "write";
@@ -343,10 +357,10 @@ export class Broker {
       guard();
       const result =
         name === "stop_process"
-          ? await this.jobs.stop(String(a.id))
+          ? await this.jobs.stop(String(a.id), true)
           : a.id
-            ? this.jobs.log(String(a.id))
-            : this.jobs.list();
+            ? this.jobs.log(String(a.id), true)
+            : this.jobs.list(true);
       guard();
       return { ok: true, content: config.clean(JSON.stringify(result)) };
     }
@@ -433,15 +447,13 @@ export class Broker {
         return { ok: true, content: config.clean(content) };
       });
     }
-    if (name === "start_process" || processToolNames.some((n) => n === name)) {
-      if (name === "start_process" && !this.jobs) return denied;
+    const background = name === "start_process" || name === "start_pty";
+    if (background || processToolNames.some((n) => n === name)) {
+      if (background && !this.jobs) return denied;
       const spec = a as unknown as ProcessSpec;
       const sandbox = await sandboxStatus(signal);
       guard();
-      if (
-        !sandbox.available &&
-        (permission === "custom" || name === "start_process")
-      )
+      if (!sandbox.available && (permission === "custom" || background))
         return {
           ...denied,
           content:
@@ -455,7 +467,8 @@ export class Broker {
         : fingerprint(config.root, spec);
       const before = revision(config.root);
       const inputs =
-        sandbox.available && authorize(policy("process", true)) === "ask"
+        sandbox.available &&
+        (name === "start_pty" || authorize(policy("process", true)) === "ask")
           ? await sandboxInputs(config.root, signal, guard)
           : undefined;
       if (
@@ -478,7 +491,7 @@ export class Broker {
         fail("Executable changed", 3);
       if (before !== revision(config.root))
         fail("Project changed after approval", 3);
-      if (name === "start_process") {
+      if (background) {
         const jobs = this.jobs!;
         return this.effect({ name, spec, before }, async (operationId) => {
           const info = await jobs.start(
@@ -491,6 +504,7 @@ export class Broker {
             guard,
             inputs,
             request?.beforeStart,
+            name === "start_pty",
           );
           return { ok: true, content: JSON.stringify(info) };
         });

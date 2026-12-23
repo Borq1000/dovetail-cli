@@ -1,4 +1,12 @@
-﻿import { spawn, execFile } from "node:child_process";
+﻿import {
+  claimContainer,
+  claimArgs,
+  discard,
+  inspectOwned,
+  type Claim,
+  type Owner,
+} from "./ownership.js";
+import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -168,6 +176,13 @@ type OutputObserver = (
   content: string,
   truncated: boolean,
 ) => void;
+export type ConsoleInput = (text: string) => void;
+export type Supervised = {
+  id: string;
+  owner: Owner;
+  onClaim: (claim: Claim) => void;
+  input?: (write: ConsoleInput) => void;
+};
 export type ProcessObserver = (pid: number, container?: string) => void;
 async function hostRun(
   executable: string,
@@ -179,6 +194,7 @@ async function hostRun(
   max: number,
   onStart?: ProcessObserver,
   onOutput?: OutputObserver,
+  input?: Supervised["input"],
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   const child = spawn(executable, argv, {
@@ -187,15 +203,29 @@ async function hostRun(
     detached: !win,
     cwd,
     env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
   });
+  if (input && child.stdin) {
+    const stdin = child.stdin;
+    stdin.on("error", () => stdin.destroy());
+    input((text) => {
+      if (
+        !stdin.writable ||
+        stdin.writableNeedDrain ||
+        text.length > 4096 ||
+        /[\x00-\x1f\x7f]/.test(text)
+      )
+        throw Error("PTY input unavailable or invalid");
+      stdin.write(text + "\n");
+    });
+  }
   const chunks: Record<string, Buffer[]> = { stdout: [], stderr: [] };
   let size = 0,
     truncated = false,
     timedOut = false,
     cancelled = false;
   for (const key of ["stdout", "stderr"] as const)
-    child[key].on("data", (b: Buffer) => {
+    child[key]!.on("data", (b: Buffer) => {
       if (size + b.length > max) truncated = true;
       if (size < max) {
         const c = b.subarray(0, max - size);
@@ -240,8 +270,8 @@ async function hostRun(
           child.kill("SIGKILL");
         }
       }
-      child.stdout.destroy();
-      child.stderr.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     })();
   };
   const cancel = () => {
@@ -318,12 +348,7 @@ else
  node -e 'require("net").connect(443,"192.0.2.1").on("connect",()=>process.exit(1)).on("error",e=>process.exit(["ENETUNREACH","EHOSTUNREACH"].includes(e.code)?0:1))'
 fi
 echo ok`;
-async function backend(signal?: AbortSignal) {
-  const image = process.env.DOVETAIL_SANDBOX_IMAGE;
-  if (!image || !/^[_a-zA-Z0-9][a-zA-Z0-9.:/_@-]*$/.test(image))
-    throw Error(
-      "Set DOVETAIL_SANDBOX_IMAGE to a trusted local Linux image with Python or Node",
-    );
+export async function localDocker(signal?: AbortSignal) {
   // npm and some virtual environments prepend project executables to PATH.
   // Never run untrusted workspace code to establish the isolation boundary.
   const docker =
@@ -364,6 +389,15 @@ async function backend(signal?: AbortSignal) {
   if (!/^(?:unix:\/\/\/|npipe:\/{4}\.\/pipe\/)[-\w/.]+$/.test(host))
     throw Error("Docker must be local");
   const prefix = ["--host", host];
+  return { docker, prefix, env, run };
+}
+async function backend(signal?: AbortSignal) {
+  const image = process.env.DOVETAIL_SANDBOX_IMAGE;
+  if (!image || !/^[_a-zA-Z0-9][a-zA-Z0-9.:/_@-]*$/.test(image))
+    throw Error(
+      "Set DOVETAIL_SANDBOX_IMAGE to a trusted local Linux image with Python or Node",
+    );
+  const { docker, prefix, env, run } = await localDocker(signal);
   const [info] = JSON.parse(await run([...prefix, "image", "inspect", image]));
   if (
     info.Os !== "linux" ||
@@ -585,6 +619,7 @@ export async function runProcess(
   expected?: SandboxInputs,
   beforeStart?: () => void,
   onOutput?: OutputObserver,
+  supervisor?: Supervised,
 ): Promise<ProcessResult> {
   const coldGo =
     isolated &&
@@ -603,6 +638,7 @@ export async function runProcess(
     throw Error("Process limit invalid");
   signal.throwIfAborted();
   if (!isolated) {
+    if (supervisor) throw Error("Background requires verified Docker");
     const { executable, cwd, env, cli } = resolveHost(root, spec);
     guard?.();
     return hostRun(
@@ -648,11 +684,32 @@ export async function runProcess(
     if (expected && JSON.stringify(inputs) !== JSON.stringify(expected))
       throw Error("Sandbox inputs changed after approval");
     chmodSync(dir, 0o755);
+    const owner = supervisor?.owner ?? {
+      home: privateDir,
+      root,
+      session: name,
+      generation: "",
+    };
+    const claim = claimContainer(
+      owner,
+      supervisor?.id ?? randomUUID(),
+      prefix,
+      id,
+      name,
+      timeout,
+      !!supervisor?.input,
+    );
     const args = [
       ...prefix,
       "run",
       "--name",
       name,
+      ...claimArgs(owner.home, claim),
+      "--log-driver=local",
+      "--log-opt=max-size=1m",
+      "--log-opt=max-file=1",
+      "--log-opt=compress=false",
+      ...(supervisor?.input ? ["--interactive"] : []),
       ...isolation,
       ...runtimeOptions(base, runtime),
       ...(sdk ? ["--tmpfs", "/opt/sdk:rw,exec,size=180m,mode=1777"] : []),
@@ -681,10 +738,22 @@ export async function runProcess(
       sdk,
       seed,
       cwd,
+      ...(supervisor?.input
+        ? [
+            "python3",
+            "-I",
+            "-S",
+            "-u",
+            "-c",
+            "import pty,os,sys;code=os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:]));sys.exit(code if code>=0 else 128-code)",
+          ]
+        : []),
       spec.executable,
       ...spec.argv,
     ];
     beforeStart?.();
+    guard?.();
+    supervisor?.onClaim(claim);
     guard?.();
     const result = await hostRun(
       docker,
@@ -696,20 +765,26 @@ export async function runProcess(
       max,
       onStart ? (pid) => onStart(pid, name) : undefined,
       onOutput,
+      supervisor?.input,
     );
-    if (result.cancelled || result.timedOut) {
+    if (
+      result.cancelled ||
+      result.timedOut ||
+      (supervisor && result.code !== 0)
+    ) {
       try {
-        await exec(docker, [...prefix, "rm", "-f", name], {
-          cwd: tmpdir(),
-          env,
-          windowsHide: true,
-          timeout: 10000,
-        });
-      } catch (e) {
-        if (!/No such container/i.test(String(e)))
-          throw Error("Verify Docker cleanup: " + name);
+        await inspectOwned(
+          owner,
+          claim,
+          { docker, prefix, env },
+          "stop",
+          () => {},
+        );
+      } catch {
+        throw Error("Verify Docker cleanup: " + name);
       }
     }
+    discard(owner.home, claim);
     return result;
   } finally {
     rmSync(privateDir, { recursive: true, force: true, maxRetries: 3 });
