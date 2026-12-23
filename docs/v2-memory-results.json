@@ -9,8 +9,8 @@
   "F134": [
     "Полностью",
     "src/extensions/index.ts catalog, entries и запуск interactive",
-    "test/custom_conpty.py, test/extensions-v2.test.ts",
-    "ConPTY с двумя навыками. Для CSV предложен project:opal, отказ и подмена исключают передачу. Согласованный текст отправлен один раз.",
+    "test/custom_conpty.py, test/extensions-v2.test.ts, docs/review_skills45.md",
+    "ConPTY с двумя навыками. Для CSV предложен project:opal. Подмена как до согласия, так и при подтверждении пакета отменяет отправку. Согласованный текст отправлен один раз на запрос.",
     "Отбор по описанию, применение только с согласия."
   ],
   "F135": [
@@ -44,8 +44,8 @@
   "F139": [
     "Полностью",
     "src/interactive.ts dispatch и template для commands",
-    "test/custom_conpty.py, test/extensions-v2.test.ts",
-    "В ConPTY выполнена /audit с путём с пробелами. Отказ не создал запрос, /exit осталась встроенной.",
+    "test/custom_conpty.py, test/extensions-v2.test.ts, docs/review_skills45.md",
+    "В ConPTY выполнена /audit с путём с пробелами. Отказ и изменение манифеста после предпросмотра исключили отправку, /exit осталась встроенной.",
     "Пользовательские команды разворачиваются в текст задачи."
   ],
   "F140": [
