@@ -15,9 +15,19 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Config } from "../src/config.js";
 import { GoalQueue } from "../src/queue.js";
+import { ExecProtocol } from "../src/sdk.js";
 import { Store } from "../src/store/index.js";
 
-for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
+for (const scenario of [
+  "failure",
+  "alternating",
+  "fresh",
+  "pause",
+  "stop",
+  "steering",
+  "jsonl",
+  "rollback",
+]) {
   test("F235 F236 CLI crash and resume during " + scenario, async (t) => {
     const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-stall-")));
     const root = join(tmp, "repo"),
@@ -36,6 +46,15 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
       "list_files",
     ];
     const script = failure ? Array(3).fill("read_file") : [...repeated];
+    if (scenario === "steering") script.length = 1;
+    if (scenario === "rollback") {
+      script.splice(0, script.length, "test");
+      writeFileSync(join(root, "report.txt"), "North");
+      writeFileSync(
+        join(root, "fail.test.cjs"),
+        'require("node:test")("should fail", () => require("node:assert/strict").fail("SENTINEL"));',
+      );
+    }
     if (scenario === "fresh") script.push("read_file");
     const packets: {
       messages: { content?: string }[];
@@ -47,9 +66,11 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
       const i = packets.push(JSON.parse(text)) - 1;
       const name = script[i];
       const args =
-        name === "read_file"
-          ? { path: failure ? "missing.txt" : "row.txt" }
-          : {};
+        name === "test"
+          ? { executable: "node", argv: ["--test", "fail.test.cjs"] }
+          : name === "read_file"
+            ? { path: failure ? "missing.txt" : "row.txt" }
+            : {};
       const message = name
         ? {
             role: "assistant",
@@ -102,12 +123,26 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
       input,
       `
       import {Terminal} from "${new URL("../src/tui/index.js", import.meta.url).href}";
+      import {Team} from "${new URL("../src/runtime/team.js", import.meta.url).href}";
       import {Store} from "${new URL("../src/store/index.js", import.meta.url).href}";
       import assert from "node:assert/strict";
       const append=Store.prototype.append;
       const controller=new AbortController();
+      const start=Team.prototype.start;
+      Team.prototype.start=function(...args){
+        const channel=start.apply(this,args);
+        if(process.env.DT_STEER) this.send("main",process.env.DT_STEER);
+        return channel;
+      };
       let seen=0;
       const appendStep=Store.prototype.appendStep;
+      const record=Store.prototype.record;
+      Store.prototype.record=function(...args){
+        const event=record.apply(this,args);
+        if(process.env.DT_ROLLBACK && event.type==="tool.result")
+          throw Error("rollback after first insert");
+        return event;
+      };
       Store.prototype.appendStep=function(...args){
         const result=appendStep.apply(this,args);
         if(++seen===Number(process.env.DT_AFTER)) process.exit(93);
@@ -142,9 +177,10 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
         : [
             "/goal Create report.txt containing the exact text North",
             "",
-            "node --test",
+            scenario === "rollback" ? "" : "node --test",
             "yes",
             "workspace",
+            ...(scenario === "rollback" ? ["yes"] : []),
           ];
       try {
         const { stdout } = await promisify(execFile)(
@@ -175,6 +211,9 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
               DT_INPUT: JSON.stringify(answers),
               DT_AFTER: String(after),
               DT_INTERRUPT: interrupt,
+              DT_STEER:
+                scenario === "steering" && !id ? "Preserve row.txt" : "",
+              DT_ROLLBACK: scenario === "rollback" && !id ? "1" : "",
             },
           },
         );
@@ -200,6 +239,112 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
       } finally {
         db.close();
       }
+    }
+    if (scenario === "jsonl") {
+      const command = promisify(execFile)(
+        process.execPath,
+        [
+          cli,
+          "exec",
+          "--profile",
+          "fixture",
+          "--mode",
+          "plan",
+          "--root",
+          root,
+          "--json",
+          "--permissions",
+          "read-only",
+          "--send",
+          "workspace",
+          "Inspect",
+        ],
+        {
+          cwd: root,
+          timeout: 30000,
+          windowsHide: true,
+          env: {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            HOME: home,
+            USERPROFILE: home,
+            DOVETAIL_HOME: home,
+          },
+        },
+      );
+      await assert.rejects(
+        command,
+        (error: { code: number; stdout: string }) => {
+          assert.equal(error.code, 6, error.stdout);
+          const protocol = new ExecProtocol();
+          const events = error.stdout
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => protocol.push(line));
+          assert.equal(protocol.finish(error.code).status, "paused");
+          assert.equal(
+            events.filter((e) => e.type === "strategy.pivot").length,
+            1,
+          );
+          assert.equal(
+            events.filter((e) => e.type === "tool.result").length,
+            6,
+          );
+          for (const [i, e] of events.entries())
+            if (e.type === "tool.result")
+              assert.equal(events[i + 1].type, "goal.updated");
+          return true;
+        },
+      );
+      return;
+    }
+    if (scenario === "rollback") {
+      assert.match(await launch(), /rollback after first insert/);
+      const { id, events, item } = inspect();
+      assert.equal(item.state, "paused");
+      assert(
+        events.some(
+          (e) =>
+            e.type === "operation.finished" &&
+            e.data.result.check?.exitCode === 1,
+        ),
+      );
+      assert(!events.some((e) => e.type === "tool.result"));
+      assert(
+        !events.some(
+          (e) => e.type === "goal.updated" && e.data.doneEvidence.length,
+        ),
+      );
+      await launch(id);
+      assert.equal(inspect().item.state, "paused");
+      assert.deepEqual(
+        inspect().goal?.doneEvidence.map((c) => [
+          c.command,
+          c.blockingOnly,
+          c.summary,
+        ]),
+        [["node --test fail.test.cjs", true, ""]],
+      );
+      return;
+    }
+    if (scenario === "steering") {
+      await launch(undefined, 1);
+      const { id, events, goal, item } = inspect();
+      assert(
+        events.some(
+          (e) => e.type === "runtime.receipt" && e.data.state === "accepted",
+        ),
+      );
+      assert.deepEqual(goal?.constraints, ["Preserve row.txt"]);
+      assert.deepEqual(item.constraints, goal.constraints);
+      await launch(id);
+      assert.deepEqual(inspect().goal?.constraints, ["Preserve row.txt"]);
+      assert(
+        !inspect().events.some(
+          (e) => e.type === "task.queue" && e.data.state === "completed",
+        ),
+      );
+      return;
     }
     await launch(undefined, failure ? 2 : 4);
     const { id, item, goal } = inspect();

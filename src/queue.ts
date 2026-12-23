@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { revision } from "./evidence.js";
 import { criteria, currentReceipt, type Evaluation } from "./obligations.js";
 import type { Check, Goal, Outcome } from "./core/index.js";
-import type { Store } from "./store/index.js";
+import type { Event, Store } from "./store/index.js";
 
 export interface QueueItem {
   id: string;
@@ -52,6 +52,24 @@ export function newTask(
 const usage =
   "/tasks add TASK | priority ID N | check ID TEXT | constraint ID TEXT | cancel ID | start ID | done ID";
 
+// On a crash or a failed step commit, the last queue row can predate an
+// already accepted instruction. Use the same recovery boundary as /pause.
+function recoverConstraints(item: QueueItem, events: Event[], start: number) {
+  const { turnId } = events[start];
+  const current = events.slice(start + 1).filter((e) => e.turnId === turnId);
+  const snapshot = current.findLast(
+    (e) => e.type === "goal.updated" && e.data.queueId === item.id,
+  );
+  if (!snapshot) return;
+  const saved = snapshot.data as Goal;
+  if (item.constraints.every((v, i) => saved.constraints[i] === v))
+    item.constraints = [...saved.constraints];
+  // The first user message starts the goal. Later ones in this turn are
+  // steering already consumed by the kernel, possibly before its next save.
+  for (const msg of current.filter((e) => e.type === "message.user").slice(1))
+    if (msg.seq > snapshot.seq) item.constraints.push(msg.data.content);
+}
+
 /** Durable, single-writer queue. A profile transfer starts a new visibility scope.
  Stored snapshots are excluded from model context until explicitly selected. */
 export class GoalQueue {
@@ -63,7 +81,8 @@ export class GoalQueue {
   list(tracked?: ReadonlySet<number>): QueueItem[] {
     const items = new Map<string, QueueItem>();
     const hidden = new Set<string>();
-    for (const e of this.db.events(this.session)) {
+    const events = this.db.events(this.session);
+    for (const e of events) {
       if (e.type === "context.reset") items.clear();
       if (e.type !== "task.queue") continue;
       // A newer off-record edit must not appear in the project overview,
@@ -73,6 +92,19 @@ export class GoalQueue {
       else hidden.delete(e.data.id);
     }
     for (const id of hidden) items.delete(id);
+    // The project overview is limited to tracked queue rows. Never import
+    // private session messages or snapshots into that view.
+    if (!tracked) {
+      for (const item of items.values())
+        if (item.state === "active")
+          recoverConstraints(
+            item,
+            events,
+            events.findLastIndex(
+              (e) => e.type === "task.queue" && e.data.id === item.id,
+            ),
+          );
+    }
     for (const id of this.staleReceipts(items.values()))
       items.get(id)!.state = "stale";
     // Map insertion order makes ties FIFO, including after priority changes.
@@ -102,12 +134,7 @@ export class GoalQueue {
     return revision(this.db.root);
   }
   previous(id: string): Goal | undefined {
-    const events = this.db.events(this.session);
-    const reset = events.findLastIndex((e) => e.type === "context.reset");
-    return events
-      .slice(reset + 1)
-      .findLast((e) => e.type === "goal.updated" && e.data.queueId === id)
-      ?.data;
+    return this.db.currentGoal(this.session, id);
   }
   active() {
     return this.list().find((t) => t.state === "active");
@@ -164,21 +191,7 @@ export class GoalQueue {
     )
       throw Error("Goal attempt is no longer active");
     const item: QueueItem = entry.data;
-    // The first user message starts the goal. Later ones in this turn are
-    // steering already consumed by the kernel, possibly before its next save.
-    const current = events.slice(start + 1).filter((e) => e.turnId === turn);
-    const snapshot = current.findLast(
-      (e) => e.type === "goal.updated" && e.data.queueId === id,
-    );
-    if (snapshot) {
-      const saved = snapshot.data as Goal;
-      if (item.constraints.every((v, i) => saved.constraints[i] === v))
-        item.constraints = [...saved.constraints];
-      for (const msg of current
-        .filter((e) => e.type === "message.user")
-        .slice(1))
-        if (msg.seq > snapshot.seq) item.constraints.push(msg.data.content);
-    }
+    recoverConstraints(item, events, start);
     item.state = action === "pause" ? "paused" : "cancelled";
     return this.persist(item, turn);
   }

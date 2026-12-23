@@ -95,6 +95,32 @@ test("F237 direct kernel builds also require a prior failure for regression chec
     assert.equal(outcome.code, baseline === "v0" ? 0 : 6);
   }
 });
+test("F237 a runner error after an exit-zero command cannot prove a regression", async () => {
+  const runner = setup([[call("first"), call("second"), done], ready], {
+    goal: { acceptanceChecks: ["regression:node --test"] },
+    currentRevision: () => "v1",
+    async execute(c) {
+      const result = checked();
+      if (c.id === "first") {
+        result.ok = false;
+        result.check!.revision = "previous";
+      }
+      return result;
+    },
+  });
+  assert.equal((await runner.run()).code, 6);
+});
+test("G03 resumed direct builds keep failed suites as blockers on matching bytes", async () => {
+  const failure = { ...checked(1).check!, stale: true, blockingOnly: true };
+  for (const command of ["node --test", "node --test other"]) {
+    const outcome = await setup([[call("next"), done], ready], {
+      goal: { doneEvidence: [failure] },
+      currentRevision: () => "v1",
+      execute: async () => checked(0, command),
+    }).run();
+    assert.equal(outcome.code, command === failure.command ? 0 : 6);
+  }
+});
 test("A19 kernel requests missing check and accepts fresh evidence", async () => {
   const runner = setup([ready, [call("1", "edit"), call("2"), done], ready]);
   const outcome = await runner.run();

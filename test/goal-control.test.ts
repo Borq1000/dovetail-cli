@@ -64,6 +64,18 @@ test("F245 F247 interruption follows only the matching turn and preserves consum
   });
   db.append(id, "message.user", { content: "different turn" }, "other");
   emit("message.user", { content: "Stop at the first discrepancy" });
+  assert.deepEqual(queue.active()?.constraints, [
+    "No writes",
+    "No git",
+    "Stop at the first discrepancy",
+  ]);
+  const tracked = new Set(
+    db
+      .events(id)
+      .filter((e) => e.type === "task.queue")
+      .map((e) => e.seq),
+  );
+  assert.deepEqual(queue.list(tracked)[0].constraints, ["No writes"]);
   assert.deepEqual(queue.interrupt(item.id, "first", "pause").constraints, [
     "No writes",
     "No git",
@@ -82,6 +94,68 @@ test("F245 F247 interruption follows only the matching turn and preserves consum
   assert.equal(queue.interrupt(item.id, "next", "stop").state, "cancelled");
   assert.throws(() => queue.finish(item.id, false, "next"), /not active/);
   assert.throws(() => queue.start(item.id, "again"), /already closed/);
+});
+
+test("F235 side commands, other calls and successful process receipts cannot amend a build", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const { id } = db.create("demo", "build");
+  const queue = new GoalQueue(db, id);
+  const item = queue.add("Build");
+  const goal = {
+    mode: "build" as const,
+    objective: item.objective,
+    queueId: item.id,
+    constraints: [],
+    acceptanceChecks: [],
+    artifacts: [],
+    plan: [],
+    doneEvidence: [],
+    runLimits: {},
+  };
+  db.append(id, "goal.updated", goal, "build");
+  for (const mode of ["review", "plan", "ask"] as const) {
+    const side = {
+      ...goal,
+      mode,
+      objective: "Side command",
+      queueId: undefined,
+    };
+    const pair = db.appendStep(
+      id,
+      mode,
+      { name: "read_file", ok: true, content: "text" },
+      side,
+      `${mode}.updated`,
+    );
+    assert.equal(pair.snapshot.type, `${mode}.updated`);
+    assert.equal(pair.snapshot.seq, pair.observation.seq + 1);
+    assert.deepEqual(db.currentGoal(id), goal);
+  }
+  for (const [turn, callId, exitCode] of [
+    ["side", "t", 1],
+    ["build", "other", 1],
+    ["build", "t", 0],
+  ] as const) {
+    db.append(id, "goal.updated", goal, "build");
+    db.append(id, "tool.started", { callId: "t", name: "test" }, turn);
+    const op = turn + callId;
+    db.begin(id, op, {
+      name: "test",
+      callId,
+      spec: { executable: "node", argv: ["--test"] },
+      before: "bytes",
+    });
+    db.finish(id, op, {
+      check: {
+        command: "node --test",
+        revision: "bytes",
+        exitCode,
+        summary: "PRIVATE",
+      },
+    });
+    assert.deepEqual(queue.previous(item.id), goal);
+  }
 });
 
 test("F245 F247 unrelated commands cannot be interrupted as goals or lose a draft", async (t) => {

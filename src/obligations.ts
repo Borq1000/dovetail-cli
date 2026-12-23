@@ -153,26 +153,49 @@ export function latestChecks(checks: Check[], revision: string) {
   );
 }
 
+function commandPassed(
+  c: Extract<Criterion, { command: string }>,
+  checks: Check[],
+  revision: string,
+  latest: Map<string, Check>,
+) {
+  const check = latest.get(c.command);
+  return (
+    !!check?.revision &&
+    !check.stale &&
+    !check.blockingOnly &&
+    check.exitCode === 0 &&
+    (c.kind !== "output" ||
+      (typeof check.summary === "string" &&
+        check.summary.includes(c.expected))) &&
+    (c.kind !== "regression" || regressionPassed(checks, c.command, revision))
+  );
+}
+
 /** Queue and project views must invalidate the same recorded completion. */
 export function currentReceipt(
   receipt: { evaluation: Evaluation; checks: Check[] } | undefined,
   current: string | undefined,
 ) {
+  if (
+    !current ||
+    receipt?.evaluation?.revision !== current ||
+    receipt.evaluation.policy !== 2 ||
+    !Array.isArray(receipt.checks) ||
+    !Array.isArray(receipt.evaluation.criteria) ||
+    !receipt.evaluation.criteria.length ||
+    !Array.isArray(receipt.evaluation.missing) ||
+    receipt.evaluation.missing.length
+  )
+    return false;
+  const latest = latestChecks(receipt.checks, current);
   return (
-    !!current &&
-    receipt?.evaluation?.revision === current &&
-    receipt.evaluation.policy === 2 &&
-    // Older receipts could mask a failed suite with a stale marker.
-    Array.isArray(receipt.checks) &&
-    Array.isArray(receipt.evaluation.criteria) &&
     receipt.evaluation.criteria.every(
       (c) =>
-        c.kind !== "regression" ||
-        regressionPassed(receipt.checks, c.command, current),
+        !("command" in c) || commandPassed(c, receipt.checks, current, latest),
     ) &&
-    [...latestChecks(receipt.checks, current).values()].every(
-      (check) => check.exitCode === 0,
-    )
+    // Older receipts could mask a failed suite with a stale marker.
+    [...latest.values()].every((check) => check.exitCode === 0)
   );
 }
 
@@ -286,16 +309,7 @@ export function evaluate(
         continue;
       }
     } else if ("command" in c) {
-      const check = latest.get(c.command);
-      if (
-        !check ||
-        check.stale ||
-        check.exitCode !== 0 ||
-        !check.revision ||
-        (c.kind === "output" && !check.summary.includes(c.expected)) ||
-        (c.kind === "regression" &&
-          !regressionPassed(goal.doneEvidence, c.command, revision))
-      ) {
+      if (!commandPassed(c, goal.doneEvidence, revision, latest)) {
         result.missing.push(
           c.kind + ": " + c.command + " (" + c.expected + ")",
         );

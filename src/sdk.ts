@@ -58,6 +58,7 @@ const eventTypes = [
   "limits",
   "budget",
   "context.pressure",
+  "strategy.pivot",
 ] as const;
 type Dict = Record<string, unknown>;
 
@@ -296,6 +297,15 @@ export class ExecProtocol {
         break;
       case "workspace.initial":
         requireValid(d.git === false || Object.hasOwn(d, "status"));
+        break;
+      case "strategy.pivot":
+        requireValid(
+          typeof d.stepId === "string" &&
+            typeof d.repeated === "string" &&
+            strings(d.alternatives) &&
+            d.alternatives.length > 0 &&
+            !d.alternatives.includes(d.repeated),
+        );
         break;
       case "context.pressure":
         requireValid(

@@ -6,7 +6,12 @@ import {
 } from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
-import { evaluate, regressionPassed, type Evaluation } from "../obligations.js";
+import {
+  evaluate,
+  latestChecks,
+  regressionPassed,
+  type Evaluation,
+} from "../obligations.js";
 import { Ajv } from "ajv";
 import { compactTurn, revisedObservation } from "./context.js";
 import { requestsRegressionTest, TestChanges } from "./regression.js";
@@ -233,14 +238,18 @@ export function validateAmendedCall(tool: Tool, call: Call) {
   registry([tool])([call]);
 }
 
-function missingChecks(goal: Goal) {
-  const latest = new Map(
-    goal.doneEvidence.filter((c) => !c.stale).map((c) => [c.command, c]),
-  );
+function missingChecks(goal: Goal, revision?: string) {
+  const latest = revision
+    ? latestChecks(goal.doneEvidence, revision)
+    : new Map(
+        goal.doneEvidence.filter((c) => !c.stale).map((c) => [c.command, c]),
+      );
   const required = new Set(goal.acceptanceChecks);
-  if (!latest.size) required.add("*");
+  if (![...latest.values()].some((c) => !c.stale && !c.blockingOnly))
+    required.add("*");
   else required.delete("*");
   for (const [command, check] of latest) {
+    if (check.exitCode === 0 && (check.stale || check.blockingOnly)) continue;
     if (
       check.exitCode === 0 &&
       check.revision &&
@@ -694,8 +703,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           observations.clear();
           continue;
         }
+        let revision: string | undefined;
         if (!strict && o.currentRevision && goal.doneEvidence.length) {
-          const revision = o.currentRevision();
+          revision = o.currentRevision();
           for (const check of goal.doneEvidence)
             if (check.revision !== revision) check.stale = true;
         }
@@ -712,7 +722,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           }
         }
         const missing =
-          result?.missing ?? (o.mode === "build" ? missingChecks(goal) : []);
+          result?.missing ??
+          (o.mode === "build" ? missingChecks(goal, revision) : []);
         if (regression?.missing) missing.push(regressionReason);
         if (result) {
           goal.verification = result;
@@ -793,6 +804,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             result.check = {
               ...result.check,
               exitCode: 1,
+              blockingOnly: true,
               summary: "Runner reported failure. " + result.check.summary,
             };
           goal.doneEvidence.push({ ...result.check });

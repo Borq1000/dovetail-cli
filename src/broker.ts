@@ -863,7 +863,7 @@ export class Broker {
       // cannot have run user code. Keep host and later errors ambiguous.
       let dispatchPossible = !sandbox.available;
       return this.effect(
-        { name, spec, key, before },
+        { name, callId: call.id, spec, key, before },
         async (operationId) => {
           const r = await runProcess(
             config.root,
@@ -911,6 +911,7 @@ export class Broker {
               ? {
                   command,
                   exitCode: ok ? 0 : r.code || 1,
+                  ...(r.cancelled || r.timedOut ? { blockingOnly: true } : {}),
                   revision: before,
                   summary: config
                     .clean(r.stdout + "\n" + r.stderr)

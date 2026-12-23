@@ -152,6 +152,22 @@ test("SDK rejects malformed, mixed, partial and duplicate event streams", () => 
     [started, complete.replace(id, randomUUID())],
     [started, event(2, "run.finished", { status: "completed" })],
     [started, event(2, "message.user", { content: 12 })],
+    [
+      started,
+      event(2, "strategy.pivot", {
+        stepId: "a",
+        repeated: "read_file",
+        alternatives: ["read_file"],
+      }),
+    ],
+    [
+      started,
+      event(2, "strategy.pivot", {
+        stepId: "a",
+        repeated: "read_file",
+        alternatives: [false],
+      }),
+    ],
     [started, event(2, "unknown", {})],
     [started, complete.replace('"code":0', '"code":6')],
     [started, complete.replace('"paths":[]', '"paths":[false]')],

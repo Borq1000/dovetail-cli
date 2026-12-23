@@ -25,6 +25,7 @@ import {
 import { join } from "node:path";
 import { Journal, MAX, sha } from "../tools/files.js";
 import { dataHome, historyIdentity, open, projectSpendKey } from "./schema.js";
+import { checkCommand } from "../core/check-command.js";
 import type { Goal } from "../core/index.js";
 import {
   projectChecks,
@@ -886,19 +887,71 @@ export class Store {
     return summary;
   }
   private readonly views = new Map<string, EvidenceView>();
-  currentGoal(id: string): (Goal & { queueId?: string }) | undefined {
+  currentGoal(id: string, queueId?: string): Goal | undefined {
     const row = this.db
       .prepare(
-        "SELECT seq,data FROM events WHERE session=? AND seq>? AND type='goal.updated' ORDER BY seq DESC LIMIT 1",
+        `SELECT seq,turnId,data FROM events WHERE session=? AND seq>? AND type='goal.updated'
+          AND (? IS NULL OR json_extract(data,'$.queueId')=?) ORDER BY seq DESC LIMIT 1`,
       )
-      .get(id, this.get(id).reset!);
+      .get(id, this.get(id).reset!, queueId ?? null, queueId ?? null);
     if (!row) return;
     const data = JSON.parse(String(row.data));
+    if (Array.isArray(data.doneEvidence))
+      this.recoverFailedCheck(id, Number(row.seq), String(row.turnId), data);
     projectEvent(
       { seq: Number(row.seq), type: "goal.updated", data },
       this.views.get(id),
     );
     return data;
+  }
+  // The process ledger commits independently of appendStep. If the step
+  // rolled back, retain a known failure on these bytes as a veto only. Do
+  // not recreate a tool result, positive proof, log or regression baseline.
+  private recoverFailedCheck(
+    id: string,
+    seq: number,
+    turn: string,
+    goal: Goal,
+  ) {
+    const [started, approved, finished] = this.db
+      .prepare(
+        `SELECT turnId,type,data FROM events WHERE session=? AND seq>? AND type IN
+         ('tool.started','operation.approved','operation.finished','tool.result')
+         ORDER BY seq LIMIT 3`,
+      )
+      .all(id, seq);
+    if (
+      started?.type !== "tool.started" ||
+      started.turnId !== turn ||
+      approved?.type !== "operation.approved" ||
+      finished?.type !== "operation.finished" ||
+      approved.turnId !== finished.turnId
+    )
+      return;
+    const call = JSON.parse(String(started.data));
+    const { args, operationId } = JSON.parse(String(approved.data));
+    const receipt = JSON.parse(String(finished.data));
+    const check = receipt.result?.check;
+    if (
+      operationId !== receipt.operationId ||
+      !args?.spec ||
+      args.name !== call.name ||
+      !call.callId ||
+      args.callId !== call.callId ||
+      !check?.revision ||
+      check.revision !== args.before ||
+      !Number.isSafeInteger(check.exitCode) ||
+      check.exitCode === 0
+    )
+      return;
+    goal.doneEvidence.push({
+      command: checkCommand(args.spec, check.command),
+      revision: check.revision,
+      exitCode: check.exitCode,
+      stale: true,
+      blockingOnly: true,
+      summary: "",
+    });
   }
   /** The caller supplies a revision only when the current policy permits reading.
    * Never apply a cached revision to observations produced after the snapshot. */

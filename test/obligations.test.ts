@@ -242,6 +242,25 @@ test("F237 an out-of-order legacy regression receipt cannot be approved", async 
     /stale/,
   );
 });
+test("G03 stale or missing proof of a named suite cannot authorize approval", async (t) => {
+  const { queue, run, db, id } = fixture(t);
+  const { task, out } = await run("Review rounding", ["node --test smoke"]);
+  const item = queue.finish(task.id, out);
+  const receipt = item.receipt!;
+  const pass = receipt.checks[0];
+  for (const checks of [
+    [],
+    [{ ...pass, stale: true }],
+    [{ ...pass, blockingOnly: true }],
+  ]) {
+    db.append(id, "task.queue", { ...item, receipt: { ...receipt, checks } });
+    assert.equal(queue.list()[0].state, "stale");
+    assert.throws(
+      () => queue.approve(task.id, receipt.attemptId, pass.revision),
+      /stale/,
+    );
+  }
+});
 
 test("G03 conditions are conjunctive, measurable and scoped to project data", (t) => {
   const { root, artifact } = fixture(t);
