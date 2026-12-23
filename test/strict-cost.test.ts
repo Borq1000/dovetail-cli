@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Store, settlement, price } from "../src/store/index.js";
+import {
+  Store,
+  settlement,
+  price,
+  validCeilingExpiry,
+} from "../src/store/index.js";
 
 const target = {
   model: "abc",
@@ -21,6 +26,36 @@ const tariff = {
   },
 };
 const usage = { input: 100, output: 0 };
+
+test("G08 real calendar dates with explicit offsets only for strict ceilings", () => {
+  const now = Date.parse("2028-02-29T11:00:00Z");
+  assert(validCeilingExpiry("2028-02-29T12:00:00.001+01:00", now));
+  assert(!validCeilingExpiry("2028-02-29T12:00:00+01:00", now));
+  assert(!validCeilingExpiry("2029-02-29T12:00:00Z", now));
+  assert(!validCeilingExpiry("2099-12-10T12:00:00", now));
+  const db = new Store(process.cwd(), ":memory:");
+  try {
+    const id = db.create("local").id;
+    assert.throws(
+      () =>
+        db.reserve(
+          id,
+          "local",
+          usage,
+          {
+            ...tariff,
+            ceiling: { ...tariff.ceiling, expiresAt: "2099-02-31T12:00:00Z" },
+          },
+          { currency: "USD", maxCost: 1, strict: true },
+          target,
+        ),
+      /ceiling/,
+    );
+    assert.equal(db.usage(id).calls, 0);
+  } finally {
+    db.close();
+  }
+});
 
 test("G08 partial provider totals must not release a strict reservation at a cheaper rate", () => {
   const db = new Store(process.cwd(), ":memory:");

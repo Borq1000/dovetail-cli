@@ -2,6 +2,7 @@ import { automate, type TeamPlan, type TeamReport } from "./automation.js";
 import { Config } from "./config.js";
 export type { TeamJob, TeamPlan, TeamReport, JobReport } from "./automation.js";
 import { Ajv } from "ajv";
+import { validCeilingExpiry } from "./store/ledger.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
@@ -380,8 +381,11 @@ function profileFor(
       ceiling.protocol === p.protocol &&
       numeric(ceiling.maxRequestMicros) &&
       ceiling.maxRequestMicros <= consent.maxMicros &&
-      typeof ceiling.expiresAt === "string" &&
-      Date.parse(ceiling.expiresAt) > Date.now(),
+      typeof tariff.source === "string" &&
+      tariff.source.trim() &&
+      typeof tariff.version === "string" &&
+      tariff.version.trim() &&
+      validCeilingExpiry(ceiling.expiresAt),
     "Invalid strict budget ceiling",
   );
   return p;

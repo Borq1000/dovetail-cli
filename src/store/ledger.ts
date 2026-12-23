@@ -99,6 +99,25 @@ export function settlement(usage: Usage, tariff?: Tariff) {
   };
 }
 
+// Date.parse normalizes some impossible calendar dates instead of rejecting
+// them (for example February 31). A provider ceiling needs a real UTC instant.
+export function validCeilingExpiry(value: unknown, now = Date.now()) {
+  if (typeof value !== "string") return false;
+  const parts =
+    /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      value,
+    );
+  if (!parts) return false;
+  const [year, month, day] = parts.slice(1).map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return (
+    utc.getUTCFullYear() === year &&
+    utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day &&
+    Date.parse(value) > now
+  );
+}
+
 // A local token estimate cannot guarantee an external spending cap. In
 // strict mode require a dated, user-attested per-request provider ceiling
 // for this deployment. Never derive such a ceiling from an estimated window.
@@ -121,8 +140,7 @@ export function strictReservation(
     b.protocol !== scope.protocol ||
     !b.baseURL ||
     b.baseURL !== scope.baseURL ||
-    !/(Z|[+-]\d{2}:\d{2})$/.test(b.expiresAt) ||
-    !(Date.parse(b.expiresAt) > Date.now())
+    !validCeilingExpiry(b.expiresAt)
   )
     throw new BudgetError(
       "Missing or invalid provider ceiling for strict budget",

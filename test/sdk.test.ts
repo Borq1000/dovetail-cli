@@ -298,3 +298,57 @@ test("SDK explicit keyless loopback consent binds one profile, caps concurrent a
   assert.equal(client.availableMicros, 0);
   await assert.rejects(client.exec(request), /budget/);
 });
+
+test("SDK refuses nonexistent expiry dates before consuming client funds", async (t) => {
+  const { home, projects } = fixture(t);
+  const client = new DovetailClient({
+    home,
+    projects,
+    budget: { currency: "USD", maxMicros: 10000 },
+  });
+  const target = {
+    model: "local",
+    baseURL: "http://127.0.0.1:1",
+    protocol: "chat-completions",
+  };
+  const request = {
+    project: "a",
+    task: "short",
+    profile: "local",
+    consent: {
+      scope: "prompt" as const,
+      model: target.model,
+      baseURL: target.baseURL,
+      maxMicros: 10000,
+    },
+  };
+  for (const expiresAt of [
+    "2099-02-31T12:00:00Z",
+    "2099-03-01T12:00:00",
+    "2099-03-01T24:00:00Z",
+  ]) {
+    writeFileSync(
+      join(home, "profiles.json"),
+      JSON.stringify({
+        version: 1,
+        defaultProfile: "local",
+        profiles: {
+          local: {
+            ...target,
+            provider: "custom",
+            tariff: {
+              currency: "USD",
+              input: 1,
+              output: 1,
+              version: "local",
+              source: "fixture",
+              ceiling: { ...target, maxRequestMicros: 10000, expiresAt },
+            },
+          },
+        },
+      }),
+    );
+    await assert.rejects(client.exec(request), /ceiling/);
+    assert.equal(client.availableMicros, 10000);
+  }
+});
