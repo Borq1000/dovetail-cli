@@ -1,7 +1,7 @@
 import type { Broker } from "../broker.js";
 import type { Specialist } from "./registry.js";
 import { Mcp } from "../mcp/index.js";
-import { McpNotDispatched, McpSuperseded } from "../mcp/errors.js";
+import { McpNotDispatched } from "../mcp/errors.js";
 
 export type WorkerApproval = "MCP setup" | "MCP call" | "MCP result";
 
@@ -83,26 +83,29 @@ export async function attachServers(
       },
       async call(request, abort, current) {
         return exclusive(async () => {
-          // A sibling may have spent time reviewing its own result.
-          abort.throwIfAborted();
-          try {
-            current?.();
-          } catch (error) {
-            // Only the child journal is open. No parent effect or RPC has
-            // started yet, so the worker can safely process its new mail.
-            if (error instanceof McpSuperseded)
-              throw new McpNotDispatched(error.message);
-            throw error;
-          }
-          check();
-          if (!this.tools.some((t) => t.name === request.name))
-            throw Error("Tool outside delegated scope");
+          // A sibling's result review or a journal write can outlive consent.
+          // Only local checks prove non-dispatch. Never classify client.call
+          // or a failure to persist the journal using this catch.
+          const beforeDispatch = () => {
+            try {
+              abort.throwIfAborted();
+              current?.();
+              check();
+              if (!this.tools.some((t) => t.name === request.name))
+                throw Error("Tool outside delegated scope");
+            } catch (error) {
+              throw new McpNotDispatched(
+                error instanceof Error ? error.message : "Delegation revoked",
+              );
+            }
+          };
+          beforeDispatch();
           const content = await parent.effect(
             { agent, name: request.name, role: role.name },
             async (id) => {
               operation = id;
               try {
-                check();
+                beforeDispatch();
                 return {
                   content: parent.config.clean(
                     await client.call(request, abort, current),

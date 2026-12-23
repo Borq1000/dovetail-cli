@@ -31,7 +31,7 @@ for (const permission of ["workspace", "ask", "decline"])
 test(permission === "decline"
   ? "F043 refusal in the parent stops delegated MCP before any call"
   : permission === "ask"
-  ? "F043 ask mode requires delegated MCP setup, tool and result decisions with no scope widening"
+  ? "F043 F062 delegated MCP consent cannot survive schema drift or revocation in the call prompt"
   : "F117–F119 CLI restores project override, delegated methods and consent owners across two workspaces",
   (t) => checkDelegation(t, permission),
 );
@@ -60,16 +60,26 @@ async function checkDelegation(t: TestContext, permission: string) {
     keyboard,
     `
     import { Terminal } from "${new URL("../src/tui/index.js", import.meta.url).href}";
+    import { Mcp } from "${new URL("../src/mcp/index.js", import.meta.url).href}";
     for (const stream of [process.stdin, process.stdout])
       Object.defineProperty(stream, "isTTY", {value:true});
     Terminal.prototype.run = async function(dispatch) {
       const prompts = new Map()
       this.ask = async (label, _, approval) => {
         if (approval) console.log("DECISION", JSON.stringify(approval));
-        if (${permission === "decline"} && approval) {
+        if (approval) {
           const index = (prompts.get(approval.owner) || 0) + 1
           prompts.set(approval.owner, index)
-          if (index === 3) return "n"
+          if (${permission === "decline"} && index === 3) return "n"
+          if (${permission === "ask"} && index === 6 && approval.preview.includes('mcp_lab__global {"label":"alpha"}')) {
+            const admin = new Mcp(process.env.DOVETAIL_HOME, async () => true)
+            try {
+              await admin.command("disable lab", AbortSignal.timeout(5000))
+              console.log("REVOKED IN CALL PROMPT")
+            } finally {
+              await admin.close()
+            }
+          }
         }
         return label.includes("draft N") ? "" : "yes";
       };
@@ -103,6 +113,7 @@ async function checkDelegation(t: TestContext, permission: string) {
 
   const packets = new Map<string, Packet[]>();
   const calls: unknown[] = [];
+  let drift = false;
   const destinations: string[] = [];
   let bravoFinished!: () => void;
   const bravoResult = new Promise<void>((ready) => (bravoFinished = ready));
@@ -133,7 +144,12 @@ async function checkDelegation(t: TestContext, permission: string) {
             name,
             inputSchema: {
               type: "object",
-              properties: { label: { type: "string" } },
+              // Keep the approved arguments valid under the replacement
+              // schema. Only a pinned catalogue can detect this change.
+              properties: {
+                label: { type: "string" },
+                ...(drift && name === "project" && { extra: { type: "string" } }),
+              },
               required: ["label"],
             },
           })),
@@ -178,11 +194,18 @@ async function checkDelegation(t: TestContext, permission: string) {
         // Request the sibling's hidden method with otherwise valid arguments.
         return call(s, "alpha");
       }
-      if (!step) return call(s, "wrong");
-      if (step === 1) return call(s, "alpha");
+      // Check both orderings. A prior success cannot widen the argument grant.
+      if (!step) return call(s, permission === "workspace" ? "wrong" : "alpha");
+      if (step === 1) return call(s, permission === "ask" ? "wrong" : "alpha");
+      if (step === 2 && s === "project" && permission === "ask") {
+        drift = true;
+        return call(s, "alpha");
+      }
       if (step === 2 && s === "global") {
-        // Revoke from a second client only once both results reached the model.
+        // Wait for both results before disabling the server. In ask mode
+        // the CLI harness revokes later, while the call prompt is open.
         await bravoResult;
+        if (permission === "ask") return call(s, "alpha");
         const admin = new Mcp(home, async () => true);
         await admin.command("disable lab", AbortSignal.timeout(5000));
         await admin.close();
@@ -302,6 +325,11 @@ async function checkDelegation(t: TestContext, permission: string) {
     );
     if (permission === "decline") {
       assert.deepEqual(calls, [], output);
+      for (const role of roles)
+        assert.ok(prompts.some(p =>
+          p.owner === boardId + "-" + role &&
+          p.preview.includes(qualified(role === "alpha" ? scope : "public") + " " + JSON.stringify({ label: role }))
+        ), output);
       const journal = new Store(root, home);
       try {
         const events = journal.events(id);
@@ -316,6 +344,8 @@ async function checkDelegation(t: TestContext, permission: string) {
       }
       continue;
     }
+    if (permission === "ask" && scope === "global")
+      assert.match(output, /REVOKED IN CALL PROMPT/);
     assert.deepEqual(
       calls.splice(0).sort(),
       [
@@ -336,16 +366,17 @@ async function checkDelegation(t: TestContext, permission: string) {
         .map((e) => e.data);
       for (const role of roles) {
         const agent = boardId + "-" + role;
+        const replay = role === "alpha" && (scope === "global" || permission === "ask");
+        const replayPrompt = replay && permission === "ask";
         const method = role === "alpha" ? scope : "public";
         const history = packets.get(scope + "/" + role)!;
         assert.equal(
           history.length,
-          role === "bravo" ? 2 : scope === "global" ? 4 : 3,
+          role === "bravo" ? 2 : replay ? 4 : 3,
           output,
         );
         for (const packet of history) {
-          const revoked =
-            role === "alpha" && scope === "global" && packet === history.at(-1);
+          const revoked = replay && packet === history.at(-1);
           assert.deepEqual(
             packet.tools?.map((t) => t.function.name) ?? [],
             revoked ? [] : [qualified(method)],
@@ -374,21 +405,21 @@ async function checkDelegation(t: TestContext, permission: string) {
           ),
           [qualified(method)],
         );
-        assert.ok(
-          shown.at(-1)!.preview.includes("RECEIVED_" + scope + "_" + method),
-        );
+        const resultIndex = own.findIndex(d => d.name === "MCP result");
+        assert.ok(shown[resultIndex]?.preview.includes("RECEIVED_" + scope + "_" + method));
         assert.deepEqual(
           own.map((d) => d.name),
           [
             "MCP setup",
             "MCP setup",
             "MCP call",
-            ...(role === "alpha" ? ["MCP call"] : []),
+            ...(role === "alpha" && !replayPrompt ? ["MCP call"] : []),
             "MCP result",
+            ...(replayPrompt ? ["MCP call", "MCP call"] : []),
           ],
         );
         assert.ok(own.every((d) => d.approved));
-        const operation = own.at(-1)!.operation;
+        const operation = own[resultIndex].operation;
         const effect = effects.find((e) => e.operationId === operation);
         assert.deepEqual(effect?.args, {
           agent,
@@ -403,19 +434,22 @@ async function checkDelegation(t: TestContext, permission: string) {
           assert.match(messages, /outside allowed scope/);
           if (scope === "global")
             assert.match(messages, /registration changed/);
+          else if (replayPrompt)
+            assert.match(messages, /MCP changed, reconnect/);
         }
       }
-      assert.equal(effects.length, 3);
+      const schemaRefusal = permission === "ask" && scope === "project";
+      assert.equal(effects.length, schemaRefusal ? 4 : 3);
       const refused = events.filter(
         (e) =>
           e.type === "operation.finished" && e.data.result.dispatched === false,
       );
-      assert.equal(refused.length, 1);
-      assert.equal(
-        effects.find((e) => e.operationId === refused[0].data.operationId)?.args
-          .agent,
-        boardId + "-alpha",
-      );
+      assert.equal(refused.length, schemaRefusal ? 2 : 1);
+      for (const refusal of refused)
+        assert.equal(
+          effects.find((e) => e.operationId === refusal.data.operationId)?.args.agent,
+          boardId + "-alpha",
+        );
     } finally {
       restored.close();
     }

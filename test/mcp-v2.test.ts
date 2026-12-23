@@ -869,6 +869,94 @@ for (const stage of ["journal", "queue", "result"]) {
   });
 }
 
+for (const stage of ["queue", "journal", "lost"])
+  test(
+    stage === "lost"
+      ? "F043 a lost reply after worker dispatch still leaves both journals open"
+      : `F043 a worker call cannot inherit a change from ask to workspace at the parent ${stage}`,
+    (t) => checkWorkerDispatch(t, stage),
+  );
+
+async function checkWorkerDispatch(t: TestContext, stage: string) {
+  const f = await fixture(t, stage === "lost" ? "lost" : "normal");
+  const owner = new Config(f.home, mkdtempSync(join(f.home, "project-")));
+  owner.trust(true);
+  const copy = new Config(
+    mkdtempSync(join(f.home, "state-")),
+    mkdtempSync(join(f.home, "tree-")),
+  );
+  owner.bindChild(copy);
+  const broker = (config: Config) => {
+    const db = new Store(config.root, ":memory:");
+    t.after(() => db.close());
+    const id = db.create("qa", "build").id;
+    return new Broker(config, db, id, async () => false, "ask");
+  };
+  const parent = broker(owner);
+  const worker = broker(copy);
+  const name = "mcp_lab__observe";
+  const decisions: string[] = [];
+  const attach = () => attachServers(
+    parent,
+    worker,
+    {
+      name: "author",
+      description: "author",
+      role: "author",
+      mode: "build",
+      instructions: "edit",
+      tools: [name],
+      mcp: ["lab"],
+    },
+    "bravo",
+    signal(),
+    async (_, action) => {
+      decisions.push(action);
+      return true;
+    },
+    () => {},
+    async (run) => {
+      // Consent is already in the worker journal, but another worker still
+      // owns the parent queue. Changing either policy invalidates the call.
+      if (stage === "queue") parent.permission = "workspace";
+      return run();
+    },
+  );
+  worker.permission = "workspace";
+  await assert.rejects(attach, /Delegated server access disabled/);
+  assert.deepEqual(f.methods, []);
+  worker.permission = "ask";
+  t.after(await attach());
+  if (stage === "journal") {
+    const begin = parent.db.begin.bind(parent.db);
+    parent.db.begin = (...args) => {
+      begin(...args);
+      parent.permission = "workspace";
+    };
+  }
+  await assert.rejects(
+    worker.execute({ name, id: "c", arguments: { text: "test" } }, "build", signal()),
+    stage === "lost" ? /reconcile/i : /Delegation revoked/,
+  );
+  assert.deepEqual(decisions, ["MCP setup", "MCP setup", "MCP call"]);
+  if (stage === "lost") {
+    assert.equal(f.count(), 1);
+    for (const b of [worker, parent]) {
+      assert.equal(b.db.outstanding().length, 1);
+      assert.ok(!b.db.events(b.id).some(e => e.type === "operation.finished"));
+    }
+    return;
+  }
+  assert.equal(f.count(), 0);
+  assert.deepEqual(parent.db.outstanding(), []);
+  assert.deepEqual(worker.db.outstanding(), []);
+  for (const b of [worker, parent]) {
+    const receipt = b.db.events(b.id).find(e => e.type === "operation.finished");
+    if (b === parent && stage === "queue") assert.equal(receipt, undefined);
+    else assert.equal(receipt?.data.result.dispatched, false);
+  }
+}
+
 test("N06 mail superseding an approved worker in the MCP queue leaves no unknown effect", async (t) => {
   const f = await fixture(t);
   const config = new Config(f.home, f.home);

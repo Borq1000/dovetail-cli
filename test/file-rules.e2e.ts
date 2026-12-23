@@ -12,13 +12,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Config } from "../src/config.js";
 
-for (const refuse of [false, true])
-test(refuse ? "F043 deny a worker deletion in ask before touching its private tree" : "F051 /delegate build routes one inherited delete decision to the parent and keeps the checkout until selection",
-  (t) => checkDeletion(t, refuse),
-);
+const cases = {
+  workspace: "F051 /delegate build routes one inherited delete decision to the parent and keeps the checkout until selection",
+  allow: "F043 ask permits one worker deletion without a file rule only after approval",
+  refuse: "F043 deny a worker deletion in ask before touching its private tree",
+  revoke: "F043 revoking and restoring trust during worker consent invalidates a late yes",
+  pipe: "F043 ask without a TTY stops delegation before any worker request",
+};
+for (const scenario of Object.keys(cases) as (keyof typeof cases)[])
+  test(cases[scenario], (t) => checkDeletion(t, scenario));
 
-function checkDeletion(t: TestContext, refuse: boolean) {
+function checkDeletion(t: TestContext, scenario: keyof typeof cases) {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dt-worker-delete-")),
   );
@@ -59,40 +65,62 @@ function checkDeletion(t: TestContext, refuse: boolean) {
       },
     }),
   );
-  writeFileSync(
-    join(home, "settings.json"),
-    JSON.stringify({
-      fileRules: [
-        { operation: "delete_file", path: "fixture.txt", decision: "ask" },
-      ],
-    }),
-  );
+  // Only the workspace control uses a path rule. Ask must also work on its own.
+  if (scenario === "workspace")
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({
+        fileRules: [
+          { operation: "delete_file", path: "fixture.txt", decision: "ask" },
+        ],
+      }),
+    );
   const shim = join(tmp, "harness.mjs");
+  if (scenario === "pipe") new Config(home, root).trust(true);
   writeFileSync(
     shim,
     `
     import { Terminal } from "${new URL("../src/tui/index.js", import.meta.url).href}"
     import { registerAdapter } from "${new URL("../src/providers/index.js", import.meta.url).href}"
-    import { existsSync } from "node:fs"
+    import { Config } from "${new URL("../src/config.js", import.meta.url).href}"
+    import { existsSync, readFileSync } from "node:fs"
     import { join } from "node:path"
     import assert from "node:assert/strict"
-    Object.defineProperty(process.stdin,"isTTY",{value:true})
-    Object.defineProperty(process.stdout,"isTTY",{value:true})
+    const scenario = "${scenario}"
+    if (scenario !== "pipe") {
+      Object.defineProperty(process.stdin,"isTTY",{value:true})
+      Object.defineProperty(process.stdout,"isTTY",{value:true})
+    } else {
+      assert.ok(!process.stdin.isTTY && !process.stdout.isTTY)
+      assert.ok(new Config(process.env.DOVETAIL_HOME, process.cwd()).trusted)
+    }
     import { Broker } from "${new URL("../src/broker.js", import.meta.url).href}"
-    let prompts = 0, deleted = false, workerPath, refusalObserved = false
+    let prompts = 0, deleted = false, workerPath, refusalObserved = false, requests = 0
+    let denied = false, revoked = false
     const execute = Broker.prototype.execute
     Broker.prototype.execute = async function(...args) {
-      const result = await execute.apply(this, args)
-      if (${refuse} && args[0].name === "delete_file") {
-        assert.equal(result.denied, true)
-        assert.ok(workerPath && existsSync(workerPath))
-        refusalObserved = true
+      if (args[0].name !== "delete_file") return execute.apply(this, args)
+      const path = join(this.config.root,"fixture.txt")
+      try {
+        const result = await execute.apply(this, args)
+        denied = result.denied === true
+        return result
+      } catch (error) {
+        revoked = /trust changed|revoked/i.test(String(error))
+        throw error
+      } finally {
+        if (scenario === "refuse" || scenario === "revoke") {
+          // Inspect before the temporary checkout is removed.
+          assert.equal(path, workerPath)
+          assert.equal(readFileSync(path,"utf8"),"synthetic")
+          refusalObserved = true
+        }
       }
-      return result
     }
     registerAdapter("file-fixture", () => ({
       estimate(){return {input:100,output:50}},
       async *generate(request) {
+        requests++
         const replies = request.messages.filter(m => m.role === "tool")
         if (replies.length < 2) {
           const name = replies.length ? "delete_file" : "read_file"
@@ -111,20 +139,36 @@ function checkDeletion(t: TestContext, refuse: boolean) {
     }))
     Terminal.prototype.run = async function(dispatch) {
       this.ask = async (label, _, options) => {
+        assert.notEqual(scenario,"pipe")
         if (options?.preview?.includes("delete_file")) {
           prompts++
           workerPath = join(options.preview.split("\\n")[0], "fixture.txt")
           assert.notEqual(workerPath, join(process.cwd(), "fixture.txt"))
           assert.ok(existsSync(workerPath))
-          if (${refuse}) return "n"
+          if (scenario === "refuse") return "n"
+          if (scenario === "revoke") {
+            const peer = new Config(process.env.DOVETAIL_HOME, process.cwd())
+            peer.trust(false)
+            peer.trust(true)
+          }
         }
         return label.includes("draft N") ? "" : "yes"
       }
-      for (const line of ["/trust on", "/build", "/permissions ${refuse ? "ask" : "workspace"}", "/delegate build remove fixture"])
-        await dispatch(line, new AbortController().signal)
-      assert.equal(prompts,1)
-      assert.equal(deleted,${!refuse})
-      assert.equal(refusalObserved,${refuse})
+      const trust = scenario === "pipe" ? [] : ["/trust on"]
+      for (const line of [...trust, "/build", "/permissions ${scenario === "workspace" ? "workspace" : "ask"}", "/delegate build remove fixture"]) {
+        try {
+          await dispatch(line, new AbortController().signal)
+        } catch (error) {
+          if (scenario !== "revoke") throw error
+          assert.match(String(error),/trust changed|revoked/i)
+        }
+      }
+      assert.equal(prompts, scenario === "pipe" ? 0 : 1)
+      assert.equal(requests === 0, scenario === "pipe")
+      assert.equal(deleted, scenario === "workspace" || scenario === "allow")
+      assert.equal(refusalObserved, scenario === "refuse" || scenario === "revoke")
+      if (scenario === "refuse") assert.ok(denied)
+      if (scenario === "revoke") assert.ok(revoked)
       process.stdout.write("worker-delete-confirmed")
     }
   `,
@@ -136,7 +180,7 @@ function checkDeletion(t: TestContext, refuse: boolean) {
       pathToFileURL(shim).href,
       fileURLToPath(new URL("../src/cli.js", import.meta.url)),
       "--plain",
-      "--ephemeral",
+      ...(scenario === "revoke" ? [] : ["--ephemeral"]),
       "--max-steps",
       "3",
     ],
