@@ -206,6 +206,14 @@ console.log("decoder-only",JSON.stringify({
         assert any(marker in data for kind,data in rows if kind=="runtime.mail")
         assert not any("VISIBLE_SAMPLE_54" in str(r) for r in sent), "stale tool calls must be suppressed"
         assert all("READY_"+name in preview for name in events),preview
+        # No tool was executed, so no empty verification round is needed.
+        # Each worker gets exactly one copy in its replacement user turn.
+        for model in events:
+            packets = [r for r in sent if r["model"] == model]
+            assert len(packets) == 2 and marker not in str(packets[0])
+            assert str(packets[1]).count(marker) == 1
+            assert [m["role"] for m in packets[1]["messages"] if marker in str(m)] == ["user"]
+        assert [k for k,d in rows if marker in d] == ["runtime.mail"]
         print(json.dumps({
             "profilesStarted": sorted({r["model"] for r in sent}),
             "requests": len(sent),

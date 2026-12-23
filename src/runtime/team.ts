@@ -468,9 +468,11 @@ export class Team {
           "paused",
         ].includes(member.state)
       )
-        member.problem = this.displayText(
-          String(data.reason ?? member.state),
-        ).slice(0, 250);
+        // Confirmation reasons contain private instructions and acceptance
+        // text. Keep them out of the team-wide inspector and member journal.
+        member.problem = member.state === "awaiting_confirmation"
+          ? "Awaiting confirmation • /tasks"
+          : this.displayText(String(data.reason ?? member.state)).slice(0, 250);
     }
     if (
       type === "tool.rejected" ||

@@ -241,8 +241,8 @@ try {
   const detail = JSON.parse(output.trim().split(/\r?\n/).at(-1));
   report.conpty = detail;
   assert.deepEqual(detail.profilesStarted, ["left", "right"]);
-  assert.equal(detail.requests, 6);
-  assert.equal(detail.steeringInRequests, 4);
+  assert.equal(detail.requests, 4);
+  assert.equal(detail.steeringInRequests, 2);
   assert.equal(detail.steeringInHistory, 1);
   assert.equal(detail.parentWorkerResults, 1);
   assert.equal(detail.resultsContainingSample, 0);
