@@ -1,4 +1,5 @@
 import { assessRisk } from "./security/risk.js";
+import { FileDenied, fileToolAllowed } from "./security/file-rules.js";
 import {
   McpNotDispatched,
   McpSuperseded,
@@ -124,6 +125,7 @@ export class Broker {
   files: FileTools;
   extension?: Extension;
   approveExtension?: Approval;
+  approveFile?: Approval;
   jobs?: JobSupervisor;
   enableJobs() {
     this.jobs ??= new JobSupervisor(
@@ -148,12 +150,21 @@ export class Broker {
     public approve: Approval,
     public permission: Permission,
   ) {
-    this.files = new FileTools(config.root, config.home, id);
+    this.files = new FileTools(
+      config.root,
+      config.home,
+      id,
+      () => config.fileRules,
+    );
   }
   tools(mode: Mode, demo: boolean): Tool[] {
     if (!this.config.trusted || mode === "ask") return [];
     const write = mode === "build" && this.permission !== "read-only";
-    const tools: Tool[] = fileTools.filter((t) => write || t.effect === "read");
+    const fileRules = this.config.fileRules;
+    const tools: Tool[] = fileTools.filter(
+      (t) =>
+        t.effect === "read" || (write && fileToolAllowed(fileRules, t.name)),
+    );
     if (write) {
       if (demo) tools.push(demoTool);
       else
@@ -325,6 +336,9 @@ export class Broker {
       denied: true,
     };
     const action = fileTools.find((t) => t.name === name);
+    const writing = action?.effect === "write";
+    const rulesAtStart = writing ? config.fileRules : undefined;
+    const ruleSnapshot = JSON.stringify(rulesAtStart);
     const grant = config.trustVersion;
     const custom = JSON.stringify(config.settings.custom);
     const extension = this.extension;
@@ -333,6 +347,7 @@ export class Broker {
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
+      (!writing || ruleSnapshot === JSON.stringify(config.fileRules)) &&
       extension === this.extension;
     const current = () => (!stillRequested || stillRequested()) && authorized();
     const guard = () => {
@@ -354,8 +369,10 @@ export class Broker {
       sandbox = false,
       binding = "",
       inputs?: SandboxInputs,
+      askOnce = false,
     ) => {
-      const rule = authorize(policy(effect, sandbox));
+      const base = authorize(policy(effect, sandbox));
+      const rule = askOnce && base === "allow" ? "ask" : base;
       const risk =
         permission === "auto" ? assessRisk(call, effect, sandbox) : undefined;
       if (
@@ -378,6 +395,7 @@ export class Broker {
       const preview =
         config.root + "\n" + name + " " + JSON.stringify(a) + "\n" + detail;
       const scoped =
+        !askOnce &&
         !attempt &&
         risk?.level !== "high" &&
         ((effect === "process" &&
@@ -393,6 +411,7 @@ export class Broker {
           permission,
           grant,
           custom,
+          ...(ruleSnapshot ? [ruleSnapshot] : []),
           mode,
         ]),
       );
@@ -418,6 +437,7 @@ export class Broker {
       const fixed =
         effect === "read" ||
         requireIsolation ||
+        !!this.approveFile ||
         !!this.approveExtension ||
         attempt >= 3;
       const edit: ActionEdit | undefined = fixed
@@ -426,7 +446,12 @@ export class Broker {
       const approval =
         effect === "external" && this.approveExtension
           ? this.approveExtension
-          : this.approve;
+          : writing &&
+              (effect === "write" || effect === "protected") &&
+              rulesAtStart &&
+              this.approveFile
+            ? this.approveFile
+            : this.approve;
       const approved = await approval(
         recommendation + preview,
         scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
@@ -468,8 +493,9 @@ export class Broker {
     };
     signal.throwIfAborted();
     const effect = effectOf(name);
-    if (authorize(policy(effect, true)) === "deny") {
-      if (permission === "auto")
+    const fileBlocked = writing && !fileToolAllowed(rulesAtStart, name);
+    if (authorize(policy(effect, true)) === "deny" || fileBlocked) {
+      if (permission === "auto" || fileBlocked)
         this.db.append(this.id, "permission.decision", {
           name,
           effect,
@@ -477,9 +503,13 @@ export class Broker {
           approved: false,
           attempt,
           request: hash(JSON.stringify([name, a])),
-          risk: assessRisk(call, effect, false),
+          risk:
+            permission === "auto" ? assessRisk(call, effect, false) : undefined,
+          reason: fileBlocked ? "fileRules" : undefined,
         });
-      return denied;
+      return fileBlocked
+        ? { ...denied, content: new FileDenied().message }
+        : denied;
     }
     // Both the read and external prompts below can yield to a reconnect.
     // Pin the registration before either prompt, even for an unchanged name.
@@ -557,8 +587,22 @@ export class Broker {
       return denied;
     if (files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
-    if (action?.effect === "write") {
-      const patch = files.prepare(name, a, true);
+    if (writing) {
+      let patch;
+      try {
+        patch = files.prepare(name, a, true);
+      } catch (error) {
+        if (!(error instanceof FileDenied)) throw error;
+        this.db.append(this.id, "permission.decision", {
+          name,
+          effect,
+          decision: "deny",
+          approved: false,
+          reason: "fileRules",
+          request: hash(JSON.stringify([name, a])),
+        });
+        return { ...denied, content: error.message };
+      }
       this.previewDiff?.(config.clean(patch.diff));
       if (
         !(await check(
@@ -566,6 +610,8 @@ export class Broker {
           patch.diff,
           false,
           patch.binding,
+          undefined,
+          patch.askOnce,
         ))
       )
         return denied;
@@ -575,6 +621,7 @@ export class Broker {
         async () => {
           guard();
           request?.beforeStart?.();
+          guard();
           return { ok: true, paths: patch.paths, content: patch.apply() };
         },
       );

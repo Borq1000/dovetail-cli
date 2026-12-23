@@ -1,4 +1,9 @@
 import { WorkspaceBinding } from "../security/workspace.js";
+import {
+  checkChanges,
+  fileDecision,
+  type FileRules,
+} from "../security/file-rules.js";
 import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
 import { join, dirname, relative, isAbsolute } from "node:path";
@@ -38,6 +43,7 @@ export interface Change {
 interface Transaction {
   id: string;
   changes: Change[];
+  move?: boolean;
   parents?: Parent[];
 }
 interface History {
@@ -155,6 +161,7 @@ export class Journal {
     readonly root: string,
     state: string,
     session: string,
+    private readonly fileRules: () => FileRules = () => undefined,
   ) {
     this.binding = new WorkspaceBinding(root, state);
     this.folder = join(state, "patches", sha(this.binding.key), sha(session));
@@ -284,6 +291,12 @@ export class Journal {
         (a, b) => b.path.length - a.path.length,
       )) {
         try {
+          // Optional cleanup cannot rely on consent for the explicit changes.
+          if (
+            fileDecision(this.fileRules(), "remove_directory", parent.path) !==
+            "allow"
+          )
+            continue;
           const dir = safePath(this.root, parent.path, true);
           if (identity(dir) === parent.identity) fs.rmdirSync(dir);
         } catch {
@@ -344,6 +357,12 @@ export class Journal {
       else {
         if (report.some((item) => item.state === "unreadable"))
           return JSON.stringify(report);
+        checkChanges(
+          this.root,
+          this.fileRules(),
+          reverse(changes.filter((c) => c.state === "applied")),
+          h.pending?.tx.move,
+        );
         for (let i = changes.length - 1; i >= 0; i--) {
           if (report[i].state !== "applied") continue;
           this.write(reverse([changes[i]])[0]);
@@ -362,6 +381,7 @@ export class Journal {
     patch?: Change[],
     blobs?: Map<string, string>,
     restore?: { id: string; head: string },
+    move = false,
   ) {
     return this.lock((h) => {
       if (h.pending) throw Error("Pending patch: recover before writing");
@@ -372,10 +392,11 @@ export class Journal {
       )
         throw Error("Conflict: checkpoint history changed after approval");
       const tx: Transaction | undefined = patch
-        ? { id: randomUUID(), changes: patch }
+        ? { id: randomUUID(), changes: patch, ...(move && { move }) }
         : (kind === "undo" ? h.done : h.redo).at(-1);
       if (!tx) throw Error("Nothing to " + kind);
       const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
+      checkChanges(this.root, this.fileRules(), changes, tx.move);
       for (const c of changes) {
         const path = this.check(c.path, c.before);
         if (
@@ -418,6 +439,7 @@ export class Journal {
     const tx = (kind === "undo" ? h.done : h.redo).at(-1);
     if (!tx) throw Error("Nothing to " + kind);
     const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
+    checkChanges(this.root, this.fileRules(), changes, tx.move);
     return (
       tx.id +
       "\n" +
@@ -486,6 +508,7 @@ export class Journal {
   restoreCheckpoint(id: string) {
     const history = this.history();
     const patch = this.inverseSince(history, id);
+    checkChanges(this.root, this.fileRules(), patch);
     const head = history.done.at(-1)!.id;
     let diff = "";
     for (const { path, before, after } of patch) {

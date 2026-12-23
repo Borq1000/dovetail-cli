@@ -179,7 +179,7 @@ async function runInner(o: Run) {
   // A cross-file batch needs a separate decision. Unattended writers can propose
   // individual, version-checked edits without requesting an unavailable prompt.
   const registrations =
-    p && send && broker.permission === "workspace"
+    p && send && broker.permission === "workspace" && !broker.approveFile
       ? available.filter(
           (t) =>
             !["apply_patch", "move_file", "delete_file"].includes(t.tool.name),

@@ -1,5 +1,7 @@
 import { observeHttp, httpStats } from "./store/attempts.js";
 import { assessStrategy, forecastRequest } from "./runtime/strategy.js";
+import { fileDecision } from "./security/file-rules.js";
+import { normalize } from "./tools/files.js";
 import { workspaceKey } from "./security/workspace.js";
 import {
   bindDiscussion,
@@ -1530,6 +1532,7 @@ export async function interactive(o: Options) {
           broker.permission = arg as Permission;
         }
         status();
+        if (c.fileRules) show({ fileRules: c.fileRules });
         break;
       case "sandbox": {
         const info = await sandboxStatus();
@@ -2042,6 +2045,16 @@ export async function interactive(o: Options) {
           if (["read-only", "custom"].includes(broker.permission))
             fail("Export to disk disabled by policy", 3);
           const path = safePath(root, arg, true);
+          const checkExport = () => {
+            const rules = c.fileRules;
+            if (
+              rules &&
+              fileDecision(rules, "create_file", normalize(root, arg, true)) ===
+                "deny"
+            )
+              fail("Export denied by fileRules", 3);
+          };
+          checkExport();
           writer();
           db.assertResolved();
           if (await approve(path + " " + estimate(text) + " bytes")) {
@@ -2049,6 +2062,7 @@ export async function interactive(o: Options) {
             trusted();
             await broker.effect({ name: "export", paths: [arg] }, async () => {
               trusted();
+              checkExport();
               fs.writeFileSync(safePath(root, arg, true), text, {
                 flag: "wx",
                 mode: 0o600,
@@ -2963,15 +2977,19 @@ export async function interactive(o: Options) {
     function prompts(
       msg: string,
       owner: string,
-      action: WorkerApproval,
+      action: WorkerApproval | "File edit",
       operation?: string,
     ) {
       const ask = async () => {
         authorize(operation);
-        if (action === "MCP call") {
+        if (action === "MCP call" || action === "File edit") {
           const worker = team.active.get(owner);
           if (!worker || worker.signal.aborted || worker.pending())
-            fail("MCP request superseded. Review /mail.", 3);
+            fail(
+              (action === "MCP call" ? "MCP request" : action) +
+                " superseded. Review /mail.",
+              3,
+            );
         }
         const approved = await approve(
           msg,
@@ -2987,7 +3005,7 @@ export async function interactive(o: Options) {
           batch,
           agent: owner,
           name: action,
-          effect: "external",
+          effect: action === "File edit" ? "write" : "external",
           operation,
           request: hash(msg),
           decision: approved ? "approved" : "refused",
@@ -3129,6 +3147,9 @@ export async function interactive(o: Options) {
               async () => false,
               mode === "build" ? "workspace" : "read-only",
             );
+            if (mode === "build" && child.fileRules?.length)
+              worker.approveFile = (message) =>
+                prompts(message, agentId, "File edit");
             if (!thread && spec?.mcp?.length) {
               if (mode !== "build")
                 fail(

@@ -7,6 +7,7 @@ export interface FileTool {
 export type Args = Record<string, unknown>;
 export type Prepared = {
   diff: string;
+  askOnce?: boolean;
   binding?: string;
   paths: string[];
   protected: boolean;

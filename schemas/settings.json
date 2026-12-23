@@ -23,6 +23,30 @@
         "maxLength": 64
       }
     },
+    "fileRules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "path", "decision"],
+        "properties": {
+          "operation": {
+            "enum": [
+              "create_file", "edit_file", "delete_file", "move_from",
+              "move_to", "create_directory", "remove_directory"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^(?!.*[ .](?:/|$))(?:[^/*?\\\\:\\u0000-\\u001f]+/)*(?:[^/*?\\\\:\\u0000-\\u001f]+|\\*{1,2})$"
+          },
+          "decision": { "enum": ["allow", "ask", "deny"] }
+        }
+      }
+    },
     "custom": {
       "type": "object",
       "propertyNames": {

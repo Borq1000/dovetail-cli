@@ -1,4 +1,9 @@
 import fs from "node:fs";
+import {
+  checkChanges,
+  FileDenied,
+  type FileRules,
+} from "../security/file-rules.js";
 import { parsePatch, applyPatch, type StructuredPatch } from "diff";
 import { basename, dirname } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -52,6 +57,14 @@ const cap = (s: string) =>
 
 type Range = { from: number; to: number; first: number; last: number };
 
+function objectIdentity(root: string, path: string) {
+  const stat = fs.lstatSync(safePath(root, path), {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  return stat && [stat.dev, stat.ino, stat.birthtimeNs].join(":");
+}
+
 // Translate the rendered, LF-normalized slice back to exact offsets in the
 // source. Redacted lines break a range. A multiline redaction destroys the
 // correspondence, in which case a smaller read is required.
@@ -104,6 +117,7 @@ export class FileTools {
       ranges: Range[];
       callId: string;
       digest: string;
+      identity?: string;
       visible: boolean;
     }
   >();
@@ -118,8 +132,9 @@ export class FileTools {
     readonly root: string,
     stateDir: string,
     sessionId: string,
+    private readonly fileRules: () => FileRules = () => undefined,
   ) {
-    this.journal = new Journal(root, stateDir, sessionId);
+    this.journal = new Journal(root, stateDir, sessionId, fileRules);
   }
   read(name: string, args: Args, model?: ModelRead): string {
     check(name, args, "read");
@@ -209,6 +224,7 @@ export class FileTools {
       if (!truncated && filtered === result) {
         this.spans.set(key(path), {
           hash: version.hash,
+          identity: objectIdentity(this.root, path),
           ranges: visibleRanges(text, clean, start, end),
           callId: model.callId,
           digest: sha(result),
@@ -413,6 +429,8 @@ export class FileTools {
       const local =
         !forModel && name !== "replace_lines" ? this.local.get(id) : undefined;
       const span = this.spans.get(id);
+      if (forModel && span && span.identity !== objectIdentity(this.root, path))
+        throw Error("Conflict: observed file replaced");
       let ranges = allowed.get(id);
       if (!ranges) {
         ranges =
@@ -620,6 +638,10 @@ export class FileTools {
       (c) => c.rename || c.before?.hash !== c.after?.hash,
     );
     if (!patch.length) throw Error("Patch has no effect");
+    const rules = this.fileRules();
+    const move = name === "move_file";
+    const askOnce = checkChanges(this.root, rules, patch, move);
+    const identities = patch.map((c) => objectIdentity(this.root, c.path));
     const paths = patch.flatMap((c) =>
       c.rename ? [c.path, c.rename] : [c.path],
     );
@@ -639,6 +661,7 @@ export class FileTools {
     if (diff.length > 120000) throw Error("Split oversized diff for review");
     return {
       diff,
+      askOnce,
       binding: sha(JSON.stringify(patch)),
       paths,
       protected:
@@ -650,7 +673,25 @@ export class FileTools {
         patch.length > 1 ||
         diff.split("\n").length > 250,
       apply: () => {
-        const result = this.journal.commit("edit", patch, blobs);
+        const active = this.fileRules();
+        if (
+          JSON.stringify(rules) !== JSON.stringify(active) ||
+          askOnce !== checkChanges(this.root, active, patch, move)
+        )
+          throw new FileDenied();
+        if (
+          patch.some(
+            (c, i) => identities[i] !== objectIdentity(this.root, c.path),
+          )
+        )
+          throw Error("Conflict: object changed after preview");
+        const result = this.journal.commit(
+          "edit",
+          patch,
+          blobs,
+          undefined,
+          move,
+        );
         for (const c of patch) {
           const id = key(c.path);
           this.versions.set(id, c.after);

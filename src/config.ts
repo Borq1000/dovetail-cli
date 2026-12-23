@@ -1,4 +1,5 @@
 import { workspaceIdentity, legacyOwner } from "./security/workspace.js";
+import type { FileRules } from "./security/file-rules.js";
 import fs from "node:fs";
 import { Ajv } from "ajv";
 import { createPrivateStateDir } from "./security/acl.js";
@@ -103,7 +104,9 @@ export class Config {
   path: string;
   trustFile: string;
   private openedIdentity: string;
+  private readonly initialFilePolicy: string;
   settings: {
+    fileRules?: FileRules;
     bindings?: Record<string, string>;
     custom?: Record<string, "allow" | "deny" | "ask">;
     lang?: "ru" | "en";
@@ -122,6 +125,10 @@ export class Config {
         "Invalid settings.json at " +
           (validateSettings.errors?.[0]?.instancePath || "/"),
       );
+    this.initialFilePolicy = JSON.stringify([
+      this.settings.fileRules,
+      this.settings.custom,
+    ]);
     if (fs.existsSync(this.path)) {
       this.profiles = parseProfiles(read(this.path, null));
       this.persisted = structuredClone(this.profiles);
@@ -130,6 +137,25 @@ export class Config {
   private parent?: Config;
   get inheritedHome() {
     return this.parent?.home;
+  }
+  // A changed settings file invalidates writes until the user reloads it.
+  // A delegated checkout must never select policy from its private home.
+  get fileRules(): FileRules {
+    const issuer = this.lease?.issuer ?? this.parent;
+    if (issuer) return issuer.fileRules;
+    try {
+      const disk = read<{ fileRules?: unknown; custom?: unknown }>(
+        join(this.home, "settings.json"),
+        {},
+      );
+      if (
+        JSON.stringify([disk.fileRules, disk.custom]) !== this.initialFilePolicy
+      )
+        return [];
+      return this.settings.fileRules;
+    } catch {
+      return [];
+    }
   }
   inheritConfiguration(parent: Config) {
     this.parent = parent;
