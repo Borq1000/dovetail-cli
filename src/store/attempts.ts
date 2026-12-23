@@ -82,6 +82,9 @@ export function httpStats(db: Store, id: string) {
     return {
       ...a,
       state,
+      agentId: row?.agentId ?? null,
+      attemptId: row?.attemptId ?? null,
+      role: row?.role ?? null,
       costMicros: rejected ? 0 : (row?.cost ?? null),
       reservedMicros: !rejected && row?.finished === null ? row.reserved : null,
       currency: row?.currency ?? null,

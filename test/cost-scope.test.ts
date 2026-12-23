@@ -285,3 +285,51 @@ test("F261 pending spans both UTC boundaries, constraints apply to a parallel fo
     assert.equal(rows[0].byCurrency.USD.spentMicros, 130);
   }
 });
+
+test("F258 settlement and failure metadata cannot rewrite reservation ownership or remove a quota", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const { id } = db.create("same");
+  const owner = {
+    teamId: "board",
+    taskId: "assignment",
+    agentId: "worker",
+    role: "qa",
+    attemptId: "first",
+    stepId: "step",
+    model: "same",
+  };
+  const reserve = () =>
+    db.reserve(id, "same", amount, tariff, undefined, owner, {
+      quota: { maxCost: 0.00026 },
+    });
+  const receipt = reserve(),
+    lost = reserve();
+  const wrong = {
+    teamId: "another",
+    taskId: null,
+    agentId: "different",
+    attemptId: null,
+    stepId: "next",
+    role: "critic",
+    model: "changed",
+    ancestorIds: ["parent"],
+  };
+  db.settle(receipt, amount, { ...wrong, completed: true, durationMs: 3 });
+  db.markChargeUnknown(id, lost, { ...wrong, completed: false, durationMs: 7 });
+  for (const { meta } of db.charges(id)) {
+    for (const [key, value] of Object.entries(owner))
+      assert.equal(meta[key], value);
+    assert.equal(meta.ancestorIds, undefined);
+  }
+  assert.throws(reserve, /Reconcile pending worker usage/);
+  const [row] = db.stats(id, "agentId").rows;
+  assert.equal(row.errors, 1);
+  assert.equal(row.meanDurationMs, 5);
+  assert.deepEqual(row.byCurrency.USD, {
+    spentMicros: 130,
+    reservedMicros: 130,
+  });
+  db.reconcileCharge(id, lost, amount, "synthetic receipt");
+  assert.throws(reserve, /Agent spending allowance exhausted/);
+});

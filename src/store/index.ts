@@ -81,6 +81,20 @@ function alive(pid: number) {
   }
 }
 
+// Only the reservation defines who spent the funds and which quota applies.
+// In particular, json_patch on a failed call would otherwise delete an
+// existing owner if the adapter returned a null ID.
+const receiptFields = new Set([
+  "completed", "rejected", "recipient", "retries", "httpAttempts",
+  "durationMs", "firstMs", "firstTextMs", "lastTextMs", "toolOutput",
+  "requestBytes", "imageBytes", "width", "height",
+]);
+function receiptMetadata(meta: object) {
+  return Object.fromEntries(
+    Object.entries(meta).filter(([key]) => receiptFields.has(key)),
+  );
+}
+
 export class Store {
   readonly root: string;
   private readonly binding: WorkspaceBinding;
@@ -686,7 +700,12 @@ export class Store {
     this.display?.fence();
     this.get(id);
     return this.db
-      .prepare("SELECT id,finished,cost,reserved,currency,json_extract(meta,'$.completed') AS completed FROM ledger WHERE session=?")
+      .prepare(`SELECT id,finished,cost,reserved,currency,
+        json_extract(meta,'$.completed') AS completed,
+        json_extract(meta,'$.agentId') AS agentId,
+        json_extract(meta,'$.attemptId') AS attemptId,
+        json_extract(meta,'$.role') AS role
+        FROM ledger WHERE session=?`)
       .all(id);
   }
   transportEvents(id: string) {
@@ -1551,7 +1570,7 @@ export class Store {
           cost,
           this.encode({
             ...JSON.parse(String(row.meta)),
-            ...meta,
+            ...receiptMetadata(meta),
             ...pricing,
             overrunReviewed: undefined,
           }),
@@ -1574,7 +1593,7 @@ export class Store {
         .prepare(
           "UPDATE ledger SET meta=json_patch(coalesce(meta,'{}'),?) WHERE id=? AND session=? AND finished IS NULL",
         )
-        .run(this.encode(timing), chargeId, sessionId);
+        .run(this.encode(receiptMetadata(timing)), chargeId, sessionId);
     this.inFlight.delete(chargeId);
   }
   reconcileCharge(
