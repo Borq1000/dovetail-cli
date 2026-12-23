@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Store } from "../store/index.js";
+import type { Risk } from "./risk.js";
 
 // Per invocation, never mutable shared Broker state. A revised action has
 // its own operationId, even if a provider reuses the call id.
@@ -11,6 +12,7 @@ export type Relay = (
 
 export class PermissionAttempt {
   readonly id = randomUUID();
+  risk?: Risk;
   revision?: string;
   exitCode?: number;
   private recorded = false;
@@ -24,6 +26,7 @@ export class PermissionAttempt {
   decision(data: Record<string, unknown>, legacy = true) {
     const receipt = {
       ...this.defaults,
+      ...(this.risk && { risk: this.risk }),
       source: "policy",
       scope: "operation",
       ...data,

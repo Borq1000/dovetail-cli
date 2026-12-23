@@ -877,6 +877,11 @@ for (const stage of ["queue", "journal", "lost"])
     (t) => checkWorkerDispatch(t, stage),
   );
 
+for (const stage of ["auto", "accept-edits"])
+  test((stage === "auto" ? "F045" : "F044") +
+    " queued MCP call cannot survive a parent permission round trip through " + stage,
+    t => checkWorkerDispatch(t, stage));
+
 async function checkWorkerDispatch(t: TestContext, stage: string) {
   const f = await fixture(t, stage === "lost" ? "lost" : "normal");
   const owner = new Config(f.home, mkdtempSync(join(f.home, "project-")));
@@ -919,6 +924,10 @@ async function checkWorkerDispatch(t: TestContext, stage: string) {
       // Consent is already in the worker journal, but another worker still
       // owns the parent queue. Changing either policy invalidates the call.
       if (stage === "queue") parent.permission = "workspace";
+      if (stage === "auto" || stage === "accept-edits") {
+        parent.permission = stage;
+        parent.permission = "ask";
+      }
       return run();
     },
   );
@@ -952,7 +961,7 @@ async function checkWorkerDispatch(t: TestContext, stage: string) {
   assert.deepEqual(worker.db.outstanding(), []);
   for (const b of [worker, parent]) {
     const receipt = b.db.events(b.id).find(e => e.type === "operation.finished");
-    if (b === parent && stage === "queue") assert.equal(receipt, undefined);
+    if (b === parent && stage !== "journal") assert.equal(receipt, undefined);
     else assert.equal(receipt?.data.result.dispatched, false);
   }
 }

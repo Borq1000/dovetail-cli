@@ -185,6 +185,20 @@ function grantAction(
 
 export class Broker {
   files: FileTools;
+  // Returning to the same mode cannot revive a pending decision or a tool
+  // registration from before a permission change.
+  private permissionEpoch = Symbol();
+  private readonly workerConfig?: Config;
+  get permissionVersion() {
+    return this.permissionEpoch;
+  }
+  get permission() {
+    return this.activePermission;
+  }
+  set permission(value: Permission) {
+    if (value !== this.activePermission) this.permissionEpoch = Symbol();
+    this.activePermission = value;
+  }
   relayPermission?: Relay;
   auditAgent = "main";
   extension?: Extension;
@@ -241,11 +255,12 @@ export class Broker {
     public db: Store,
     public id: string,
     public approve: Approval,
-    public permission: Permission,
+    private activePermission: Permission,
     // Only the interactive parent can review a one-off host warning.
     // Headless callers must stop before resolving a container command locally.
     private readonly hostPrompt = false,
   ) {
+    if (config.delegated) this.workerConfig = config;
     this.files = new FileTools(
       config.root,
       config.home,
@@ -271,8 +286,17 @@ export class Broker {
       (name !== webSearch.name || !!process.env.DOVETAIL_SEARCH_URL)
     );
   }
+  private extensionAvailable() {
+    return !this.config.delegated || ["ask", "workspace"].includes(this.permission);
+  }
+  private matchesRole() {
+    // The parent and its copies share a trust generation. They cannot share
+    // the file journal or exchange already issued worker leases.
+    return this.config.root === this.files.root &&
+      (this.workerConfig ? this.workerConfig === this.config : !this.config.delegated);
+  }
   tools(mode: Mode, demo: boolean): Tool[] {
-    if (!this.config.trusted || mode === "ask") return [];
+    if (!this.matchesRole() || !this.config.trusted || mode === "ask") return [];
     const write = mode === "build" && this.permission !== "read-only";
     const fileRules = this.config.fileRules;
     const processRules = this.config.processRules;
@@ -316,7 +340,7 @@ export class Broker {
             description:
               "Execute argv in project. Use test for the repository test suite.",
           })),
-          ...(this.extension?.tools || []),
+          ...(this.extensionAvailable() ? this.extension?.tools ?? [] : []),
         );
     }
     return tools.filter(
@@ -349,7 +373,9 @@ export class Broker {
       // applies narrower limits to network I/O and the actual child process.
       const timeoutMs = effect === "process" ? 720000 : 120000;
       const maxOutputChars = 64000;
-      const policy = { mode, permission: this.permission };
+      const version = this.permissionVersion;
+      const owner = this.config;
+      const policy = Object.freeze({ mode, permission: this.permission });
       return {
         tool,
         effect,
@@ -364,7 +390,8 @@ export class Broker {
             (name === webSearch.name && process.env.DOVETAIL_SEARCH_URL !== endpoint) ||
             (name === dependencyTool.name && review !== this.dependencyReview) ||
             (effect === "external" && !this.extension?.tools.includes(tool)) ||
-            this.permission !== policy.permission ||
+            this.config !== owner ||
+            this.permissionVersion !== version ||
             this.config.trustVersion !== grant
           )
             fail("Tool registration changed", 3);
@@ -507,7 +534,7 @@ export class Broker {
     mode: Mode,
     signal: AbortSignal,
   ): Promise<GrantRequest | undefined> {
-    const { config, permission } = this;
+    const { config, permission, permissionVersion } = this;
     const grant = config.trustVersion;
     const custom = JSON.stringify(config.settings.custom);
     const spec = { executable: argv[0], argv: argv.slice(1) };
@@ -521,8 +548,10 @@ export class Broker {
     };
     const eligible = () =>
       grant &&
+      this.matchesRole() &&
+      config === this.config &&
       grant === config.trustVersion &&
-      permission === this.permission &&
+      permissionVersion === this.permissionVersion &&
       custom === JSON.stringify(config.settings.custom) &&
       !config.delegated &&
       !this.approveProcess &&
@@ -573,12 +602,17 @@ export class Broker {
     // Do not let an async consent callback substitute different arguments.
     call = structuredClone(call);
     const { name, arguments: a } = call,
-      { config, permission, files } = this;
+      { config, permission, permissionVersion, files } = this;
+    const effect = effectOf(name);
+    // Include a conservative rating on early refusals too. At the consent
+    // boundary we know the actual sandbox and the prepared file operation.
+    if (permission === "auto") audit.risk = assessRisk(call, effect, undefined);
     const denied: Result = {
       ok: false,
       content: "Permission required: " + name,
       denied: true,
     };
+    if (!this.matchesRole()) return denied;
     const action = fileTools.find((t) => t.name === name);
     if (name === "apply_file_diff" && !this.fileDiffAvailable()) return denied;
     const gitWrite = gitWrites.find((t) => t.name === name);
@@ -588,6 +622,7 @@ export class Broker {
     const endpoint = process.env.DOVETAIL_SEARCH_URL;
     const outbound = name === webSearch.name || name === httpTool.name;
     if (outbound && !this.networkAvailable(name)) return denied;
+    if (effect === "external" && !this.extensionAvailable()) return denied;
     const reference = name === referenceName ? this.reference : undefined;
     const gitSnapshot =
       gitWrite && JSON.stringify([gitPolicy, config.fileRules]);
@@ -636,8 +671,9 @@ export class Broker {
     const extension = this.extension;
     const authorized = () =>
       !!grant &&
+      config === this.config &&
       grant === config.trustVersion &&
-      permission === this.permission &&
+      permissionVersion === this.permissionVersion &&
       (name !== "apply_file_diff" || this.fileDiffAvailable()) &&
       custom === JSON.stringify(config.settings.custom) &&
       (!reference || (this.reference === reference && reference.reader.active(config))) &&
@@ -694,9 +730,15 @@ export class Broker {
       askOnce = false,
     ) => {
       const base = authorize(policy(effect, sandbox));
-      const rule = askOnce && base === "allow" ? "ask" : base;
-      const risk =
-        permission === "auto" ? assessRisk(call, effect, sandbox) : undefined;
+      if (audit.risk && (effect === "process" || effect !== effectOf(name)))
+        audit.risk = assessRisk(call, effect, sandbox);
+      const risk = audit.risk;
+      // Elevated reads point to sensitive or non-local paths. Consent
+      // cannot widen the set of paths accepted by the file tools.
+      const rule =
+        effect === "read" && risk?.level === "high"
+          ? "deny"
+          : askOnce && base === "allow" ? "ask" : base;
       if (
         rule === "deny" ||
         (rule === "allow" && name !== "start_pty" && !attempt)
@@ -706,7 +748,6 @@ export class Broker {
             effect,
             decision: rule,
             approved: rule === "allow",
-            risk,
             attempt,
             request: hash(JSON.stringify([name, a])),
             source: permission === "custom" ? "custom" : "policy",
@@ -717,6 +758,8 @@ export class Broker {
       waiting();
       const preview = approvalPreview(config, call, detail);
       const scoped =
+        !config.delegated &&
+        !(effect === "process" && this.approveProcess) &&
         !askOnce &&
         !attempt &&
         risk?.level !== "high" &&
@@ -809,7 +852,6 @@ export class Broker {
         effect,
         name,
         attempt,
-        risk,
         approved: approved && eligible && update === undefined,
         decision: !eligible
           ? "revoked"
@@ -837,7 +879,6 @@ export class Broker {
       return approved && current();
     };
     signal.throwIfAborted();
-    const effect = effectOf(name);
     if (grant && blocked()) return denied;
     if (
       gitWrite &&
@@ -869,8 +910,6 @@ export class Broker {
           approved: false,
           attempt,
           request: hash(JSON.stringify([name, a])),
-          risk:
-            permission === "auto" ? assessRisk(call, effect, false) : undefined,
           reason: fileBlocked
             ? "fileRules"
             : gitBlocked

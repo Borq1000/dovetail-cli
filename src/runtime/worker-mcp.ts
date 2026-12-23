@@ -27,6 +27,8 @@ export async function attachServers(
   if (role.name === "main")
     throw Error("MCP principal main is reserved. Use another specialist name.");
   const permission = parent.permission;
+  const parentVersion = parent.permissionVersion;
+  const childVersion = child.permissionVersion;
   if (
     parent.db === child.db ||
     !["workspace", "ask"].includes(permission) ||
@@ -39,8 +41,8 @@ export async function attachServers(
   const check = () => {
     guard();
     if (
-      parent.permission !== permission ||
-      child.permission !== permission ||
+      parent.permissionVersion !== parentVersion ||
+      child.permissionVersion !== childVersion ||
       !child.config.trusted
     )
       throw Error("Delegation revoked");

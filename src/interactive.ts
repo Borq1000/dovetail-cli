@@ -3750,6 +3750,7 @@ export async function interactive(o: Options) {
           ? "review"
           : "plan";
     const parentPermission = broker.permission;
+    const parentVersion = broker.permissionVersion;
     const workerPermission = mode === "build" ? parentPermission : "read-only";
     const custom = parentPermission === "custom";
     const checkCustom = () => {
@@ -3899,7 +3900,7 @@ export async function interactive(o: Options) {
       )
         fail("Worker recipient changed during approval", 3);
       if (
-        parentPermission !== broker.permission ||
+        parentVersion !== broker.permissionVersion ||
         (mode === "build" && s.mode !== "build")
       )
         fail("Worker permission revoked", 3);

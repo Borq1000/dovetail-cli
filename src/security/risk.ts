@@ -10,7 +10,7 @@ export type Risk = {
 };
 // This does not grant capabilities. Reasons are closed strings, never argv,
 // paths, URLs, source code, environment values or model-controlled text.
-export function assessRisk(call: Call, effect: Effect, sandbox: boolean): Risk {
+export function assessRisk(call: Call, effect: Effect, sandbox: boolean | undefined): Risk {
   const { name, arguments: a } = call;
   const reasons = new Set<string>();
   const elevated = new Set<string>();
@@ -23,6 +23,8 @@ export function assessRisk(call: Call, effect: Effect, sandbox: boolean): Risk {
     const normalized = path.replaceAll("\\", "/");
     if (sensitive(path) || /(^|\/)\.\.(\/|$)|^\/|^[a-z]:/i.test(normalized))
       elevated.add("sensitive or non-local path");
+    // Reading a test or configuration file does not alter verification.
+    if (effect === "read") return;
     if (
       /(^|\/)(?:\.github|\.vscode|\.gitlab-ci|\.husky|\.idea|\.devcontainer|agents\.md|skill\.md|package(?:-lock)?\.json|pyproject\.toml|go\.mod|go\.sum|requirements[^/]*\.txt|makefile|dockerfile|cargo\.toml|[^/]*\.(?:ps1|cmd|bat|sh|exe|dll))(?:$|\/|\.)/i.test(
         normalized,
@@ -61,7 +63,8 @@ export function assessRisk(call: Call, effect: Effect, sandbox: boolean): Risk {
           .at(-1)
           ?.replace(/\.(exe|cmd|bat)$/, "") ?? "";
       const argv = Array.isArray(spec.argv) ? spec.argv.map(String) : [];
-      if (!sandbox) elevated.add("host files and network accessible");
+      if (sandbox === undefined) elevated.add("isolation not established");
+      else if (!sandbox) elevated.add("host files and network accessible");
       else reasons.add("disposable isolated process");
       if (name === "start_pty" || name === "start_process")
         elevated.add("long-running process or interactive input");
@@ -93,7 +96,7 @@ export function assessRisk(call: Call, effect: Effect, sandbox: boolean): Risk {
         argv.some((v) => /^(?:clean|delete|reset|--force|--hard|-rf)$/i.test(v))
       )
         elevated.add("potentially destructive arguments");
-      if (name === "test" && canVarySource(spec))
+      if (name === "test" && Array.isArray(spec.argv) && canVarySource(spec))
         reasons.add("recognized test command still runs project code");
       else elevated.add("arbitrary program or nonstandard test arguments");
     }

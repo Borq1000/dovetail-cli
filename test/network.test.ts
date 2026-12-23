@@ -105,6 +105,71 @@ async function fixture(t: TestContext) {
   return { main, worker, prompts, consent, transport, requests, lifecycle };
 }
 
+for (const permission of ["auto", "accept-edits"] as const) {
+  const id = permission === "auto" ? "F045" : "F044";
+  test(
+    id +
+      " parent GET requires fresh approval and stale worker routes stay closed",
+    async (t) => {
+      const { main, worker, prompts, consent, transport, requests } =
+        await fixture(t);
+      worker.network = { tools: [page.name], approve: consent, verify() {} };
+      const stale = worker
+        .registry("build", false)
+        .find((r) => r.tool.name === page.name)!;
+      main.permission = worker.permission = permission;
+      await assert.rejects(
+        stale.handle(page, controller(), () => {}),
+        /registration changed/,
+      );
+      assert((await worker.execute(page, "build", controller())).denied);
+      assert((await main.execute(page, "build", controller())).ok);
+      assert.equal(prompts.length, 1);
+      if (permission === "auto") assert.match(prompts[0], /Auto.*high.*query/);
+      main.approve = async () => false;
+      assert((await main.execute(page, "build", controller())).denied);
+      main.approve = async () => {
+        main.config.trust(false);
+        main.config.trust(true);
+        return true;
+      };
+      assert((await main.execute(page, "build", controller())).denied);
+      assert.equal(transport.lookups.length, 1);
+      assert.equal(requests.length, 1);
+    },
+  );
+  test(
+    id +
+      " leaves a delegated extension inaccessible after narrowing the worker policy",
+    async (t) => {
+      const { worker, consent, prompts } = await fixture(t);
+      const name = "mcp_test__probe";
+      let calls = 0;
+      worker.approveExtension = consent;
+      worker.extension = {
+        tools: [{ name, description: "probe", parameters: { type: "object" } }],
+        async call() {
+          calls++;
+          return "result";
+        },
+      };
+      const stale = worker
+        .registry("build", false)
+        .find((r) => r.tool.name === name)!;
+      const call = { name, id: "probe", arguments: {} };
+      worker.permission = permission;
+      await assert.rejects(
+        stale.handle(call, controller(), () => {}),
+        /registration changed/,
+      );
+      assert((await worker.execute(call, "build", controller())).denied);
+      assert(!worker.tools("build", false).some((t) => t.name === name));
+      assert.equal(calls, 0);
+      assert.deepEqual(prompts, []);
+    },
+  );
+}
+
 test("F059 primary and delegated network require exact one-shot consent and send only approved GET data", async (t) => {
   const { main, worker, prompts, consent, transport, requests } =
     await fixture(t);
