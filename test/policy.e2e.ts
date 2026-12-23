@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { Store } from "../src/store/index.js";
+import { sampleBook } from "./fixtures-workbook.js";
 
 const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const apiKey = "controlled-policy-key-14039";
@@ -166,6 +167,40 @@ async function setup(t: TestContext, steps: Invocation[][]) {
   return { root, dir, home, run, seen };
 }
 const read = (path: string): Invocation => ["read_file", { path }];
+test("F188 F189 read_document returns selected typed rows and workbook cells through the CLI broker", async (t) => {
+  const { root, run, seen } = await setup(t, [
+    [["read_document", { path: "rows.csv", range: "2:2" }]],
+    [
+      [
+        "read_document",
+        { path: "book.xlsx", sheet: "Sales & tax", range: "B2:C2" },
+      ],
+    ],
+    [["read_document", { path: "bad.csv" }]],
+  ]);
+  writeFileSync(join(root, ".dovetail-columns.json"), '{"hide":["Phone"]}');
+  writeFileSync(
+    join(root, "rows.csv"),
+    "Name,Phone,Qty\nCSV_VISIBLE," + canary + ",7\n" + canary + ",x,0",
+  );
+  writeFileSync(join(root, "bad.csv"), 'Name,Phone\nbad,"' + canary);
+  writeFileSync(
+    join(root, "book.xlsx"),
+    sampleBook("http://127.0.0.1:1/", canary),
+  );
+  const { events, code, stdout } = await run();
+  assert.equal(code, 0, stdout);
+  assert.equal(seen.length, 4);
+  assert.match(seen[1], /CSV_VISIBLE/);
+  assert.match(seen[1], /integer/);
+  assert.match(seen[2], /Q2 revenue/);
+  assert.match(seen[2], /SUM\(20,22\)/);
+  assert.match(seen[3], /Read unavailable/);
+  assert.deepEqual(
+    events.filter((x) => x.type === "tool.result").map((x) => x.data.ok),
+    [true, true, false],
+  );
+});
 test("A09 CLI protects linked and ignored data across HTTP, journal, export and JSONL", async (t) => {
   const files = [
     "junction/hidden",

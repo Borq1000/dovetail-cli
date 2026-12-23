@@ -9,7 +9,11 @@ export type QueryKind =
   | "definition"
   | "semantic"
   | "document";
-export interface QueryOptions {
+export interface TableSelection {
+  sheet?: string;
+  range?: string;
+}
+export interface QueryOptions extends TableSelection {
   paths?: string[];
   bytes?: number;
   path?: string;
@@ -18,7 +22,7 @@ export interface QueryOptions {
   signal?: AbortSignal;
   authorize: () => boolean;
 }
-export interface Work {
+export interface Work extends TableSelection {
   root: string;
   kind: QueryKind;
   query: string;
@@ -64,7 +68,7 @@ export async function queryProject(
   query: string,
   options: QueryOptions,
 ): Promise<string> {
-  const { authorize, signal, line, column } = options;
+  const { authorize, signal, line, column, sheet, range } = options;
   function permitted() {
     try {
       return authorize() && !signal?.aborted;
@@ -127,6 +131,16 @@ export async function queryProject(
   for (const n of [line, column])
     if (n !== undefined && (!Number.isSafeInteger(n) || n < 1))
       throw Error("Invalid position");
+  for (const text of [sheet, range])
+    if (
+      text !== undefined &&
+      (kind !== "document" ||
+        typeof text !== "string" ||
+        !text.trim() ||
+        text.length > 128 ||
+        /[\x00-\x1f]/.test(text))
+    )
+      throw Error("Invalid table selection");
   const path = normalize(root, options.path ?? ".");
   const slot = channels.get(root) ?? connect(root);
   if (slot.abandon) throw Error("Intelligence busy, retry after active query");
@@ -181,6 +195,8 @@ export async function queryProject(
       path,
       line,
       column,
+      sheet,
+      range,
       paths,
       bytes,
     };

@@ -112,8 +112,14 @@ export const fileTools: FileTool[] = [
   ),
   read(
     "read_document",
-    "Extract selected document text",
-    { path, query, line: start },
+    "Extract document text. CSV/TSV and XLSX accept inclusive range A2:D7 or rows 2:7 (header row 1). XLSX accepts a sheet name. Cached values only.",
+    {
+      path,
+      query,
+      line: start,
+      sheet: { ...query, maxLength: 128 },
+      range: { ...query, maxLength: 128 },
+    },
     ["path"],
   ),
   read(

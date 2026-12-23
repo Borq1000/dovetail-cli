@@ -1,3 +1,5 @@
+import { delimited } from "./table.js";
+import type { TableSelection } from "./index.js";
 import { redact } from "../security/path.js";
 import { archive } from "./archive.js";
 import { parseDocument } from "yaml";
@@ -6,52 +8,6 @@ function requireValue(ok: unknown): asserts ok {
   if (!ok) throw Error("Invalid or oversized document");
 }
 
-function cells(text: string, sep: string, q: string) {
-  let field = "",
-    row: string[] = [],
-    quote = false,
-    closed = false;
-  const rows: string[] = [];
-  let headers: string[] = [];
-  for (let i = 0; i <= text.length; i++) {
-    const c = text[i];
-    if (quote) {
-      if (c === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          closed = true;
-          quote = false;
-        }
-      } else field += c;
-    } else if (c === sep || c === "\r" || c === "\n" || c === undefined) {
-      if (c === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      field = "";
-      closed = false;
-      requireValue(row.length <= 1024);
-      if (c !== sep) {
-        if (!headers.length) headers = row;
-        const safe = row.map((v, k) =>
-          secret.test(headers[k] ?? "") ? "[redacted]" : redact(v),
-        );
-        const data = JSON.stringify(safe);
-        if (data.includes(q)) rows.push(data);
-        row = [];
-        requireValue(rows.length <= 50000);
-      }
-    } else if (c === '"') {
-      requireValue(field === "" && !closed);
-      quote = true;
-    } else {
-      requireValue(!closed);
-      field += c;
-    }
-  }
-  requireValue(!quote);
-  return rows.join("\n");
-}
 function project(text: string, q: string, yaml: boolean) {
   const parse = (s: string) => {
     const doc = parseDocument(s, { schema: "core", strict: true });
@@ -129,28 +85,30 @@ export async function extract(
   buf: Buffer,
   q: string,
   start: number,
+  options: TableSelection = {},
+  snapshot?: string,
 ) {
+  if (ext === ".xlsx") return archive(ext, buf, q, start, options, snapshot);
+  if (ext !== ".csv" && ext !== ".tsv")
+    requireValue(options.sheet === undefined && options.range === undefined);
   if (ext === ".pdf") return pdf(buf, q, start);
   if ([".png", ".jpg", ".jpeg", ".gif", ".webp"].includes(ext))
     return (await import("./image.js")).imageInfo(ext, buf);
-  const zipped = [
-    ".docx",
-    ".pptx",
-    ".xlsx",
-    ".zip",
-    ".tar",
-    ".tgz",
-    ".gz",
-  ].includes(ext);
+  const zipped = [".docx", ".pptx", ".zip", ".tar", ".tgz", ".gz"].includes(
+    ext,
+  );
   const text = zipped
     ? await archive(ext, buf, q)
     : new TextDecoder("utf-8", { fatal: true }).decode(buf);
   requireValue(!text.includes("\0"));
   if (ext === ".csv" || ext === ".tsv") {
-    const lines = cells(text, ext === ".csv" ? "," : "\t", q).split("\n");
-    return (
-      lines.slice(start - 1, start + 199).join("\n") +
-      (lines.length >= start + 200 ? "\n… partial" : "")
+    return delimited(
+      text,
+      ext === ".csv" ? "," : "\t",
+      q,
+      start,
+      options,
+      snapshot,
     );
   }
   if ([".json", ".yaml", ".yml"].includes(ext))

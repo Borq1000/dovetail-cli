@@ -16,13 +16,15 @@ parentPort!.on("message", async (req: Work) => {
         readChecked(safePath(req.root, req.path), 8 * 1024 * 1024);
       const buf = read();
       const { extract } = await import("./document.js");
-      body = await extract(
-        extname(req.path).toLowerCase(),
-        buf,
-        req.query,
-        req.line ?? 1,
-      );
-      if (sha(buf) !== sha(read())) throw Error();
+      const ext = extname(req.path).toLowerCase();
+      const { readPolicy } = await import("./table.js");
+      const policy = () =>
+        [".csv", ".tsv", ".xlsx"].includes(ext)
+          ? readPolicy(req.root)
+          : undefined;
+      const snapshot = policy();
+      body = await extract(ext, buf, req.query, req.line ?? 1, req, snapshot);
+      if (sha(buf) !== sha(read()) || snapshot !== policy()) throw Error();
     } else body = await scanProject(req);
     const out = redact(body);
     parentPort!.postMessage({

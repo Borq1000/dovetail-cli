@@ -1,3 +1,5 @@
+import { workbook } from "./workbook.js";
+import type { TableSelection } from "./index.js";
 import { fromBufferPromise } from "yauzl";
 import { SaxesParser } from "saxes";
 import { crc32, gunzipSync } from "node:zlib";
@@ -44,72 +46,36 @@ function tar(buf: Buffer, q: string) {
   }
   throw Error("Missing end of tar");
 }
-function xml(name: string, text: string, shared: string[]) {
+function paragraphs(name: string, text: string) {
   const result: string[] = [];
-  const hidden = new Set<string>();
   const parser = new SaxesParser({ xmlns: false });
-  let tag = "",
-    address = "",
-    type = "",
-    formula = "",
-    value = "",
-    inline = "",
-    row: string[] = [],
-    block = "";
+  let block = "",
+    tag = "";
   parser.on("doctype", () => {
     throw Error("DTD disabled");
   });
   parser.on("opentag", (t) => {
     tag = t.name.split(":").at(-1)!;
-    if (tag === "c") {
-      address = t.attributes.r ?? "";
-      type = t.attributes.t ?? "";
-      formula = value = inline = "";
-    }
-    if (tag === "si" || tag === "p") block = "";
+    if (tag === "p") block = "";
   });
   parser.on("text", (s) => {
-    if (tag === "t") {
-      block += s;
-      inline += s;
-    } else if (tag === "v") value += s;
-    else if (tag === "f") formula += s;
+    if (tag === "t") block += s;
   });
   parser.on("closetag", (t) => {
-    const n = t.name.split(":").at(-1);
-    if (n === "si") shared.push(block);
-    if (n === "p" && block) result.push(block);
-    if (n === "c") {
-      const cached =
-        type === "s"
-          ? (shared[Number(value)] ?? null)
-          : type === "inlineStr"
-            ? inline
-            : value;
-      const column = address.replace(/[0-9]/g, "");
-      if (
-        typeof cached === "string" &&
-        /pass(word|wd)?|token|key|auth|secret|credential/i.test(cached)
-      )
-        hidden.add(column);
-      row.push(
-        JSON.stringify(
-          hidden.has(column)
-            ? { cell: address, cached: "[redacted]" }
-            : { cell: address, cached, ...(formula ? { formula } : {}) },
-        ),
-      );
-    }
-    if (n === "row") {
-      result.push(row.join(" "));
-      row = [];
-    }
+    if (t.name.split(":").at(-1) === "p" && block) result.push(block);
     tag = "";
   });
   parser.write(text).close();
   return name + "\n" + result.join("\n");
 }
-export async function archive(ext: string, buf: Buffer, q: string) {
+export async function archive(
+  ext: string,
+  buf: Buffer,
+  q: string,
+  start = 1,
+  options: TableSelection = {},
+  snapshot?: string,
+) {
   if (ext === ".tar" || ext === ".tgz" || ext === ".gz")
     return tar(
       ext === ".tar" ? buf : gunzipSync(buf, { maxOutputLength: max }),
@@ -150,7 +116,10 @@ export async function archive(ext: string, buf: Buffer, q: string) {
           ? name === "word/document.xml"
           : ext === ".pptx"
             ? /^ppt\/slides\/slide\d+\.xml$/.test(name)
-            : /^xl\/(sharedStrings|worksheets\/sheet\d+)\.xml$/.test(name);
+            : name === "xl/_rels/workbook.xml.rels" ||
+              /^xl\/(sharedStrings|workbook|worksheets\/[^/]+)\.xml$/.test(
+                name,
+              );
       if (!allow) continue;
       const chunks: Buffer[] = [];
       let n = 0;
@@ -167,13 +136,10 @@ export async function archive(ext: string, buf: Buffer, q: string) {
     zip.close();
   }
   if (ext === ".zip") return rows.join("\n");
-  const shared: string[] = [];
-  const strings = parts.get("xl/sharedStrings.xml");
-  if (strings) xml("shared", strings, shared);
-  parts.delete("xl/sharedStrings.xml");
+  if (ext === ".xlsx") return workbook(parts, q, start, options, snapshot);
   check(parts.size);
   return [...parts.entries()]
     .sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))
-    .map(([name, s]) => xml(name, s, shared))
+    .map(([name, s]) => paragraphs(name, s))
     .join("\n");
 }

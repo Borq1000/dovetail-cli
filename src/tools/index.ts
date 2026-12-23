@@ -287,6 +287,8 @@ export class FileTools {
           path: args.path,
           line: args.line,
           column: args.column,
+          sheet: args.sheet,
+          range: args.range,
           signal,
           authorize,
         });
