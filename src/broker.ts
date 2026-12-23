@@ -263,7 +263,10 @@ export class Broker {
       (t) =>
         t.effect === "read" || (write && fileToolAllowed(fileRules, t.name)),
     );
-    if (write && !demo && this.reference && ["ask", "workspace"].includes(this.permission))
+    if (
+      write && !demo && ["ask", "workspace"].includes(this.permission) &&
+      this.reference?.reader.active(this.config)
+    )
       tools.push(this.reference.reader.tool);
     if (write) {
       const gitPolicy = this.config.gitPolicy();
@@ -615,7 +618,7 @@ export class Broker {
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
-      (!reference || this.reference === reference) &&
+      (!reference || (this.reference === reference && reference.reader.active(config))) &&
       (!outbound ||
         (this.networkAvailable(name) &&
           (!config.delegated || network === this.network) &&

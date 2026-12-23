@@ -58,7 +58,9 @@ for (const owner of ["main", "author"])
         "PUBLIC API • тест\nBearer ABCDEFG123456",
       );
       writeFileSync(join(other, "private.txt"), "unshared");
-      writeFileSync(join(ref, "large"), Buffer.alloc(65537));
+      writeFileSync(join(ref, "large"), Buffer.alloc(65537, 65));
+      writeFileSync(join(ref, "limit"), Buffer.alloc(65536, 65));
+      writeFileSync(join(ref, "binary"), Buffer.from([65, 0, 66]));
       writeFileSync(join(ref, "bad"), Buffer.from([255, 254, 1]));
       writeFileSync(join(ref, ".dovetailignore"), "blocked.txt\n");
       writeFileSync(join(ref, "blocked.txt"), "private");
@@ -71,6 +73,34 @@ for (const owner of ["main", "author"])
       let version = 1;
       const roots = new ReferenceRoots(config, () => version);
       const allow = async () => true;
+      const saved = process.env.DT_REF_TEST_SECRET;
+      try {
+        process.env.DT_REF_TEST_SECRET = "fixture-secret-alias";
+        await assert.rejects(
+          roots.add("fixture-secret-alias", owner, ref, allow),
+        );
+      } finally {
+        if (saved === undefined) delete process.env.DT_REF_TEST_SECRET;
+        else process.env.DT_REF_TEST_SECRET = saved;
+      }
+      await assert.rejects(
+        roots.add("docs", owner, ref, async () => {
+          roots.clear();
+          return true;
+        }),
+        /Reference unavailable/,
+      );
+      assert(!roots.reader(owner));
+      if (process.platform === "win32") {
+        await roots.add(
+          "docs",
+          owner,
+          ref[0].toLowerCase() + ref.slice(1),
+          allow,
+        );
+        assert.equal(roots.list()[0].path, ref);
+        roots.clear();
+      }
       for (const path of [base, root, home, join(ref, "foreign")])
         await assert.rejects(roots.add("docs", owner, path, allow));
       assert.equal(
@@ -86,7 +116,15 @@ for (const owner of ["main", "author"])
       assert((await broker.execute(call(), "build", signal)).denied);
       await roots.add("docs", owner, ref, allow);
       assert(!roots.reader(owner === "main" ? "author" : "main"));
+      assert.equal(
+        roots
+          .reader(owner)!
+          .prepare("docs", "limit")
+          .read(() => {}).length,
+        65536,
+      );
       let prompts = 0,
+        consent = true,
         revoke = false;
       broker.reference = {
         reader: roots.reader(owner)!,
@@ -95,9 +133,29 @@ for (const owner of ["main", "author"])
           prompts++;
           assert.match(detail, /enters history/);
           if (revoke) roots.remove("docs");
-          return true;
+          return consent;
         },
       };
+      if (owner === "author") {
+        // A roster may contain a specialist literally named "main".
+        await roots.add("coordinator", "main", ref, allow);
+        const worker = broker.reference;
+        broker.reference = { ...worker, reader: roots.reader("main")! };
+        assert(
+          !broker.tools("build", false).some((t) => t.name === referenceName),
+        );
+        assert(
+          (
+            await broker.execute(
+              call("interface.md", "coordinator"),
+              "build",
+              signal,
+            )
+          ).denied,
+        );
+        assert.equal(prompts, 0);
+        broker.reference = worker;
+      }
       const registration = broker
         .registry("build", false)
         .find((r) => r.tool.name === referenceName)!;
@@ -105,7 +163,10 @@ for (const owner of ["main", "author"])
       assert(!JSON.stringify(registration.tool).includes(ref));
       const get = (path?: string, alias?: string) =>
         registration.handle(call(path, alias), signal, () => {});
-      assert.equal((await get()).content, "PUBLIC API • тест\nBearer [redacted]");
+      assert.equal(
+        (await get()).content,
+        "PUBLIC API • тест\nBearer [redacted]",
+      );
       assert.equal(prompts, 1);
       assert((await broker.execute(call(), "plan", signal)).denied);
       for (const path of [
@@ -114,23 +175,40 @@ for (const owner of ["main", "author"])
         ".env",
         "x/../../outside",
         "x:file",
+        "con.txt",
+        "preview\ntext",
+        "preview\ttext",
+        "preview\u2028text",
       ])
         await assert.rejects(get(path));
       await assert.rejects(get("interface.md", "other"));
       assert.equal(prompts, 1);
+      consent = false;
+      const refused = await get();
+      assert(refused.denied);
+      assert.doesNotMatch(refused.content, /PUBLIC API|third party/);
+      assert.equal(prompts, 2);
+      consent = true;
       for (const path of [
         "foreign/private.txt",
         "linked.txt",
         "blocked.txt",
         "bad",
+        "binary",
         "large",
       ])
         await assert.rejects(get(path), /Reference unavailable/);
       revoke = true;
-      await assert.rejects(get(), /Reference unavailable/);
+      assert((await get()).denied);
+      const last = db.approvalHistory(broker.id).items.at(-1)!;
+      assert("revoked" in last && last.revoked && !last.approved);
+      assert.equal(last.decision, "revoked");
+      assert(
+        !broker.tools("build", false).some((t) => t.name === referenceName),
+      );
       const n = prompts;
       await roots.add("docs", owner, ref, allow);
-      await assert.rejects(get(), /Reference unavailable/);
+      assert((await get()).denied);
       assert.equal(prompts, n);
       const prepared = roots.reader(owner)!.prepare("docs", "interface.md");
       if (owner === "author") version++;
@@ -142,10 +220,17 @@ for (const owner of ["main", "author"])
       assert.throws(() => prepared.read(() => {}), /Reference unavailable/);
       roots.clear();
       await roots.add("docs", owner, ref, allow);
+      broker.reference.reader = roots.reader(owner)!;
+      assert(
+        broker.tools("build", false).some((t) => t.name === referenceName),
+      );
       const old = roots.reader(owner)!.prepare("docs", "interface.md");
       config.trust(false);
       config.trust(true);
       assert.throws(() => old.read(() => {}), /Reference unavailable/);
       assert(!roots.reader(owner));
+      assert(
+        !broker.tools("build", false).some((t) => t.name === referenceName),
+      );
     },
   );

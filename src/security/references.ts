@@ -24,6 +24,7 @@ type Grant = {
 
 export type ReferenceReader = {
   tool: Tool;
+  active(config: Config): boolean;
   prepare(
     alias: string,
     path: string,
@@ -43,24 +44,28 @@ export class ReferenceRoots {
     private revision: () => number,
   ) {}
   clear() {
-    this.entries.clear();
+    // Invalidate pending additions even if the trust record stays unchanged.
+    this.entries = new Map();
   }
   remove(alias: string) {
     return this.entries.delete(alias);
   }
-  private current(grant: Grant) {
-    return (
-      this.entries.get(grant.alias) === grant &&
-      this.config.trustVersion === grant.generation &&
-      (grant.agent === "main" || grant.roleRevision === this.revision())
-    );
+  // Read the roster once per check, even for a tool listing several roots.
+  private currentFor(agent: string) {
+    const generation = this.config.trustVersion;
+    const revision = agent === "main" ? undefined : this.revision();
+    return (g: Grant) =>
+      this.entries.get(g.alias) === g &&
+      g.agent === agent &&
+      generation === g.generation &&
+      revision === g.roleRevision;
   }
   list() {
     return Array.from(this.entries.values(), (grant) => ({
       alias: grant.alias,
       agent: grant.agent,
       path: grant.path,
-      active: this.current(grant),
+      active: this.currentFor(grant.agent)(grant),
     }));
   }
   async add(
@@ -70,22 +75,25 @@ export class ReferenceRoots {
     confirm: (detail: string) => Promise<boolean>,
   ) {
     const generation = this.config.trustVersion;
+    const entries = this.entries;
     if (
       !generation ||
       !/^[a-z][a-z0-9_-]{0,30}$/.test(alias) ||
+      this.config.clean(alias) !== alias ||
       this.entries.has(alias) ||
       this.entries.size >= 8 ||
       !isAbsolute(path) ||
+      /[\u2028\u2029]/.test(path) ||
       sensitive(path) ||
       this.config.clean(path) !== path
     )
       throw deny();
     checkFormat(path);
-    const dir = resolve(path);
+    const requested = resolve(path);
     if (
-      dir === parse(dir).root ||
+      requested === parse(requested).root ||
       (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(path)) ||
-      contains(dir, homedir())
+      contains(requested, homedir())
     )
       throw deny();
     for (const root of [
@@ -94,17 +102,28 @@ export class ReferenceRoots {
       this.config.credentialHome,
     ]) {
       if (root === ":memory:") continue;
-      if (contains(dir, root) || contains(root, dir)) throw deny();
+      if (contains(requested, root) || contains(root, requested)) throw deny();
     }
+    // Windows accepts differently cased drive letters and directory names.
+    // Show and pin the filesystem spelling, still refusing redirected paths.
+    const dir = realpathSync.native(requested);
+    if (
+      relative(requested, dir) ||
+      sensitive(dir) ||
+      this.config.clean(dir) !== dir
+    )
+      throw deny();
+    checkFormat(dir);
     const roleRevision = agent === "main" ? undefined : this.revision();
     const check = () => {
       if (
         generation !== this.config.trustVersion ||
+        entries !== this.entries ||
         (agent !== "main" && roleRevision !== this.revision()) ||
         this.entries.has(alias) ||
         this.entries.size >= 8 ||
-        realpathSync.native(dir) !== dir ||
-        lstatSync(dir).isSymbolicLink()
+        realpathSync.native(requested) !== dir ||
+        lstatSync(requested).isSymbolicLink()
       )
         throw deny();
       return workspaceIdentity(dir);
@@ -134,11 +153,16 @@ export class ReferenceRoots {
     return true;
   }
   reader(agent: string): ReferenceReader | undefined {
-    const grants = [...this.entries.values()].filter(
-      (g) => g.agent === agent && this.current(g),
-    );
+    if (!this.entries.size) return;
+    const grants = [...this.entries.values()].filter(this.currentFor(agent));
     if (!grants.length) return;
     return {
+      // The roster can contain a specialist called "main". A matching name
+      // alone never makes a delegated broker the issuing coordinator.
+      active: (config) =>
+        (agent === "main" ? config === this.config : config.delegated) &&
+        config.trustVersion === grants[0].generation &&
+        grants.every(this.currentFor(agent)),
       tool: {
         name: referenceName,
         description:
@@ -157,9 +181,10 @@ export class ReferenceRoots {
         const grant = grants.find((g) => g.alias === alias);
         if (
           !grant ||
-          !this.current(grant) ||
+          !this.currentFor(agent)(grant) ||
           typeof path !== "string" ||
           isAbsolute(path) ||
+          /[\u2028\u2029]/.test(path) ||
           path.includes("\\") ||
           path.includes(":") ||
           path.split("/").some((part) => !part || part.startsWith(".")) ||
@@ -167,6 +192,7 @@ export class ReferenceRoots {
           this.config.clean(path) !== path
         )
           throw deny();
+        checkFormat(path);
         return {
           detail:
             "Read reference • " +
@@ -180,7 +206,7 @@ export class ReferenceRoots {
             const validate = () => {
               guard();
               if (
-                !this.current(grant) ||
+                !this.currentFor(agent)(grant) ||
                 workspaceIdentity(grant.path) !== grant.identity ||
                 realpathSync.native(grant.path) !== grant.path
               )

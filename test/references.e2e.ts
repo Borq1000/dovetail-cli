@@ -17,11 +17,14 @@ import { registerAdapter } from "../src/providers/index.js";
 import { Terminal } from "../src/tui/index.js";
 import { interactive } from "../src/interactive.js";
 
-for (const agent of ["main", "alpha"])
+for (const agent of ["main", "alpha", "specialist named main"])
   test(
     "F064 /roots in interactive build with exact permission in the issuing project • " +
       agent,
     async (t) => {
+      const collision = agent === "specialist named main";
+      const owner = collision ? "main" : agent;
+      const worker = agent !== "main";
       const base = realpathSync.native(
         mkdtempSync(join(tmpdir(), "dt-refcli-")),
       );
@@ -54,7 +57,8 @@ for (const agent of ["main", "alpha"])
         });
       }
       let requests = 0;
-      const protocol = "reference-cli-" + agent;
+      let advertised = false;
+      const protocol = "reference-cli-" + (collision ? "collision" : agent);
       registerAdapter(protocol, () => ({
         async listModels() {
           throw Error("unexpected lookup");
@@ -68,8 +72,9 @@ for (const agent of ["main", "alpha"])
         async *generate(req) {
           requests++;
           const tools = req.tools?.map((item) => item.name) ?? [];
-          assert(!JSON.stringify(req.tools).includes("API reference"));
-          if (requests === 1) {
+          advertised ||= tools.includes("read_reference");
+          assert(!JSON.stringify(req.tools ?? []).includes("API reference"));
+          if (requests === 1 && !collision) {
             assert(tools.includes("read_reference"));
             assert(!JSON.stringify(req.messages).includes("UNIQUE_REFERENCE"));
             yield {
@@ -106,11 +111,11 @@ for (const agent of ["main", "alpha"])
         },
       });
       const session = db.create("local", "build");
-      if (agent === "alpha")
+      if (worker)
         new Board(db, session.id).plan([
           {
             key: "alpha",
-            agent: "alpha",
+            agent: owner,
             objective: "lookup docs",
             paths: ["alpha.txt"],
             after: [],
@@ -130,9 +135,9 @@ for (const agent of ["main", "alpha"])
           this.ask = async (label) => (label.includes("draft N") ? "" : "yes");
           const run = (cmd: string) =>
             dispatch(cmd, new AbortController().signal);
-          if (agent === "alpha") {
+          if (worker) {
             await run(
-              "/roster create alpha " +
+              `/roster create ${owner} ` +
                 JSON.stringify({
                   mode: "build",
                   profile: "local",
@@ -142,11 +147,11 @@ for (const agent of ["main", "alpha"])
             );
             await run("/team team");
           }
-          await run("/roots add docs " + agent + " " + ref);
+          await run("/roots add docs " + owner + " " + ref);
           await run("/roots list");
-          await run(agent === "main" ? "Read API.md" : "/board run");
+          await run(worker ? "/board run" : "Read API.md");
           await run("/roots remove docs");
-          if (agent === "main") await run("Next task");
+          if (!worker) await run("Next task");
         },
       );
       await interactive({
@@ -159,14 +164,19 @@ for (const agent of ["main", "alpha"])
       });
       assert.equal(
         requests,
-        agent === "main" ? 3 : 2,
+        collision ? 1 : worker ? 2 : 3,
         shown.join(" ").slice(-1100),
       );
       assert.match(shown.join(" "), /"removed": true/);
+      assert.equal(advertised, !collision);
       const history = db.approvalHistory(session.id);
       const receipt = history.items.find(
         (row) => "name" in row && row.name === "read_reference",
       );
+      if (collision) {
+        assert.equal(receipt, undefined);
+        return;
+      }
       assert.ok(receipt && "agent" in receipt, JSON.stringify(history));
       assert.equal(receipt.outcome, "ok");
       assert.equal(receipt.scope, "once");
