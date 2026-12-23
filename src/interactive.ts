@@ -2,6 +2,7 @@ import { observeHttp, httpStats } from "./store/attempts.js";
 import { assessStrategy, forecastRequest } from "./runtime/strategy.js";
 import { fileDecision } from "./security/file-rules.js";
 import { normalize } from "./tools/files.js";
+import { prepareExport } from "./tools/export.js";
 import { workspaceKey } from "./security/workspace.js";
 import {
   bindDiscussion,
@@ -68,7 +69,7 @@ import {
   type Limits,
   type Budget,
 } from "./runner.js";
-import { sandboxStatus, type Permission, safePath } from "./security/index.js";
+import { sandboxStatus, type Permission } from "./security/index.js";
 import {
   forgetHooks,
   attachHooks,
@@ -2352,8 +2353,12 @@ export async function interactive(o: Options) {
           trusted();
           if (["read-only", "custom"].includes(broker.permission))
             fail("Export to disk disabled by policy", 3);
-          const path = safePath(root, arg, true);
+          const { path, publish } = prepareExport(root, arg);
+          const generation = c.trustVersion;
           const checkExport = () => {
+            signal.throwIfAborted();
+            if (!generation || c.trustVersion !== generation)
+              fail("Trust changed during export", 3);
             const rules = c.fileRules;
             if (
               rules &&
@@ -2369,12 +2374,7 @@ export async function interactive(o: Options) {
             signal.throwIfAborted();
             trusted();
             await broker.effect({ name: "export", paths: [arg] }, async () => {
-              trusted();
-              checkExport();
-              fs.writeFileSync(safePath(root, arg, true), text, {
-                flag: "wx",
-                mode: 0o600,
-              });
+              publish(text, checkExport);
               return { bytes: estimate(text) };
             });
           }
