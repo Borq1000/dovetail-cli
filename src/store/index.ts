@@ -30,6 +30,7 @@ import {
 import {
   BudgetError,
   strictReservation,
+  validCeilingExpiry,
   settlement,
   type Attribution,
   price,
@@ -67,9 +68,18 @@ export class Store {
   private readonly owner = randomUUID();
   // Only reservations dispatched by this writer can still be active. A new
   // writer must first acquire the session after the previous writer exits.
-  private readonly inFlight = new Map<string, string>();
+  private readonly inFlight = new Map<
+    string,
+    {
+      session: string;
+      accountPolicy?: string;
+      expiresAt?: string;
+      checkedLimit?: Limit;
+      period?: string;
+    }
+  >();
   private assertIdle(id: string) {
-    for (const session of this.inFlight.values())
+    for (const { session } of this.inFlight.values())
       if (session === id) throw Error("Session has a live request");
   }
   private readonly db;
@@ -995,6 +1005,39 @@ export class Store {
       );
     });
   }
+  private checkCapacity(
+    id: string,
+    limit: Limit,
+    estimate: number,
+    started: number,
+  ) {
+    const totals = this.db
+      .prepare(
+        "SELECT sum(CASE WHEN finished IS NULL THEN reserved ELSE cost END) total, count(*) n, count(currency) priced, count(distinct currency) units,min(currency) unit FROM ledger JOIN budget_members USING(session) WHERE account=?",
+      )
+      .get(this.account(id))!;
+    if (
+      totals.n !== totals.priced ||
+      Number(totals.units) > 1 ||
+      (totals.unit && totals.unit !== limit.currency)
+    )
+      throw new BudgetError("Unpriced or mixed currency history");
+    const protectedMicros = this.completionBalance(id, limit.currency);
+    if (estimate > cap(limit) - Number(totals.total) - protectedMicros)
+      throw new BudgetError("Budget exhausted");
+    // Request-start UTC windows are shared by all sessions of the account.
+    // Include holds even if they were opened before the period.
+    for (const field of ["day", "month"] as const) {
+      const maximum = limit[field];
+      if (maximum === undefined) continue;
+      const used = this.periodCost(id, field, started);
+      if (
+        estimate >
+        cap({ ...limit, maxCost: maximum }) - used - protectedMicros
+      )
+        throw new BudgetError("Budget exhausted for UTC " + field);
+    }
+  }
   reserve(
     id: string,
     profile: string,
@@ -1007,6 +1050,12 @@ export class Store {
       completion?: { key: string; start?: boolean };
     },
   ) {
+    // A retry draws against the original reservation. Carry forward the
+    // exact policy and expiry from the transaction that authorized it.
+    let accountPolicy: string | undefined,
+      expiresAt: string | undefined,
+      checkedLimit: Limit | undefined,
+      period: string | undefined;
     const localEstimate = price(usage, tariff, true);
     const key = this.transaction(() => {
       this.get(id, true);
@@ -1014,6 +1063,12 @@ export class Store {
       const started = Date.now();
       const active = limit;
       const strict = !!(limit?.strict || ceiling?.strict);
+      accountPolicy = JSON.stringify(ceiling);
+      expiresAt = strict ? tariff?.ceiling?.expiresAt : undefined;
+      if (limit?.day !== undefined || ceiling?.day !== undefined)
+        period = new Date(started).toISOString().slice(0, 10);
+      else if (limit?.month !== undefined || ceiling?.month !== undefined)
+        period = new Date(started).toISOString().slice(0, 7);
       const completion = options?.completion;
       const charge = strict
         ? strictReservation(
@@ -1140,35 +1195,15 @@ export class Store {
           limit.currency !== tariff.currency
         )
           throw new BudgetError("Unknown price or mismatched currency");
-        const totals = this.db
-          .prepare(
-            "SELECT sum(CASE WHEN finished IS NULL THEN reserved ELSE cost END) total, count(*) n, count(currency) priced, count(distinct currency) units,min(currency) unit FROM ledger JOIN budget_members USING(session) WHERE account=?",
-          )
-          .get(this.account(id))!;
-        if (
-          totals.n !== totals.priced ||
-          Number(totals.units) > 1 ||
-          (totals.unit && totals.unit !== limit.currency)
-        )
-          throw new BudgetError("Unpriced or mixed currency history");
-        const protectedMicros = this.completionBalance(id, limit.currency);
-        if (estimate > cap(limit) - Number(totals.total) - protectedMicros)
-          throw new BudgetError("Budget exhausted");
-        // Request-start UTC windows are shared by all sessions of the account.
-        // Include holds even if they were opened before the period.
+        checkedLimit = { ...limit };
         for (const field of ["day", "month"] as const) {
           const maximum = Math.min(
             active?.[field] ?? Infinity,
             ceiling?.[field] ?? Infinity,
           );
-          if (maximum === Infinity) continue;
-          const used = this.periodCost(id, field, started);
-          if (
-            estimate >
-            cap({ ...limit, maxCost: maximum }) - used - protectedMicros
-          )
-            throw new BudgetError("Budget exhausted for UTC " + field);
+          if (maximum !== Infinity) checkedLimit[field] = maximum;
         }
+        this.checkCapacity(id, checkedLimit, estimate, started);
       }
       if (!limit && this.completionBalance(id, tariff?.currency ?? "") > 0)
         throw new BudgetError(
@@ -1207,8 +1242,40 @@ export class Store {
         );
       return key;
     });
-    if (!options?.completion?.start) this.inFlight.set(key, id);
+    if (!options?.completion?.start)
+      this.inFlight.set(key, {
+        session: id,
+        accountPolicy,
+        expiresAt,
+        checkedLimit,
+        period,
+      });
     return key;
+  }
+  /** Final synchronous gate at each HTTP dispatch. There is no guarantee
+   * about a previously accepted request once bytes have left this process. */
+  assertDispatch(id: string, key: string) {
+    const live = this.inFlight.get(key);
+    if (!live || live.session !== id)
+      throw new BudgetError("Missing or settled reservation");
+    this.get(id, true);
+    if (
+      live.accountPolicy !== JSON.stringify(this.budget(id)) ||
+      this.unreviewedOverrun(id) !== undefined
+    )
+      throw new BudgetError("Shared budget changed before dispatch");
+    // A sibling may have settled over its ceiling and received human
+    // acknowledgement in another writer. The full charge still counts.
+    // Our own hold is already included: do not reserve it a second time.
+    if (live.checkedLimit)
+      this.checkCapacity(id, live.checkedLimit, 0, Date.now());
+    if (
+      live.period &&
+      !new Date(Date.now()).toISOString().startsWith(live.period)
+    )
+      throw new BudgetError("Budget period changed before dispatch");
+    if (live.expiresAt !== undefined && !validCeilingExpiry(live.expiresAt))
+      throw new BudgetError("Strict provider ceiling expired before dispatch");
   }
   settle(key: string, usage: Usage, meta: object = {}) {
     const cost = this.transaction(() => {
@@ -1218,7 +1285,7 @@ export class Store {
       if (
         !row ||
         row.estimate === null ||
-        this.inFlight.get(key) !== row.session
+        this.inFlight.get(key)?.session !== row.session
       )
         throw Error("No open reservation");
       this.get(String(row.session), true);
@@ -1251,7 +1318,7 @@ export class Store {
    * Keep the full reservation until a human verifies the provider statement. */
   markChargeUnknown(sessionId: string, chargeId: string, timing?: object) {
     this.get(sessionId, true);
-    if (this.inFlight.get(chargeId) !== sessionId)
+    if (this.inFlight.get(chargeId)?.session !== sessionId)
       throw Error("No matching live request");
     if (timing)
       this.db

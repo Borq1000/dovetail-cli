@@ -1,7 +1,13 @@
 import { settlement } from "../store/ledger.js";
 import { randomUUID } from "node:crypto";
 import { capabilities, checkProfile } from "./config.js";
-import { generate, inputEstimate, prepare, scope } from "./protocol.js";
+import {
+  beforeDispatch,
+  generate,
+  inputEstimate,
+  prepare,
+  scope,
+} from "./protocol.js";
 import { readJson, request, ProtocolError, credential } from "./transport.js";
 import type {
   Profile,
@@ -157,6 +163,10 @@ async function probe(
     if (estimate.input + estimate.output > (cap.contextTokens ?? 32768))
       throw new Error("Probe context exceeds model window");
     const key = hooks?.reserve(estimate);
+    beforeDispatch(r, () => {
+      if (scope(p) !== account) throw Error("Probe recipient changed");
+      if (key !== undefined) hooks?.beforeDispatch?.(key);
+    });
     const started = performance.now();
     let firstMs: number | undefined,
       retries = 0;

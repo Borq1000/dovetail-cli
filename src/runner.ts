@@ -350,7 +350,6 @@ async function runInner(o: Run) {
       }
       signal.throwIfAborted();
       verifyInput(clean);
-      beforeDispatch(clean, () => verifyInput(clean));
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
       if (contract !== JSON.stringify(capabilities(p)))
         fail(
@@ -370,6 +369,10 @@ async function runInner(o: Run) {
         { ...accounting, stepId },
         { quota: o.quota, completion },
       );
+      beforeDispatch(clean, () => {
+        verifyInput(clean);
+        db.assertDispatch(id, reservation);
+      });
       reservations.set(stepId, reservation);
       emit("request.reserved", { recipient, stepId, size });
       broker.files.confirmReads(clean.messages);
@@ -503,6 +506,9 @@ export async function meteredProbe(
         });
         pending.add(key);
         return key;
+      },
+      beforeDispatch(key) {
+        db.assertDispatch(id, key);
       },
       settle(key, usage, meta) {
         db.settle(key, usage, { ...meta, recipient: p.baseURL });

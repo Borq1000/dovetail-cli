@@ -1,3 +1,4 @@
+import { BudgetError } from "../store/ledger.js";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Profile } from "./types.js";
@@ -75,7 +76,11 @@ export async function request(
     // or a retry after an explicit HTTP 429. No request has been accepted.
     try {
       beforeDispatch?.();
-    } catch {
+    } catch (error) {
+      if (error instanceof BudgetError)
+        throw new RequestRefused(
+          "Budget policy changed or provider ceiling expired before dispatch",
+        );
       throw new RequestRefused(
         "Recipient, memory or permission changed before dispatch",
       );

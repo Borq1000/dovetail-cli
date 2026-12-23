@@ -15,7 +15,7 @@ import {
   type Usage,
 } from "./index.js";
 import { Picture, maxImageBytes, type ImageSource } from "./png.js";
-import { prepare, scope } from "./protocol.js";
+import { beforeDispatch, prepare, scope } from "./protocol.js";
 
 function allowed(c: Config, b: Broker, s: Session) {
   if (c !== b.config || s.id !== b.id || s.readOnly || !c.trusted)
@@ -175,6 +175,7 @@ export async function askImage(
     protocol: p.protocol,
     baseURL: p.baseURL,
   });
+  beforeDispatch(request, () => db.assertDispatch(id, key));
   const start = performance.now();
   let answer = "",
     usage: Usage | undefined,

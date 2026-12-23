@@ -106,6 +106,7 @@ export interface Probe extends Capabilities {
   time: string;
 }
 export interface ProbeHooks {
+  beforeDispatch?(key: string): void;
   reserve(estimate: TokenEstimate): string;
   settle(
     key: string,
