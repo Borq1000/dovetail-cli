@@ -4,6 +4,7 @@ import { criteria, currentReceipt, type Evaluation } from "./obligations.js";
 import type { Check, Goal, Outcome } from "./core/index.js";
 import type { Event, Store } from "./store/index.js";
 import { FailedChecks } from "./store/failed-checks.js";
+import { proposalContract, type ProposalMapping } from "./runtime/proposed-goal.js";
 
 export interface QueueItem {
   id: string;
@@ -11,7 +12,7 @@ export interface QueueItem {
   constraints: string[];
   acceptanceChecks: string[];
   priority: number;
-  proposal?: { revision: string; mapping: {requirement: string; evidence: string[]}[] };
+  proposal?: { revision: string; mapping: ProposalMapping };
   receipt?: {
     attemptId: string;
     verifiedAt: string;
@@ -180,8 +181,26 @@ export class GoalQueue {
   ) {
     return this.persist(newTask(objective, constraints, acceptanceChecks));
   }
-  addProposal(objective: string, checks: string[], proposal: NonNullable<QueueItem["proposal"]>) {
-    return this.persist({...newTask(objective, [], checks), proposal});
+  addProposal(
+    objective: string,
+    checks: string[],
+    proposal: NonNullable<QueueItem["proposal"]>,
+    constraints: string[] = [],
+  ): QueueItem {
+    const item = { ...newTask(objective, constraints, checks), proposal };
+    const { goal } = proposalContract(
+      item.objective,
+      proposal.mapping,
+      item.constraints,
+    );
+    if (
+      JSON.stringify(goal.acceptanceChecks) !== JSON.stringify(item.acceptanceChecks)
+    )
+      throw Error("Proposal checks changed");
+    return this.db.appendProposal(this.session, item, () => {
+      if (proposal.revision !== this.current() || !this.readable())
+        throw Error("Goal proposal expired • review changes and retry");
+    }).data;
   }
   start(id: string, turn?: string) {
     const items = this.list();

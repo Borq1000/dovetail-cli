@@ -713,6 +713,17 @@ export class Store {
       return this.record(id, type, data, turnId);
     });
   }
+  /** A queue approval covers exactly the reviewed data. A competing writer
+   * can change the project while BEGIN IMMEDIATE waits. Recheck under lock. */
+  appendProposal(id: string, item: QueueItem, verify: () => void) {
+    return this.transaction(() => {
+      const event = this.record(id, "task.queue", item, randomUUID());
+      if (!isDeepStrictEqual(event.data, item))
+        throw Error("Sensitive proposal cannot be saved");
+      verify();
+      return event;
+    });
+  }
   /** Never expose a tool result without the corresponding recovery state. */
   appendStep(
     id: string, turnId: string, result: Record<string, unknown>, goal: Goal,
@@ -729,7 +740,12 @@ export class Store {
   appendCompletion(id: string, completion: Completion, canRead: () => boolean) {
     const { type, data, turn } = completion;
     const policy = completionPolicy(this, id);
-    if (!policy) return this.append(id, type, data, turn);
+    // A competing writer can commit between the queue's last check and
+    // BEGIN IMMEDIATE. Approval must stay bound to the reviewed evidence
+    // even when the user has no TaskCompleted hook installed.
+    const manual = completion.type === "task.queue" && completion.data.receipt?.approvedAt;
+    if (!policy && !manual)
+      return this.append(id, type, data, turn);
     return this.transaction(() => {
       const event = this.record(id, type, data, turn ?? randomUUID());
       const evidence = completionEvidence(
@@ -739,6 +755,7 @@ export class Store {
         canRead,
         completion.type === "state.changed" && completion.machineContract,
       );
+      if (!policy) return event;
       this.record(
         id,
         "hook.event",
