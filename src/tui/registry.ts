@@ -41,6 +41,27 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["init", "", "Предпросмотр правил проекта", "Preview project rules"],
   ["add", "path[:from-to]", "Вложить файл или строки", "Attach file or range"],
   ["drop", "[path]", "Убрать вложение", "Remove attachment"],
+  ["search", "terms", "Поиск по индексу FTS5", "Find indexed terms"],
+  [
+    "semantic",
+    "terms",
+    "Поиск по связанным понятиям",
+    "Search related concepts",
+  ],
+  ["symbol", "name", "Объявления в исходном коде", "Find declarations"],
+  [
+    "references",
+    "name | file:line:column",
+    "Ссылки на символ",
+    "Find syntax occurrences or binding references",
+  ],
+  [
+    "definition",
+    "file:line:column",
+    "Определение символа",
+    "Resolve definition",
+  ],
+  ["document", "file [key]", "Чтение документа", "Inspect a document"],
   ["context", "", "Состав и размер запроса", "Inspect context and size"],
   [
     "editor",

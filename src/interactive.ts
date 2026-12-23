@@ -1022,6 +1022,46 @@ export async function interactive(o: Options) {
         });
         break;
       }
+      case "search":
+      case "symbol":
+      case "definition":
+      case "references":
+      case "semantic":
+      case "document": {
+        trusted();
+        const { queryProject } = await import("./intelligence/index.js");
+        let path: string | undefined,
+          line: number | undefined,
+          column: number | undefined,
+          query = arg;
+        if (
+          name === "document" ||
+          name === "definition" ||
+          (name === "references" && /:\d+:\d+(?:\s|$)/.test(arg))
+        ) {
+          const [target, ...parts] = parseCommand(arg);
+          query = parts.join(" ");
+          if (name === "document") path = target;
+          else {
+            const pos =
+              target.match(/^(.+):(\d+):(\d+)$/) ??
+              fail("path:line:column expected");
+            path = pos[1];
+            line = Number(pos[2]);
+            column = Number(pos[3]);
+          }
+        }
+        const result = await queryProject(root, name, query, {
+          path,
+          line,
+          column,
+          signal,
+          authorize: canRead,
+        });
+        trusted();
+        show(result || "No matches");
+        break;
+      }
       case "editor": {
         const text = await ui.editor(arg);
         if (text) await task(text, signal);
