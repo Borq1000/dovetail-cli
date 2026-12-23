@@ -1,0 +1,31 @@
+{
+  "calls": 20,
+  "isolated": true,
+  "requestedViewport": [
+    375,
+    720
+  ],
+  "afterResize": [
+    546,
+    720
+  ],
+  "afterEmulate": [
+    375,
+    720
+  ],
+  "input": "ok",
+  "click": "ok",
+  "pngBytes": 9029,
+  "inlineTextContainsPngHeader": false,
+  "overflow": [
+    true,
+    false
+  ],
+  "errorMarker": [
+    true,
+    false
+  ],
+  "ping": true,
+  "changedBy": "fixture harness",
+  "model": false
+}

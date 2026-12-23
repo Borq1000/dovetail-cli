@@ -1,0 +1,134 @@
+[
+  {
+    "columns": 60,
+    "identical": {
+      "writes": 100,
+      "bytes": 600,
+      "eraseLine": 0,
+      "eraseScreen": 0
+    },
+    "individual": {
+      "writes": 300,
+      "bytes": 10690,
+      "eraseLine": 200,
+      "eraseScreen": 0
+    },
+    "grouped": {
+      "writes": 3,
+      "bytes": 2968,
+      "eraseLine": 2,
+      "eraseScreen": 0
+    },
+    "inputPreserved": true
+  },
+  {
+    "columns": 70,
+    "identical": {
+      "writes": 100,
+      "bytes": 600,
+      "eraseLine": 0,
+      "eraseScreen": 0
+    },
+    "individual": {
+      "writes": 300,
+      "bytes": 10690,
+      "eraseLine": 200,
+      "eraseScreen": 0
+    },
+    "grouped": {
+      "writes": 3,
+      "bytes": 2968,
+      "eraseLine": 2,
+      "eraseScreen": 0
+    },
+    "inputPreserved": true
+  },
+  {
+    "columns": 71,
+    "identical": {
+      "writes": 100,
+      "bytes": 600,
+      "eraseLine": 0,
+      "eraseScreen": 0
+    },
+    "individual": {
+      "writes": 300,
+      "bytes": 14390,
+      "eraseLine": 200,
+      "eraseScreen": 0
+    },
+    "grouped": {
+      "writes": 3,
+      "bytes": 3005,
+      "eraseLine": 2,
+      "eraseScreen": 0
+    },
+    "inputPreserved": true
+  },
+  {
+    "columns": 80,
+    "identical": {
+      "writes": 100,
+      "bytes": 600,
+      "eraseLine": 0,
+      "eraseScreen": 0
+    },
+    "individual": {
+      "writes": 300,
+      "bytes": 14490,
+      "eraseLine": 200,
+      "eraseScreen": 0
+    },
+    "grouped": {
+      "writes": 3,
+      "bytes": 3006,
+      "eraseLine": 2,
+      "eraseScreen": 0
+    },
+    "inputPreserved": true
+  },
+  {
+    "columns": 120,
+    "identical": {
+      "writes": 100,
+      "bytes": 600,
+      "eraseLine": 0,
+      "eraseScreen": 0
+    },
+    "individual": {
+      "writes": 300,
+      "bytes": 15090,
+      "eraseLine": 200,
+      "eraseScreen": 0
+    },
+    "grouped": {
+      "writes": 3,
+      "bytes": 3012,
+      "eraseLine": 2,
+      "eraseScreen": 0
+    },
+    "inputPreserved": true
+  },
+  {
+    "columns": 160,
+    "identical": {
+      "writes": 100,
+      "bytes": 600,
+      "eraseLine": 0,
+      "eraseScreen": 0
+    },
+    "individual": {
+      "writes": 300,
+      "bytes": 15090,
+      "eraseLine": 200,
+      "eraseScreen": 0
+    },
+    "grouped": {
+      "writes": 3,
+      "bytes": 3012,
+      "eraseLine": 2,
+      "eraseScreen": 0
+    },
+    "inputPreserved": true
+  }
+]

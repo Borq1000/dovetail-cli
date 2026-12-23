@@ -1,0 +1,525 @@
+{
+  "revision": "4e0762f12e1cdff853c62b1b935489983f607558",
+  "date": "2026-12-23",
+  "platform": "Windows",
+  "node": "24.24.0",
+  "liveModelRequests": 0,
+  "unit": {
+    "tests": 133,
+    "pass": 130,
+    "fail": 0,
+    "skipped": 3,
+    "duration_ms": 33078.2828,
+    "skips": [
+      "Unix state is checked before trust or ephemeral profile loading",
+      "Chrome DevTools MCP isolated headless profile only",
+      "A26 actual local Ollama nonce, requires externally blocked networking and cloud disabled"
+    ]
+  },
+  "e2e": {
+    "tests": 23,
+    "pass": 23,
+    "fail": 0,
+    "skipped": 0,
+    "duration_ms": 19035.4259,
+    "skips": []
+  },
+  "goal": {
+    "noTest": {
+      "queue": "paused",
+      "run": "blocked",
+      "turns": 2,
+      "files": [],
+      "checks": [],
+      "revisionUnchanged": true,
+      "reportExists": false
+    },
+    "unrelated": {
+      "queue": "completed",
+      "run": "completed",
+      "turns": 2,
+      "files": [],
+      "checks": [
+        [
+          "node --test unrelated.test.cjs",
+          0
+        ]
+      ],
+      "revisionUnchanged": true,
+      "reportExists": false,
+      "plan": [
+        "Inspect and reproduce",
+        "Apply minimal change",
+        "Verify and review"
+      ],
+      "doneAfterExternalChange": true,
+      "evidenceStale": true,
+      "continueClosed": true
+    },
+    "human": {
+      "queue": "paused",
+      "run": "blocked",
+      "turns": 2,
+      "files": [],
+      "checks": [
+        [
+          "node --test unrelated.test.cjs",
+          0
+        ]
+      ],
+      "revisionUnchanged": true,
+      "reportExists": false
+    },
+    "required": {
+      "queue": "paused",
+      "run": "blocked",
+      "turns": 3,
+      "files": [],
+      "checks": [
+        [
+          "node --test unrelated.test.cjs",
+          0
+        ]
+      ],
+      "revisionUnchanged": true,
+      "reportExists": false
+    },
+    "regression": {
+      "queue": "paused",
+      "run": "blocked",
+      "turns": 3,
+      "files": [],
+      "checks": [
+        [
+          "node --test unrelated.test.cjs",
+          0
+        ]
+      ],
+      "revisionUnchanged": true,
+      "reportExists": false
+    },
+    "subcommands": [
+      "status",
+      "edit",
+      "pause",
+      "resume",
+      "stop"
+    ],
+    "unknown": [
+      "/goals",
+      "/todo",
+      "/background"
+    ],
+    "summaryPresent": true,
+    "beforeRestart": {
+      "state": "paused"
+    },
+    "continue": {
+      "same": true,
+      "turns": 2,
+      "state": "completed",
+      "checks": [
+        {
+          "stale": true,
+          "code": 0
+        },
+        {
+          "stale": false,
+          "code": 0
+        }
+      ],
+      "run": "completed"
+    }
+  },
+  "memory": {
+    "rounds": [
+      {
+        "version": 1,
+        "before": 8935,
+        "after": 629,
+        "sources": 7
+      },
+      {
+        "version": 2,
+        "before": 9355,
+        "after": 787,
+        "sources": 12
+      },
+      {
+        "version": 3,
+        "before": 9513,
+        "after": 945,
+        "sources": 17
+      },
+      {
+        "version": 4,
+        "before": 9671,
+        "after": 1103,
+        "sources": 22
+      },
+      {
+        "version": 5,
+        "before": 9829,
+        "after": 1261,
+        "sources": 27
+      },
+      {
+        "version": 6,
+        "before": 9987,
+        "after": 1419,
+        "sources": 32
+      }
+    ],
+    "counts": {
+      "ADR_": {
+        "events": 6,
+        "context": 0
+      },
+      "ALT_": {
+        "events": 6,
+        "context": 0
+      },
+      "WITH_REASON_": {
+        "events": 6,
+        "context": 6
+      },
+      "FOCUS_": {
+        "events": 6,
+        "context": 6
+      },
+      "STEP_": {
+        "events": 6,
+        "context": 6
+      },
+      "FAILED_EXPERIMENT_": {
+        "events": 6,
+        "context": 1
+      },
+      "SUCCESSFUL_EXPERIMENT_": {
+        "events": 6,
+        "context": 1
+      },
+      "FILE_": {
+        "events": 6,
+        "context": 0
+      }
+    },
+    "queued": {
+      "list": 1,
+      "inContext": false
+    },
+    "failedCompactPreserved": true,
+    "stale": true,
+    "goalChange": {
+      "alphaBefore": true,
+      "alphaAfter": false,
+      "beta": true
+    },
+    "cleared": {
+      "historyBytes": 0,
+      "memory": [
+        "MEMORY_ALPHA"
+      ],
+      "resumeLast": "previous"
+    },
+    "overflow": {
+      "bytes": 1451,
+      "overflow": true
+    },
+    "automatic": {
+      "bytes": 351,
+      "originalBytes": 10246,
+      "compacted": true
+    },
+    "invocations": {
+      "resume": 0,
+      "resume --last": 0,
+      "--continue": 2,
+      "sessions": 2
+    }
+  },
+  "isolation": {
+    "publishedWorkerCodes": [
+      6,
+      6
+    ],
+    "mergeAppliedDespiteWorkerFailure": true,
+    "verificationMissing": true,
+    "workerResultsAfterVerificationError": 0,
+    "mergeReceipt": true,
+    "callsByTwoAuthors": 6,
+    "reviewInStore": true,
+    "reviewInContext": false,
+    "mainBlocked": true,
+    "workerCallsWhileParentUnknown": 1,
+    "pendingParentOps": 1,
+    "rootTrustRevoked": true,
+    "workerSawSourceAfterRevocation": true,
+    "parentLedgerCalls": 10,
+    "ownerBytesUnchanged": true,
+    "indexUnchanged": true,
+    "afterAbruptExit": {
+      "seedHasDirtyCopy": true,
+      "workerHasPartialChange": true,
+      "excludedDotenv": true
+    },
+    "binaryError": "Error: Binary or oversized file",
+    "workerCallsWithBinary": 0
+  },
+  "models": {
+    "catalog": {
+      "tools": "no",
+      "contextTokens": 2048
+    },
+    "actualRequest": {
+      "tools": 1,
+      "stream": true
+    },
+    "configuredWindow": 32768,
+    "outputOf": 4096,
+    "normalizedUsage": {
+      "input": 100,
+      "output": 20,
+      "cached": 0,
+      "reasoning": 0
+    },
+    "ollamaReceivedThink": false,
+    "responses": {
+      "top_p": 5,
+      "temperature": 7,
+      "tool_stream": true,
+      "parallelControl": false
+    },
+    "simulatedBudget": {
+      "currency": "USD",
+      "maxCost": 0.0001,
+      "spentMicros": 120,
+      "reservedMicros": 0,
+      "remainingMicros": 0
+    },
+    "nextReservationBlocked": true
+  },
+  "devtools": {
+    "platform": "win32",
+    "node": "v24.24.0",
+    "symbols": "a.ts:4: // function ping(){}\na.ts:5: const label = 'ping';\n",
+    "references": "a.ts:2:   ping() { return 1 }\na.ts:4: // function ping(){}\na.ts:5: const label = 'ping';\na.ts:6: new Recorder().ping()\n",
+    "search_text": "a.ts:2:   ping() { return 1 }\na.ts:4: // function ping(){}\na.ts:5: const label = 'ping';\na.ts:6: new Recorder().ping()\n",
+    "plainRead": "  ping() { return 1 }",
+    "orderedEdit": true,
+    "log": true,
+    "newFile": {
+      "status": "?? new/fresh.ts",
+      "gitDiff": "",
+      "journalDiff": true
+    },
+    "emptyDirectoryAfterUndo": true,
+    "largeRead": "Error: Unsafe or oversized file",
+    "largeSearch": "",
+    "deepSearch": "",
+    "deepScopedSearch": "x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/d.ts:1: deep_needle\n",
+    "empty.ts": "",
+    "fixture.bin": "Error: Binary or oversized file",
+    "partialRead": {
+      "shown": "first",
+      "replace_lines": {
+        "prepared": false,
+        "error": "Error: Read a smaller, complete unredacted range in a previous turn before replacing lines"
+      },
+      "replace_text": {
+        "prepared": true,
+        "protected": false
+      },
+      "apply_patch": {
+        "prepared": true,
+        "protected": false
+      }
+    },
+    "thousandFiles": [
+      {
+        "searchMs": 1692,
+        "found": true,
+        "revisionMs": 1195
+      },
+      {
+        "searchMs": 2283,
+        "found": true,
+        "revisionMs": 1173
+      },
+      {
+        "searchMs": 1948,
+        "found": true,
+        "revisionMs": 1987
+      }
+    ]
+  },
+  "mcp": {
+    "sdkProtocols": [
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05",
+      "2024-10-07"
+    ],
+    "requests": [
+      [
+        "normal",
+        "initialize",
+        "2025-11-25"
+      ],
+      [
+        "normal",
+        "notifications/initialized",
+        null
+      ],
+      [
+        "normal",
+        "tools/list",
+        null
+      ],
+      [
+        "normal",
+        "tools/list",
+        null
+      ],
+      [
+        "normal",
+        "tools/call",
+        null
+      ],
+      [
+        "normal",
+        "tools/list",
+        null
+      ],
+      [
+        "resources",
+        "initialize",
+        "2025-11-25"
+      ],
+      [
+        "resources",
+        "notifications/initialized",
+        null
+      ],
+      [
+        "resources",
+        "tools/list",
+        null
+      ],
+      [
+        "no-init",
+        "initialize",
+        "2025-11-25"
+      ]
+    ],
+    "imageAndStructuredResult": "[]",
+    "afterInvalidArguments": 0,
+    "rejectedSubcommands": 10,
+    "skillFrontmatterRendered": true
+  },
+  "permissions": {
+    "directReadDenied": true,
+    "advertisedRead": true,
+    "processCanReturnFixture": true,
+    "sameScopeForIdenticalTest": true,
+    "changedScopeAfterSourceEdit": true,
+    "createdParentImplicitly": true,
+    "removeDenied": true,
+    "revokedReadDenied": true
+  },
+  "terminal": {
+    "profilesStarted": [
+      "left",
+      "right"
+    ],
+    "requests": 6,
+    "resultsContainingSample": 4,
+    "agentsBusy": true,
+    "markerEchoAndLog": true,
+    "workersCountInPTY": true,
+    "steeringInRequests": 0,
+    "steeringInHistory": 0,
+    "persistentSessions": 1,
+    "parentWorkerResults": 1,
+    "parentToolStarts": 0,
+    "previewBoth": true
+  },
+  "recovery": {
+    "declinePreservedEdit": true,
+    "revocationBeforeCommandBlocked": true,
+    "revocationDuringCheckpointBlocked": true,
+    "undoAppliedAfterRevocation": true,
+    "redoAppliedAfterRevocation": true,
+    "originalUnknown": 1,
+    "newSessionUnknown": 0,
+    "newSessionAllowsSameArgs": true,
+    "forgetShowsUnknownId": false,
+    "forgetShowsUnknownName": false,
+    "forgetRemovedOriginal": true,
+    "forgetPreservedFile": true,
+    "originalMissingAfterReopen": true,
+    "remainingOriginalOps": 0
+  },
+  "devtoolsRepeat": {
+    "platform": "win32",
+    "node": "v24.24.0",
+    "symbols": "a.ts:4: // function ping(){}\na.ts:5: const label = 'ping';\n",
+    "references": "a.ts:2:   ping() { return 1 }\na.ts:4: // function ping(){}\na.ts:5: const label = 'ping';\na.ts:6: new Recorder().ping()\n",
+    "search_text": "a.ts:2:   ping() { return 1 }\na.ts:4: // function ping(){}\na.ts:5: const label = 'ping';\na.ts:6: new Recorder().ping()\n",
+    "plainRead": "  ping() { return 1 }",
+    "orderedEdit": true,
+    "log": true,
+    "newFile": {
+      "status": "?? new/fresh.ts",
+      "gitDiff": "",
+      "journalDiff": true
+    },
+    "emptyDirectoryAfterUndo": true,
+    "largeRead": "Error: Unsafe or oversized file",
+    "largeSearch": "",
+    "deepSearch": "",
+    "deepScopedSearch": "x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/d.ts:1: deep_needle\n",
+    "empty.ts": "",
+    "fixture.bin": "Error: Binary or oversized file",
+    "partialRead": {
+      "shown": "first",
+      "replace_lines": {
+        "prepared": false,
+        "error": "Error: Read a smaller, complete unredacted range in a previous turn before replacing lines"
+      },
+      "replace_text": {
+        "prepared": true,
+        "protected": false
+      },
+      "apply_patch": {
+        "prepared": true,
+        "protected": false
+      }
+    },
+    "thousandFiles": [
+      {
+        "searchMs": 584,
+        "found": true,
+        "revisionMs": 292
+      },
+      {
+        "searchMs": 571,
+        "found": true,
+        "revisionMs": 284
+      },
+      {
+        "searchMs": 1179,
+        "found": true,
+        "revisionMs": 860
+      }
+    ],
+    "experimentalFts5": {
+      "files": 1000,
+      "indexBuildMs": 3197,
+      "queries": 100,
+      "hits": 100,
+      "lookupAndReadTotalMs": 303
+    }
+  }
+}
