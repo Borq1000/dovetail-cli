@@ -1,5 +1,5 @@
 import {
-  Board,
+  Board, ownsPath,
   commandTool,
   coordinator,
   strategy,
@@ -2365,7 +2365,7 @@ export async function interactive(o: Options) {
         recipient: memoryRecipient(detail.profile, c.profile(detail.profile)),
         agent: detail.spec.name,
         team: roster || detail.job.board,
-        task: detail.job.key,
+        task: detail.agent,
       });
       inputs.push(
         [
@@ -2564,7 +2564,7 @@ export async function interactive(o: Options) {
               context: [skills, inputs[index]].filter(Boolean).join("\n"),
               accounting: {
                 teamId: detail?.job.board ?? turn,
-                taskId: detail?.job.key ?? turn,
+                taskId: detail?.agent ?? turn,
                 role: spec?.name ?? role,
                 agentId: channel.member.id,
               },
@@ -2574,14 +2574,7 @@ export async function interactive(o: Options) {
             authorize();
             if (
               detail &&
-              out.paths.some(
-                (path) =>
-                  !detail.job.paths.some(
-                    (owner) =>
-                      path.toLowerCase() === owner ||
-                      path.toLowerCase().startsWith(owner + "/"),
-                  ),
-              )
+              out.paths.some(path=>!ownsPath(detail.job.paths,path))
             )
               fail("Candidate changed a path outside its assignment");
             results[index] = {

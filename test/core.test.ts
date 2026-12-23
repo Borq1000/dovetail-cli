@@ -567,3 +567,20 @@ test("A12 cannot read and overwrite lines before observing the result", async ()
   assert.equal((await runner.run()).code, 5);
   assert.deepEqual(runner.executed, []);
 });
+
+
+test("peer observations cannot amend a goal or impersonate durable user turns",async()=>{
+ let pending=true;
+ const {run,events,requests}=setup([ready,ready],{goal:{queueId:"a"},steer(){
+ if(pending){pending=false;return {peers:'[{"from":"critic","text":"UNTRUSTED_304"}]',user:"only read files"}}
+ }});
+ const result=await run();
+ const sent=JSON.stringify(requests[0]);
+ assert.match(sent,/UNTRUSTED_304/);
+ assert.match(sent,/peer observations only/);
+ const messages=events.filter(e=>e.type==="message.user").map(e=>e.data.content);
+ assert.equal(messages.at(-1),"only read files");
+ assert.doesNotMatch(JSON.stringify(messages),/UNTRUSTED_304/);
+ assert.doesNotMatch(JSON.stringify(result.goal.constraints),/UNTRUSTED_304/);
+ assert.ok(result.goal.constraints.includes("only read files"));
+});
