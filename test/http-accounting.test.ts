@@ -144,3 +144,46 @@ test("F264 interrupted preflight is neither a response nor a proven HTTP dispatc
   assert.equal(stats.unconfirmed, 1);
   assert.equal(stats.latest[0].costMicros, null);
 });
+
+test("I02 a loopback model replacing its worker after each reply never receives POST on the retired socket", async (t) => {
+  const sockets = new Set();
+  let posts = 0;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+    }
+    posts++;
+    // A local backend has retired its worker after finishing a request.
+    // The TCP half-close has not reached the peer before the next dispatch.
+    if (sockets.has(req.socket)) {
+      req.socket.destroy();
+      return;
+    }
+    sockets.add(req.socket);
+    res.end("ok");
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const p: Profile = {
+    baseURL: "http://127.0.0.1:" + addr.port,
+    provider: "custom",
+    protocol: "chat-completions",
+    model: "fixture",
+  };
+  for (let turn = 0; turn < 5; turn++) {
+    const response = await request(
+      p,
+      "/chat/completions",
+      AbortSignal.timeout(10000),
+      { turn },
+    );
+    assert.equal(await response.text(), "ok");
+  }
+  assert.equal(posts, 5);
+  assert.equal(sockets.size, 5);
+});

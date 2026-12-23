@@ -168,6 +168,17 @@ test("I02 ordered 240 CLI turns, 12 process restarts, 12 compactions, alternatin
         },
       },
     );
+    if (seen !== 20 * (round + 1)) {
+      const probe = new Store(root, home);
+      try {
+        t.diagnostic(JSON.stringify({
+          round, seen,
+          attempts: probe.transportEvents(s.id).filter(e=>e.data.result!=="intent"&&e.data.status!==200).map(({data})=>[data.number,data.result,data.status]),
+          missing: probe.charges(s.id).filter(c=>c.finished===null).map(c=>c.meta?.stepId),
+          failures: probe.events(s.id).filter(e=>e.type==="state.changed"&&e.data.state==="failed").slice(-3).map(e=>String(e.data.reason).slice(0,160)),
+        }));
+      } finally { probe.close(); }
+    }
     assert.equal(seen, 20 * (round + 1), "Unexpected HTTP count. CLI signals: " + diagnostic.stdout.slice(-600));
     assert.equal(
       queue.length,

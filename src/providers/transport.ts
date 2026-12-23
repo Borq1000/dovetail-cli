@@ -101,6 +101,11 @@ export async function request(
         method: body ? "POST" : "GET",
         headers: {
           "Content-Type": "application/json",
+          // Avoid reusing a retiring local model worker's socket for an
+          // irreversible POST. Never replay a possibly accepted request.
+          ...(body && p.baseURL.startsWith("http://")
+            ? { Connection: "close" }
+            : {}),
           ...(token ? { Authorization: "Bearer " + token } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
