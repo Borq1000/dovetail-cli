@@ -29,6 +29,7 @@ export class BrowserProfile {
   private page?: Page;
   private revision = 0;
   private busy = false;
+  private readonly lifetime = new AbortController();
 
   constructor(
     private origin: string,
@@ -42,6 +43,7 @@ export class BrowserProfile {
   close() {
     if (!this.closed) {
       this.detach();
+      this.lifetime.abort();
       clearInterval(this.watch);
       this.closed = this.launch
         ? this.launch.then(
@@ -59,6 +61,24 @@ export class BrowserProfile {
   }
 
   private stop = () => void this.close().catch(() => {});
+
+  // An operator may never answer. Drop the pending decision immediately on
+  // abort, expiry or disconnect. A late answer cannot revive a closed tab.
+  async confirm(question: string, signal: AbortSignal) {
+    const active = AbortSignal.any([signal, this.lifetime.signal]);
+    const failure = new BrowserFailure("Test tab confirmation cancelled");
+    if (active.aborted) throw failure;
+    let cancel!: () => void;
+    const interrupted = new Promise<never>((_, reject) => {
+      cancel = () => reject(failure);
+      active.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      return await Promise.race([interrupted, this.approve(question)]);
+    } finally {
+      active.removeEventListener("abort", cancel);
+    }
+  }
 
   private check() {
     if (this.closed || performance.now() >= this.deadline)
@@ -175,9 +195,10 @@ export class BrowserProfile {
     try {
       check();
       if (
-        !(await this.approve(
+        !(await this.confirm(
           target +
             ". Count buttons, textboxes and checkboxes once on the current page?",
+          signal,
         ))
       )
         throw new BrowserFailure("Test measurement denied");
@@ -202,10 +223,11 @@ export class BrowserProfile {
       }
       check();
       if (
-        !(await this.approve(
+        !(await this.confirm(
           target +
             ". Release only these counts to the model and local history once?\n" +
             result,
+          signal,
         ))
       )
         throw new BrowserFailure("Test measurement withheld");

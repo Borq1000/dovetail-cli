@@ -41,6 +41,7 @@ type Remote = {
   check: () => void;
 };
 type Link = {
+  generation?: string;
   remote?: Remote;
   browser?: BrowserProbe;
   profile?: BrowserProfile;
@@ -483,8 +484,19 @@ export class Mcp implements Extension {
     this.scope.guard?.();
     const active = this.servers();
     return [...this.links].flatMap(([id, link]) =>
-      JSON.stringify(active[id]) === link.source ? link.tools : [],
+      this.live(id) === link && JSON.stringify(active[id]) === link.source
+        ? link.tools
+        : [],
     );
+  }
+  private live(id: string) {
+    const link = this.links.get(id);
+    if (link && link.generation !== this.scope.trustVersion?.()) {
+      // Re-granting trust must never reactivate a previously approved link.
+      void this.disconnect(id).catch(() => {});
+      return;
+    }
+    return link;
   }
   private path(project = false) {
     if (project) assert(this.scope.project, "A project is required");
@@ -553,7 +565,7 @@ export class Mcp implements Extension {
       "Test profile requires a directly trusted project browser and permission to measure",
     );
     const previous = this.disconnect(id);
-    const link: Link = { source, tools: [], secrets: [] };
+    const link: Link = { generation, source, tools: [], secrets: [] };
     const check = () => {
       this.check(id, source);
       assert(
@@ -581,7 +593,7 @@ export class Mcp implements Extension {
       signal.throwIfAborted();
       check();
       assert(
-        await this.approve(
+        await profile.confirm(
           "MCP " +
             id +
             " • " +
@@ -595,6 +607,7 @@ export class Mcp implements Extension {
             tool.name +
             " for one-time approved role counts only. No screenshots. Revoke with /mcp disconnect " +
             id,
+          signal,
         ),
         "Test profile denied",
       );
@@ -713,7 +726,7 @@ export class Mcp implements Extension {
         // Do not start a child process or open an unapproved endpoint to probe it.
         for (const [name, server] of Object.entries(servers)) {
           if (id && id !== name) continue;
-          const link = this.links.get(name);
+          const link = this.live(name);
           if (!link) continue;
           if (link.source !== JSON.stringify(server)) {
             health.set(name, "configuration changed, reconnect");
@@ -761,7 +774,7 @@ export class Mcp implements Extension {
         Object.entries(servers)
           .filter(([name]) => !id || id === name)
           .map(([name, s]) => {
-            const link = this.links.get(name);
+            const link = this.live(name);
             return {
               id: name,
               kind: "url" in s ? "http" : "browser" in s ? "browser" : "stdio",
@@ -771,9 +784,11 @@ export class Mcp implements Extension {
                   ? "logged out"
                   : !link
                     ? "disconnected"
-                    : link.source === JSON.stringify(s)
-                      ? "connected"
-                      : "reconnect required",
+                    : !link.browser && !link.remote && !link.tools.length
+                      ? "connecting"
+                      : link.source === JSON.stringify(s)
+                        ? "connected"
+                        : "reconnect required",
               tools: link?.tools.length ?? 0,
               ...(link?.profile ? { profile: link.profile.tab } : {}),
               allowTools: s.allowTools,
@@ -821,7 +836,7 @@ export class Mcp implements Extension {
     if (
       ["resources", "prompts", "read", "prompt", "screenshot"].includes(action)
     ) {
-      const link = this.links.get(id);
+      const link = this.live(id);
       assert(link && source === link.source, "Connect first");
       if (action === "screenshot") {
         assert(
@@ -907,7 +922,36 @@ export class Mcp implements Extension {
         !rest.length,
       "/mcp list | tools | add | edit | enable | disable | remove | connect | profile | reconnect | restart | disconnect | doctor | status | resources | read | prompts | prompt | auth | logout",
     );
-    await this.disconnect(id);
+    // Reserve the connection before yielding to the old client's shutdown
+    // or to either permission prompt. A later disconnect wins even if the
+    // operator eventually answers yes to the superseded prompt.
+    const previous = this.disconnect(id);
+    const pending: Link = {
+      generation: this.scope.trustVersion?.(),
+      source,
+      tools: [],
+      secrets: [],
+    };
+    this.links.set(id, pending);
+    try {
+      await previous;
+      return await this.connect(id, server, signal, pending, action === "auth");
+    } finally {
+      if (this.links.get(id) === pending) this.links.delete(id);
+    }
+  }
+  private async connect(
+    id: string,
+    server: Server,
+    signal: AbortSignal,
+    pending: Link,
+    login: boolean,
+  ) {
+    const { source, generation } = pending;
+    const connected = () =>
+      assert(this.live(id) === pending, "MCP disconnected");
+    connected();
+    this.check(id, source, signal);
     if ("browser" in server && typeof server.browser !== "string") {
       assert(
         !this.scope.agent &&
@@ -919,6 +963,7 @@ export class Mcp implements Extension {
     const secrets = secretsFor(server);
     const envSecrets = JSON.stringify(secrets);
     const check = () => {
+      connected();
       this.check(id, source, signal);
       assert(
         JSON.stringify(secretsFor(server)) === envSecrets,
@@ -956,16 +1001,21 @@ export class Mcp implements Extension {
         "MCP tools denied",
       );
       check();
-      this.links.set(id, {
+      const link: Link = {
+        generation,
         browser: new BrowserProbe(
           server.browser,
-          () => this.check(id, source),
+          () => {
+            assert(this.live(id) === link, "MCP disconnected");
+            this.check(id, source);
+          },
           this.scope.project,
         ),
         tools,
         source,
         secrets,
-      });
+      };
+      this.links.set(id, link);
       return tools.map((t) => t.name).join("\n");
     }
     const { Client } =
@@ -976,7 +1026,7 @@ export class Mcp implements Extension {
     );
     const remote: Remote = { client, check };
     const oauth = this.session(id, server);
-    if (oauth && action === "auth") {
+    if (oauth && login) {
       assert(this.scope.authorize, "Use an interactive console for OAuth");
       await oauth.login(signal, check, this.scope.authorize);
     }
@@ -1027,7 +1077,7 @@ export class Mcp implements Extension {
       assert(!closed, "MCP server disconnected");
       remote.check = () => {
         this.scope.guard?.();
-        assert(this.links.get(id)?.remote === remote, "MCP disconnected");
+        assert(this.live(id)?.remote === remote, "MCP disconnected");
         assert(
           JSON.stringify(this.servers()[id]) === source,
           "MCP changed, reconnect",
@@ -1037,7 +1087,7 @@ export class Mcp implements Extension {
           "MCP credential changed",
         );
       };
-      this.links.set(id, { remote, tools, source, secrets });
+      this.links.set(id, { generation, remote, tools, source, secrets });
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
     } catch (e) {
       await client.close();
@@ -1055,10 +1105,11 @@ export class Mcp implements Extension {
   }
   async call(call: Call, signal: AbortSignal, current?: () => void) {
     const id = call.name.slice(4).split("__")[0];
-    const link = this.links.get(id),
+    const link = this.live(id),
       tool = link?.tools.find((t) => t.name === call.name);
     assert(link && tool, "MCP tool unavailable");
     checkArguments(call.arguments);
+    if (signal.aborted && link.profile) await link.profile.close();
     signal.throwIfAborted();
     assert(
       new Ajv({ strict: false, ownProperties: true }).validate(
@@ -1070,7 +1121,20 @@ export class Mcp implements Extension {
     try {
       const guard = () => {
         current?.();
+        assert(this.live(id) === link, "MCP disconnected");
         this.check(id, link.source, signal);
+      };
+      const release = async (text: string) => {
+        guard();
+        if (
+          this.scope.reviewResults &&
+          !(await this.approve(
+            "Release untrusted MCP result to model and local history?\n" + text,
+          ))
+        )
+          return "MCP effect performed. Result withheld by user. Do not retry.";
+        guard();
+        return text;
       };
       guard();
       if (link.profile) {
@@ -1085,8 +1149,7 @@ export class Mcp implements Extension {
           signal,
           current,
         );
-        guard();
-        return response;
+        return await release(response);
       }
       // Bind rediscovery and the subsequent RPC (including token refresh)
       // to this operation, without changing a shared connection's checks.
@@ -1120,15 +1183,7 @@ export class Mcp implements Extension {
               : "Nonblank page withheld",
           ])
         : toolResult(result, link.secrets);
-      if (
-        this.scope.reviewResults &&
-        !(await this.approve(
-          "Release untrusted MCP result to model and local history?\n" + text,
-        ))
-      )
-        return "MCP effect performed. Result withheld by user. Do not retry.";
-      guard();
-      return text;
+      return await release(text);
     } catch (e) {
       if (link.profile) await link.profile.close();
       else if (this.links.get(id) === link) await this.disconnect(id);

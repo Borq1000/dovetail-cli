@@ -57,7 +57,7 @@ function fixture(t: TestContext) {
     },
     trustVersion: () => config.trustVersion,
   };
-  const mcp = new Mcp(home, approve, scope);
+  const mcp = new Mcp(home, approve, { ...scope, reviewResults: true });
   t.after(async () => {
     await mcp.close();
     rmSync(base, { recursive: true, force: true });
@@ -191,20 +191,200 @@ test("F132 only a direct trusted project and explicit one-shot consent can start
 test("F132 revocation while consent is pending cannot publish a stale profile or disconnect a new inspector", async (t) => {
   const f = fixture(t);
   await f.cmd('--project add page {"browser":"http://127.0.0.1:8123"}');
-  f.respond(async () => {
-    assert.deepEqual(f.mcp.tools, []);
-    await f.cmd("disconnect page");
-    f.respond(async () => true);
-    await f.cmd("connect page");
-    return true;
-  });
-  await assert.rejects(f.cmd("profile page"));
+  let answer!: (yes: boolean) => void;
+  f.respond(
+    () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const cancelled = assert.rejects(f.cmd("profile page"));
+  await until(() => f.prompts.length === 1);
+  assert.equal(f.mcp.tools.length, 0);
+  await f.cmd("disconnect page");
+  f.respond(async () => true);
+  await f.cmd("connect page");
+  answer(true);
+  await cancelled;
   assert.equal(f.prompts.length, 3);
   assert.deepEqual(
     f.mcp.tools.map((t) => t.name),
     ["mcp_page__inspect"],
   );
 });
+
+test(
+  "G11 inspector honors operator refusal before releasing measurements",
+  chrome,
+  async (t) => {
+    const f = fixture(t);
+    const app = await bind(t, (_req, res) =>
+      res
+        .writeHead(200, { "content-type": "text/html" })
+        .end("<button>PRIVATE</button>"),
+    );
+    await f.cmd("--project add page " + JSON.stringify({ browser: app }));
+    f.respond(async (q) => !q.includes("Release untrusted"));
+    await f.cmd("connect page");
+    const response = await f.mcp.call(
+      {
+        id: "inspect",
+        name: "mcp_page__inspect",
+        arguments: { width: 375, height: 720 },
+      },
+      AbortSignal.timeout(45000),
+    );
+    assert.match(response, /withheld/);
+    assert.doesNotMatch(response, /buttons|PRIVATE/);
+    assert.match(f.prompts.at(-1)!, /"buttons":1/);
+    assert.doesNotMatch(f.prompts.at(-1)!, /PRIVATE/);
+  },
+);
+
+test("G11 inspector approvals are bound to one connection and trust generation", async (t) => {
+  const f = fixture(t);
+  await f.cmd('--project add page {"browser":"http://127.0.0.1:8123"}');
+  for (const revoke of [
+    () => f.cmd("disconnect page"),
+    () => f.mcp.close(),
+    () => {
+      f.config.trust(false);
+      f.config.trust(true);
+    },
+  ]) {
+    f.respond(async (q) => {
+      if (q.startsWith("Expose")) await revoke();
+      return true;
+    });
+    await assert.rejects(f.cmd("connect page"));
+    assert.deepEqual(f.mcp.tools, []);
+  }
+  f.respond(async () => true);
+  await f.cmd("connect page");
+  assert.equal(f.mcp.tools.length, 1);
+  f.config.trust(false);
+  f.config.trust(true);
+  assert.deepEqual(f.mcp.tools, []);
+  assert.equal(
+    JSON.parse(await f.cmd("status page"))[0].status,
+    "disconnected",
+  );
+});
+
+test("F132 abort cancels pending opening consent even without an operator reply", async (t) => {
+  const f = fixture(t);
+  await f.cmd('--project add page {"browser":"http://127.0.0.1:8123"}');
+  const stop = new AbortController();
+  f.respond(async () => {
+    stop.abort();
+    return new Promise<boolean>(() => {});
+  });
+  const pending = f.mcp.command("profile page", stop.signal);
+  await assert.rejects(pending, /cancelled/);
+  assert.deepEqual(f.mcp.tools, []);
+  assert.equal(
+    JSON.parse(await f.cmd("status page"))[0].status,
+    "disconnected",
+  );
+});
+
+test(
+  "F132 abort during pending release disconnects the test tab without awaiting a stale answer",
+  { ...chrome, timeout: 60000 },
+  async (t) => {
+    const f = fixture(t);
+    const stop = new AbortController();
+    let disconnected = false;
+    const app = await bind(t, (req, res) => {
+      if (req.url !== "/") return res.writeHead(404).end();
+      req.socket.once("close", () => {
+        disconnected = true;
+      });
+      res
+        .writeHead(200, { "content-type": "text/html" })
+        .end("<button>PRIVATE</button>");
+    });
+    await f.cmd("--project add page " + JSON.stringify({ browser: app }));
+    let release!: () => void;
+    const entered = new Promise<void>((ok) => {
+      release = ok;
+    });
+    f.respond(async (question) => {
+      if (!question.includes("Release only")) return true;
+      release();
+      return new Promise<boolean>(() => {});
+    });
+    await f.cmd("profile page");
+    const pending = f.measure({}, stop.signal);
+    await Promise.race([entered, pending]);
+    stop.abort();
+    assert.deepEqual(f.mcp.tools, []);
+    await assert.rejects(pending, /cancelled/);
+    await until(() => disconnected);
+    assert.equal(
+      JSON.parse(await f.cmd("status page"))[0].status,
+      "disconnected",
+    );
+  },
+);
+
+test(
+  "F132 an already cancelled measurement revokes the active profile before any new prompt",
+  chrome,
+  async (t) => {
+    const f = fixture(t);
+    const app = await bind(t, (_req, res) =>
+      res
+        .writeHead(200, { "content-type": "text/html" })
+        .end("<button>PRIVATE</button>"),
+    );
+    await f.cmd("--project add page " + JSON.stringify({ browser: app }));
+    f.respond(async () => true);
+    await f.cmd("profile page");
+    await assert.rejects(f.measure({}, AbortSignal.abort()));
+    assert.equal(f.prompts.length, 1);
+    assert.deepEqual(f.mcp.tools, []);
+  },
+);
+
+test(
+  "F132 same-origin navigation invalidates the operator's pending release",
+  chrome,
+  async (t) => {
+    const f = fixture(t);
+    let navigate = false,
+      arrived = false;
+    const app = await bind(t, (req, res) => {
+      res.setHeader("content-type", "text/html");
+      if (req.url === "/")
+        return res.end(`<button>PRIVATE</button>
+      <script>
+        async function poll() {
+          if (await (await fetch("/go")).text() === "yes") location.replace("/second");
+          else setTimeout(poll, 50);
+        }
+        poll();
+      </script>`);
+      if (req.url === "/go") return res.end(navigate ? "yes" : "no");
+      if (req.url === "/second")
+        return res.end('<script>fetch("/ready")</script>');
+      if (req.url === "/ready") arrived = true;
+      res.end();
+    });
+    await f.cmd("--project add page " + JSON.stringify({ browser: app }));
+    f.respond(async (q) => {
+      if (q.includes("Release only")) {
+        navigate = true;
+        await until(() => arrived);
+      }
+      return true;
+    });
+    await f.cmd("profile page");
+    await assert.rejects(f.measure(), /tab changed/);
+    assert.ok(arrived);
+    assert.deepEqual(f.mcp.tools, []);
+  },
+);
 
 test(
   "F132 isolated Chrome retains a synthetic signed-in tab across approved measurements without exposing credentials or other ports",
@@ -355,7 +535,8 @@ test(
   async (t) => {
     const f = fixture(t);
     let requests = 0;
-    const app = await bind(t, (_req, res) => {
+    const app = await bind(t, (req, res) => {
+      if (req.url !== "/") return res.writeHead(404).end();
       requests++;
       res
         .writeHead(200, { "content-type": "text/html" })
