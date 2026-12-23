@@ -15,7 +15,7 @@
 `/effort [level\|--clear]` | Глубина рассуждения | Set reasoning effort | —
 `/profile [favorite on\|off]` | Параметры модели | Show model settings | —
 `/permissions [read-only\|ask\|accept-edits\|auto\|workspace\|custom]` | Изменить политику | Set permission policy | —
-`/approvals [list\|history\|revoke ID\|all\|unblock ID]` | Просмотр и отзыв правил | Manage grants and project denials | —
+`/approvals [list\|history [before-sequence]\|match test COMMAND\|revoke ID\|all\|unblock ID]` | Просмотр и отзыв правил | Manage grants and project denials | —
 `/trust [on\|off]` | Доверие к папке | Manage directory trust | —
 `/sandbox` | Границы изоляции | Show isolation limits | —
 `/ask [question]` | Консультация | Ask a question | →
