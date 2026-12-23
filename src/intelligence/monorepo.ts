@@ -4,6 +4,7 @@ import ts from "typescript";
 import ignore from "ignore";
 import { readChecked, redact, safePath } from "../security/path.js";
 import { textFile, sha } from "../tools/files.js";
+import { type ImpactRevision, verifyImpact } from "./impact-revision.js";
 
 const source = /\.(?:[cm]?[jt]sx?|py|go)$/i;
 const isTest =
@@ -42,10 +43,39 @@ interface Edge {
 interface Pkg {
   dir: string;
   dependencies: string[];
+  main: unknown;
+  exports: unknown;
+}
+
+// Accept static paths only. Never invoke a resolver, build or project code.
+function entryPoint(pkg: Pkg, suffix: string) {
+  const map = pkg.exports;
+  const key = "." + suffix;
+  let target: unknown;
+  if (map === undefined) target = suffix.slice(1) || (pkg.main ?? "index");
+  else if (map && typeof map === "object" && Object.hasOwn(map, key))
+    target = (map as Record<string, unknown>)[key];
+  else if (!suffix) target = map;
+  if (
+    typeof target !== "string" ||
+    !target ||
+    target.startsWith("/") ||
+    (map !== undefined && !target.startsWith("./")) ||
+    /[\\:*]/.test(target) ||
+    target.split("/").includes("..")
+  )
+    return;
+  const entry = path.join(pkg.dir, target);
+  return entry === pkg.dir ? path.join(entry, "index") : entry;
 }
 
 /** Worker-only advisory graph. No executing manifests, package scripts, git or project plugins. */
-export function projectImpact(root: string, paths: string[], budget: number) {
+export function projectImpact(
+  root: string,
+  paths: string[],
+  budget: number,
+  onRevision?: (revision: ImpactRevision) => void,
+) {
   const deadline = Date.now() + 2500;
   let partial = false,
     remaining = 4 * 1024 * 1024,
@@ -54,6 +84,7 @@ export function projectImpact(root: string, paths: string[], budget: number) {
     deleted = new Set<string>(),
     changed = new Set(paths);
   const owners = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+  const missingOwners = new Set<string>();
   const read = (p: string) => {
     const data = readChecked(
       safePath(root, p),
@@ -83,7 +114,10 @@ export function projectImpact(root: string, paths: string[], budget: number) {
   const ownerRules: { match: ReturnType<typeof ignore>; teams: string }[] = [];
   for (const p of owners) {
     try {
-      if (!lstatSync(safePath(root, p), { throwIfNoEntry: false })) continue;
+      if (!lstatSync(safePath(root, p), { throwIfNoEntry: false })) {
+        missingOwners.add(p);
+        continue;
+      }
       add(p);
       const lines = files.get(p)?.text.split(/\r?\n/) ?? [];
       if (lines.length > 512) partial = true;
@@ -127,7 +161,11 @@ export function projectImpact(root: string, paths: string[], budget: number) {
       if (names.length > 8192) partial = true;
       for (const entry of names
         .slice(0, 8192)
-        .sort((a, b) => rank(a.name) - rank(b.name))) {
+        .sort(
+          (a, b) =>
+            rank(a.name) - rank(b.name) ||
+            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        )) {
         if (
           ++visits > 8192 ||
           Date.now() > deadline ||
@@ -149,6 +187,7 @@ export function projectImpact(root: string, paths: string[], budget: number) {
     }
   }
   const reverse = new Map<string, Edge[]>();
+  const forward = new Map<string, string[]>();
   let edges = 0;
   function link(target: string, from: string, reason: string) {
     if (target === from) return;
@@ -160,6 +199,11 @@ export function projectImpact(root: string, paths: string[], budget: number) {
     const list = reverse.get(target) ?? [];
     list.push({ from, reason });
     reverse.set(target, list);
+    if (reason === "import") {
+      const inputs = forward.get(from) ?? [];
+      inputs.push(target);
+      forward.set(from, inputs);
+    }
   }
   const packages = new Map<string, Pkg>(),
     byName = new Map<string, string | null>(),
@@ -185,6 +229,8 @@ export function projectImpact(root: string, paths: string[], budget: number) {
         const pkg = JSON.parse(f.text);
         packages.set(dir, {
           dir,
+          main: pkg.main,
+          exports: pkg.exports,
           dependencies: [
             "dependencies",
             "devDependencies",
@@ -215,6 +261,7 @@ export function projectImpact(root: string, paths: string[], budget: number) {
     (p) => source.test(p) || manifests.test(p),
   );
   const moduleNames = [...go.keys()].sort((a, b) => b.length - a.length);
+  const unresolved = new Set<string>();
   for (const p of code) {
     if (Date.now() > deadline + 1000) {
       partial = true;
@@ -234,10 +281,11 @@ export function projectImpact(root: string, paths: string[], budget: number) {
     if (!text || !source.test(p)) continue;
     function connection(candidates: string[], offset: number) {
       const target = candidates.find(exists);
-      if (!target) return;
+      if (!target) return false;
       link(target, p, "import");
       if (deleted.has(target))
         warn(p, lineAt(text!, offset), "import references deleted " + target);
+      return true;
     }
     if (p.endsWith(".go")) {
       const imports = text.matchAll(/^\s*import\s+(?:\(([^)]*)\)|([^\n]+))/gm);
@@ -276,18 +324,23 @@ export function projectImpact(root: string, paths: string[], budget: number) {
       if (imports.length > 256) partial = true;
       for (const item of imports.slice(0, 256)) {
         const name = item.fileName;
+        let raw: string;
         if (!name.startsWith(".")) {
-          const id = byName.get(
-            name
-              .split("/")
-              .slice(0, name.startsWith("@") ? 2 : 1)
-              .join("/"),
-          );
-          if (id) link(pkgId(id), p, "package import");
-          continue;
-        }
-        const raw = path.join(dir, name),
-          base = raw.replace(/\.[cm]?jsx?$/, "");
+          const key = name
+            .split("/")
+            .slice(0, name.startsWith("@") ? 2 : 1)
+            .join("/");
+          const id = byName.get(key);
+          if (!id) continue;
+          link(pkgId(id), p, "package import");
+          const target = entryPoint(packages.get(id)!, name.slice(key.length));
+          if (!target) {
+            unresolved.add(p);
+            continue;
+          }
+          raw = target;
+        } else raw = path.join(dir, name);
+        const base = raw.replace(/\.[cm]?jsx?$/, "");
         const exts = [
           ".ts",
           ".tsx",
@@ -298,13 +351,14 @@ export function projectImpact(root: string, paths: string[], budget: number) {
           ".cjs",
           ".cts",
         ];
-        connection(
+        const found = connection(
           [
             raw,
             ...exts.flatMap((s) => [base + s, path.join(base, "index" + s)]),
           ],
           item.pos,
         );
+        if (!found) unresolved.add(p);
       }
       if (changed.has(p) && isTest.test(p)) {
         const ast = ts.createSourceFile(p, text, ts.ScriptTarget.Latest);
@@ -352,19 +406,60 @@ export function projectImpact(root: string, paths: string[], budget: number) {
       else enqueue(target, edge);
     }
   }
-  for (const { target, edge } of fallback) enqueue(target, edge);
-  const tests = ordered.filter(
+  const proven = ordered.filter(
     (p) => source.test(p) && isTest.test(p) && exists(p) && !deleted.has(p),
   );
+  // Walk inputs separately. Following the reverse graph from a library that
+  // the changed file uses would pull in all other clients of that library.
+  const inputs = new Set(changed);
+  for (const p of inputs) {
+    if (unresolved.has(p)) partial = true;
+    for (const dep of forward.get(p) ?? []) {
+      inputs.add(dep);
+      enqueue(p, { from: dep, reason: "dependency of" });
+    }
+  }
+  const runnable = new Set(proven);
   const related = ordered.filter(
-    (p) => exists(p) && !changed.has(p) && !isTest.test(p),
+    (p) => exists(p) && !changed.has(p) && !runnable.has(p),
   );
+  const beforeFallback = ordered.length;
+  for (const { target, edge } of fallback) enqueue(target, edge);
+  const guesses = ordered.slice(beforeFallback).filter((p) => files.has(p));
   const owner = (p: string) =>
     ownerRules.findLast((r) => r.match.ignores(p))?.teams || "unassigned";
   const header =
-    "Impact estimate (untrusted, tests not run) • tests " + tests.length;
+    "Impact estimate (untrusted, tests not run) • tests " +
+    (proven.length + guesses.length);
   const rows: string[] = [];
-  const selected = new Set([...changed, ...owners.filter((p) => files.has(p))]);
+  const selected = new Set([
+    ...changed,
+    ...missingOwners,
+    ...owners.filter((p) => files.has(p)),
+  ]);
+  const traced = new Set<string>();
+  function trace(p: string) {
+    // Bind intermediate edges even if their rows did not fit in the budget.
+    for (
+      let at: string | undefined = p;
+      at && !traced.has(at);
+      at = origin.get(at)
+    ) {
+      traced.add(at);
+      if (exists(at)) {
+        selected.add(at);
+        const pkg = parents(at).find((dir) => packages.has(dir));
+        if (pkg) selected.add(path.join(pkg, "package.json"));
+      } else if (at.startsWith("pkg:"))
+        selected.add(path.join(at.slice(4), "package.json"));
+      else if (at.startsWith("go:")) {
+        const manifest = parents(path.join(at.slice(3), "_")).find((d) =>
+          files.has(path.join(d, "go.mod")),
+        );
+        if (manifest) selected.add(path.join(manifest, "go.mod"));
+      }
+    }
+  }
   let used = bytes(header + " • partial");
   function include(row: string, p?: string) {
     const cost = bytes(row);
@@ -373,11 +468,7 @@ export function projectImpact(root: string, paths: string[], budget: number) {
       return false;
     }
     used += cost;
-    if (p) {
-      selected.add(p);
-      const parent = origin.get(p);
-      if (parent && exists(parent)) selected.add(parent);
-    }
+    if (p) trace(p);
     rows.push(row);
     return true;
   }
@@ -387,29 +478,40 @@ export function projectImpact(root: string, paths: string[], budget: number) {
       p,
     );
   for (const line of warnings) include(line.text, line.p);
-  for (const p of tests)
+  function includeTests(paths: string[]) {
+    for (const p of paths)
+      if (
+        !include(
+          "test " +
+            p +
+            " via " +
+            (incoming.get(p) ?? "changed") +
+            " owner " +
+            owner(p),
+          p,
+        )
+      )
+        break;
+  }
+  includeTests(proven);
+  for (const p of related)
     if (
       !include(
-        "test " +
-          p +
-          " via " +
-          (incoming.get(p) ?? "changed") +
-          " owner " +
-          owner(p),
+        "related " + p + " via " + incoming.get(p) + " owner " + owner(p),
         p,
       )
     )
       break;
-  for (const p of related)
-    if (!include("related " + p + " via " + incoming.get(p), p)) break;
+  includeTests(guesses);
   // Do not deliver a stale path or ownership result after policy changes or edits.
-  for (const p of selected) {
-    const resolved = safePath(root, p),
-      initial = files.get(p);
-    if (initial && sha(readChecked(resolved, 192 * 1024)) !== initial.hash)
-      throw Error("Revision changed");
-    if (deleted.has(p) && lstatSync(resolved, { throwIfNoEntry: false }))
-      throw Error("Revision changed");
-  }
+  const revision = [...selected].map((path) => ({
+    path,
+    hash:
+      deleted.has(path) || missingOwners.has(path)
+        ? null
+        : files.get(path)?.hash,
+  }));
+  verifyImpact(root, revision);
+  onRevision?.(revision);
   return redact([header + (partial ? " • partial" : ""), ...rows].join("\n"));
 }

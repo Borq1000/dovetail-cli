@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { redact } from "../security/path.js";
 import { normalize } from "../tools/files.js";
+import { type ImpactRevision, verifyImpact } from "./impact-revision.js";
 export type QueryKind =
   | "impact"
   | "search"
@@ -17,6 +18,7 @@ export interface DocumentSelection extends TableSelection {
   member?: string;
 }
 export interface QueryOptions extends DocumentSelection {
+  bindImpact?: (verify: () => void) => void;
   locations?: boolean;
   paths?: string[];
   bytes?: number;
@@ -173,7 +175,11 @@ export async function queryProject(
       slot.abandon = undefined;
       worker.removeListener("message", result);
     }
-    function result(response: { text?: string; error?: string }) {
+    function result(response: {
+      text?: string;
+      error?: string;
+      impactRevision?: ImpactRevision;
+    }) {
       if (!permitted()) return cancel();
       clean();
       slot.idle = setTimeout(cancel, 30000).unref();
@@ -181,11 +187,24 @@ export async function queryProject(
       if (response.error) reject(Error(response.error));
       else {
         const text = redact(response.text ?? "");
-        resolve(
-          bytes !== undefined && Buffer.byteLength(JSON.stringify(text)) > bytes
-            ? ""
-            : text,
-        );
+        if (
+          bytes !== undefined &&
+          Buffer.byteLength(JSON.stringify(text)) > bytes
+        )
+          return resolve("");
+        if (kind === "impact" && options.bindImpact && text) {
+          const revision = response.impactRevision;
+          if (!revision?.length) return reject(Error("Missing impact revision"));
+          try {
+            options.bindImpact(() => {
+              if (!permitted()) throw Error("Read revoked");
+              verifyImpact(root, revision);
+            });
+          } catch (error) {
+            return reject(error);
+          }
+        }
+        resolve(text);
       }
     }
     slot.abandon = () => {

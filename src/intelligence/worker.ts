@@ -4,13 +4,17 @@ import { sha } from "../tools/files.js";
 import type { Work } from "./index.js";
 import { scanProject } from "./search.js";
 import { extname } from "node:path";
+import type { ImpactRevision } from "./impact-revision.js";
 
 parentPort!.on("message", async (req: Work) => {
   try {
     let body: string;
+    let impactRevision: ImpactRevision | undefined;
     if (req.kind === "impact") {
       const { projectImpact } = await import("./monorepo.js");
-      body = projectImpact(req.root, req.paths!, req.bytes!);
+      body = projectImpact(req.root, req.paths!, req.bytes!, (revision) => {
+        impactRevision = revision;
+      });
     } else if (req.kind === "document") {
       const read = () =>
         readChecked(safePath(req.root, req.path), 8 * 1024 * 1024);
@@ -47,6 +51,7 @@ parentPort!.on("message", async (req: Work) => {
     } else body = await scanProject(req);
     const out = redact(body);
     parentPort!.postMessage({
+      impactRevision,
       text: out.length > 32000 ? out.slice(0, 32000) + "\n… truncated" : out,
     });
   } catch {

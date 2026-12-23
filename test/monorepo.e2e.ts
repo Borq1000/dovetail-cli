@@ -97,11 +97,16 @@ test("F291–293 /review sends explicit Git diff and advisory graph through appr
       'Object.defineProperty(process.stdin,"isTTY",{value:true})',
       'Object.defineProperty(process.stdout,"isTTY",{value:true})',
       "Terminal.prototype.write=function(text){console.log(text)}",
-      'Terminal.prototype.ask=async function(){console.log("APPROVED_ONCE");return "yes"}',
+      'import {writeFileSync} from "node:fs"',
+      'Terminal.prototype.ask=async function(){console.log("APPROVED_ONCE");if(process.env.DOVETAIL_TEST_REWRITE) writeFileSync("suite.test.ts","export const unrelated = true");return "yes"}',
       "Terminal.prototype.run=async function(dispatch){await dispatch(process.env.DOVETAIL_MONO_COMMAND,new AbortController().signal)}",
     ].join("\n"),
   );
-  const run = (permission: string, command = "/review value.ts") =>
+  const run = (
+    permission: string,
+    command = "/review value.ts",
+    rewrite = false,
+  ) =>
     launch(
       process.execPath,
       [
@@ -118,7 +123,11 @@ test("F291–293 /review sends explicit Git diff and advisory graph through appr
       ],
       {
         cwd: root,
-        env: { ...env, DOVETAIL_MONO_COMMAND: command },
+        env: {
+          ...env,
+          DOVETAIL_MONO_COMMAND: command,
+          DOVETAIL_TEST_REWRITE: rewrite ? "1" : "",
+        },
         timeout: 30000,
       },
     );
@@ -128,7 +137,10 @@ test("F291–293 /review sends explicit Git diff and advisory graph through appr
   assert.match(seen[0], /suite.test.ts/);
   assert.match(seen[0], /@coverage/);
   assert.match(seen[0], /\+export const rate = 58/);
-  assert.doesNotMatch(seen[0], /private.test.ts|INTERNAL_MARKER/);
+  assert.doesNotMatch(
+    seen[0],
+    /private.test.ts|INTERNAL_MARKER|impactRevision/,
+  );
   const plan = await run("read-only", "/plan Assess module changes");
   assert.match(plan.stdout, /APPROVED_ONCE/);
   assert.equal(seen.length, 2);
@@ -139,6 +151,18 @@ test("F291–293 /review sends explicit Git diff and advisory graph through appr
   );
   assert.match(empty.stdout + empty.stderr, /No readable diff/);
   assert.equal(seen.length, 2);
+  const stale = await run(
+    "read-only",
+    "/plan Assess module changes",
+    true,
+  ).catch((e: { stdout: string; stderr: string }) => e);
+  assert.match(stale.stdout, /APPROVED_ONCE/);
+  assert.equal(
+    seen.length,
+    2,
+    "edited dependency must invalidate the packet during consent",
+  );
+  assert.match(stale.stdout + stale.stderr, /Impact context changed/);
   writeFileSync(
     join(home, "settings.json"),
     JSON.stringify({ custom: { read: "deny" } }),

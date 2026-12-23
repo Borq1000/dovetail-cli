@@ -1752,6 +1752,7 @@ export async function interactive(o: Options) {
         },
       });
       let impact = "";
+      let verifyImpact: (() => void) | undefined;
       if (mode !== "ask" && authorize() && (p || mode === "review")) {
         const bytes = Math.min(
           2048,
@@ -1761,6 +1762,9 @@ export async function interactive(o: Options) {
         );
         try {
           impact = await broker.files.impact({
+            bindImpact: (verify) => {
+              verifyImpact = verify;
+            },
             review: mode === "review",
             scope: reviewScope,
             paths:
@@ -1785,10 +1789,13 @@ export async function interactive(o: Options) {
       }
       out = await run({
         ...(designing ? {only: ["read_file", "list_directory", "search_text", "glob", "git_status"]} : {}),
-        verifyScope: checks?.length || inline
+        verifyScope: checks?.length || inline || verifyImpact
           ? () => {
               if (!authorize()) fail("Context permission revoked", 3);
-              if (firstRequest) inline?.verify();
+              if (firstRequest) {
+                inline?.verify();
+                verifyImpact?.();
+              }
               for (const verify of checks ?? []) verify();
             }
           : undefined,

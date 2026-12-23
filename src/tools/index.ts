@@ -875,6 +875,7 @@ export class FileTools {
     return this.read("git_diff", path ? { path } : {});
   }
   async impact(options: {
+    bindImpact?: (verify: () => void) => void;
     status?: string;
     paths?: string[];
     review?: boolean;
@@ -934,6 +935,7 @@ export class FileTools {
     const { queryProject } = await import("../intelligence/index.js");
     const prefix = omitted ? "Partial input scope.\n" : "";
     const text = await queryProject(this.root, "impact", "", {
+      bindImpact: options.bindImpact,
       paths: [...paths],
       bytes: Math.max(0, bytes - Buffer.byteLength(JSON.stringify(prefix))),
       signal,
