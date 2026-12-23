@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { assertPrompt, fireHook } from "../extensions/hooks.js";
 import type { Store } from "../store/index.js";
 
@@ -16,6 +16,7 @@ type Envelope = {
   state: Receipt;
 };
 type Member = {
+  historyScope?: string;
   parent?: string;
   model?: string;
   input?: number;
@@ -80,6 +81,7 @@ export class Team {
     return [...this.decisions.values()].map((item) => ({ ...item }));
   }
   private activity = new Map<string, import("../tui/dashboard.js").Entry[]>();
+  private historyStart = new Map<string, number>();
   private append(id: string, kind: string, label: string, body: string) {
     const events = this.activity.get(id) ?? [];
     events.push({
@@ -146,7 +148,7 @@ export class Team {
         if (typeof member.problem === "string")
           member.problem =
             verificationProblem(member.state, member.problem) ?? member.problem;
-        this.replace(member);
+        this.replace(member, e.seq);
       }
       if (e.type === "runtime.metrics") {
         const member = this.members.get(data.id);
@@ -169,10 +171,19 @@ export class Team {
         entry.tool = undefined;
       }
   }
-  private replace(member: Member) {
+  private replace(member: Member, seq: number) {
     const old = this.members.get(member.id);
-    if (old && (old.profile !== member.profile || old.role !== member.role))
+    // Board retries reuse an address. Keep the operator's complete audit
+    // trail, but never mix previous owners into this agent's log or panel.
+    if (
+      old &&
+      (old.profile !== member.profile ||
+        old.role !== member.role ||
+        old.historyScope !== member.historyScope)
+    ) {
       this.activity.delete(member.id);
+      this.historyStart.set(member.id, seq);
+    }
     this.members.set(member.id, member);
   }
   private metrics(member: Member) {
@@ -258,13 +269,19 @@ export class Team {
       );
     if (taskSource === "user") assertPrompt(this.db, this.session, task);
     const attempt = randomUUID();
-    const member = this.db.append(
+    const entry = this.db.append(
       this.session,
       "runtime.member",
       {
         id,
         profile,
         role,
+        historyScope:
+          id !== "main" && (recipient !== undefined || policy !== undefined)
+            ? createHash("sha256")
+                .update(JSON.stringify([recipient, policy]))
+                .digest("hex")
+            : undefined,
         parent: parentKey,
         task,
         started: Date.now(),
@@ -273,8 +290,9 @@ export class Team {
         attempt,
       },
       attempt,
-    ).data as Member;
-    this.replace(member);
+    );
+    const member = entry.data as Member;
+    this.replace(member, entry.seq);
     this.observed.delete(id);
     const channel = new Channel(
       this,
@@ -440,9 +458,11 @@ export class Team {
     });
   }
   history(id: string) {
+    const start = this.historyStart.get(id) ?? 0;
     return this.db
       .runtimeEvents(this.session)
       .flatMap((event) => {
+        if (event.seq < start) return [];
         if (event.type === "runtime.mail") {
           const items = event.data.items.filter(
             (item: Envelope) => item.to === id,
