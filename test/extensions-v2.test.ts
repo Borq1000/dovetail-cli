@@ -133,9 +133,15 @@ test("F144–155 hooks are opt-in, immutable after consent, gate prompt/tool/chi
   } finally {
     child.close();
   }
-  for (const event of events) fireHook(db, s.id, event, {});
+  for (const event of events)
+    if (event === "TaskCompleted")
+      assert.throws(() => fireHook(db, s.id, event, {}), /verified completion/);
+    else fireHook(db, s.id, event, {});
   const logs = db.events(s.id).filter((e) => e.type === "hook.event");
-  assert.equal(new Set(logs.map((e) => e.data.event)).size, 11);
+  assert.deepEqual(
+    new Set(logs.map((e) => e.data.event)),
+    new Set(events.filter((e) => e !== "TaskCompleted")),
+  );
   assert.doesNotMatch(db.export(s.id), /private-marker/);
   await hookCommand(broker, "off");
   fireHook(db, s.id, "UserPromptSubmit", { prompt: "private-marker" });

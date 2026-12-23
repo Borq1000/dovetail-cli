@@ -289,18 +289,44 @@ async function main() {
     }
     const execStore = db,
       execSession = session.id;
+    const generation = config.trustVersion;
     const out = await run({
       broker,
+      accounting: mode === "build" ? { taskId: turnId } : undefined,
       profile: p,
       profileId: id,
       mode,
       task,
       signal: abort.signal,
-      emit,
       emitStep(result, goal) {
         const {observation,snapshot}=execStore.appendStep(execSession, turnId, result, goal);
         presentEvent(observation.type, observation.data);
         presentEvent(snapshot.type, snapshot.data);
+      },
+      emit(type, data) {
+        if (
+          type !== "state.changed" ||
+          data.state !== "completed" ||
+          mode !== "build" ||
+          (!p && !v.check?.length)
+        )
+          return emit(type, data);
+        const event = execStore.appendCompletion(
+          execSession,
+          {
+            type,
+            data,
+            turn: turnId,
+            machineContract: v["machine-contract"],
+          },
+          () =>
+            !abort.signal.aborted &&
+            !!generation &&
+            generation === broker.config.trustVersion &&
+            (broker.permission !== "custom" ||
+              broker.config.settings.custom?.read === "allow"),
+        );
+        presentEvent(type, event.data);
       },
       limits,
       budget,

@@ -8,7 +8,7 @@ import { Config, atomic, hash } from "../config.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { readChecked, safePath } from "../security/path.js";
-import { GoalQueue } from "../queue.js";
+import { GoalQueue, newTask } from "../queue.js";
 
 export const events = [
   "SessionStart",
@@ -60,7 +60,6 @@ type Fields = {
   to?: number;
   bytes?: number;
   role?: string;
-  taskId?: string;
 };
 const before = new Set<Event>([
   "PreToolUse",
@@ -132,6 +131,36 @@ export function inheritHooks(
   const policy = installed.get(db)?.get(id);
   if (policy) install(child, childId, policy);
 }
+// Completion is a journal transition. Only return the already approved
+// actions here, never accept a result or a success flag from a rule.
+export function completionPolicy(db: Store, id: string) {
+  const hits = installed
+    .get(db)
+    ?.get(id)
+    ?.rules.filter((r) => r.event === "TaskCompleted");
+  if (!hits?.length) return;
+  return {
+    messages: hits.map((r) => r.message).filter(Boolean),
+    followups: followups(db, id, hits),
+  };
+}
+function followups(db: Store, id: string, hits: Rule[]) {
+  const rules = hits.filter((r) => r.action === "enqueue");
+  if (!rules.length) return [];
+  const pending = new GoalQueue(db, id)
+    .list()
+    .filter((t) => t.state === "queued");
+  const tasks = [];
+  for (const rule of rules) {
+    if (pending.length >= 100) break;
+    const message = rule.message!.trim();
+    if (pending.some((t) => t.objective === message)) continue;
+    const task = newTask(message);
+    pending.push(task);
+    tasks.push(task);
+  }
+  return tasks;
+}
 // No subprocess, network access, event mutation, raw prompt logging or recursive
 // dispatch. Enqueued work stays pending until independently started and checked.
 export function fireHook(
@@ -140,6 +169,8 @@ export function fireHook(
   event: Event,
   fields: Fields = {},
 ) {
+  if (event === "TaskCompleted")
+    throw Error("TaskCompleted requires a verified completion receipt");
   const rules = installed.get(db)?.get(id)?.rules;
   if (!rules?.length) return;
   const { prompt, ...meta } = fields;
@@ -180,24 +211,16 @@ export function fireHook(
       id,
       "hook.event",
       {
-        event,
         ...meta,
+        event,
         ...(pending && !blocked ? { stopForSession: id } : {}),
         blocked,
         messages: hits.map((r) => r.message).filter(Boolean),
       },
       fields.attemptId,
     );
-    for (const rule of hits)
-      if (rule.action === "enqueue") {
-        const queue = new GoalQueue(db, id);
-        const pending = queue.list().filter((t) => t.state === "queued");
-        if (
-          pending.length < 100 &&
-          !pending.some((t) => t.objective === rule.message)
-        )
-          queue.add(rule.message!);
-      }
+    for (const item of followups(db, id, hits))
+      db.append(id, "task.queue", item);
   } catch (error) {
     if (before.has(event)) throw Error("Pre-action hook failed");
     try {

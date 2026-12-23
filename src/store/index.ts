@@ -7,7 +7,8 @@ import {
   type Selection,
 } from "./focus.js";
 import { WorkspaceBinding } from "../security/workspace.js";
-import { fireHook } from "../extensions/hooks.js";
+import { fireHook, completionPolicy } from "../extensions/hooks.js";
+import { completionEvidence, type Completion } from "./completion.js";
 import { Knowledge } from "./memory.js";
 import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
 import { randomUUID } from "node:crypto";
@@ -700,6 +701,37 @@ export class Store {
       const observation = this.record(id, "tool.result", result, turnId);
       const snapshot = this.record(id, type, goal, turnId);
       return { observation, snapshot };
+    });
+  }
+  /** One local commit, including any follow-up drafts. Never replay a
+   * post-action rule on resume or after a policy change. */
+  appendCompletion(id: string, completion: Completion, canRead: () => boolean) {
+    const { type, data, turn } = completion;
+    const policy = completionPolicy(this, id);
+    if (!policy) return this.append(id, type, data, turn);
+    return this.transaction(() => {
+      const event = this.record(id, type, data, turn ?? randomUUID());
+      const evidence = completionEvidence(
+        this,
+        id,
+        event,
+        canRead,
+        completion.type === "state.changed" && completion.machineContract,
+      );
+      this.record(
+        id,
+        "hook.event",
+        {
+          event: "TaskCompleted",
+          ...evidence,
+          blocked: false,
+          messages: policy.messages,
+        },
+        evidence.attemptId,
+      );
+      for (const item of policy.followups)
+        this.record(id, "task.queue", item, randomUUID());
+      return event;
     });
   }
   private assertMailHandled(id: string) {

@@ -1,4 +1,3 @@
-﻿import { fireHook } from "./extensions/hooks.js";
 import { randomUUID } from "node:crypto";
 import { revision } from "./evidence.js";
 import { criteria, currentReceipt, type Evaluation } from "./obligations.js";
@@ -35,6 +34,20 @@ function required(s: string) {
 function editable(item: QueueItem) {
   if (item.state === "cancelled" || item.state === "completed")
     throw Error("Task already closed");
+}
+export function newTask(
+  objective: string,
+  constraints: string[] = [],
+  acceptanceChecks: string[] = [],
+): QueueItem {
+  return {
+    id: randomUUID().slice(0, 12),
+    objective: required(objective),
+    constraints: constraints.map(required),
+    acceptanceChecks: acceptanceChecks.map(required),
+    priority: 0,
+    state: "queued",
+  };
 }
 const usage =
   "/tasks add TASK | priority ID N | check ID TEXT | constraint ID TEXT | cancel ID | start ID | done ID";
@@ -106,32 +119,20 @@ export class GoalQueue {
   }
   private persist(item: QueueItem, turn?: string): QueueItem {
     criteria(item);
-    const stored: QueueItem = this.db.append(
-      this.session,
-      "task.queue",
-      item,
-      turn,
-    ).data;
-    if (stored.state === "completed" && stored.receipt)
-      fireHook(this.db, this.session, "TaskCompleted", {
-        taskId: item.id,
-        revision: stored.receipt.evaluation.revision,
-      });
-    return stored;
+    if (item.state === "completed")
+      return this.db.appendCompletion(
+        this.session,
+        { type: "task.queue", data: item, turn },
+        this.readable,
+      ).data;
+    return this.db.append(this.session, "task.queue", item, turn).data;
   }
   add(
     objective: string,
     constraints: string[] = [],
     acceptanceChecks: string[] = [],
   ) {
-    return this.persist({
-      id: randomUUID().slice(0, 12),
-      objective: required(objective),
-      constraints: constraints.map(required),
-      acceptanceChecks: acceptanceChecks.map(required),
-      priority: 0,
-      state: "queued",
-    });
+    return this.persist(newTask(objective, constraints, acceptanceChecks));
   }
   start(id: string, turn?: string) {
     const items = this.list();
@@ -225,6 +226,7 @@ export class GoalQueue {
       !goal ||
       !final ||
       final.seq <= last.seq ||
+      (turn && (last.turnId !== turn || final.turnId !== turn)) ||
       final.data.state !== outcome.status ||
       !goal.attemptId ||
       goal.attemptId !== outcome.goal.attemptId ||
@@ -245,19 +247,29 @@ export class GoalQueue {
       throw Error(
         "Completion requires verified evidence from the current attempt",
       );
-    if (assessment.revision !== this.current())
+    if (
+      !currentReceipt(
+        { evaluation: assessment, checks: goal.doneEvidence },
+        this.current(),
+      )
+    )
       return this.persist({ ...item, state: "stale" });
-    return this.persist({
-      ...item,
-      constraints: goal.constraints,
-      state: assessment.pending.length ? "awaiting_confirmation" : "completed",
-      receipt: {
-        attemptId: goal.attemptId,
-        verifiedAt: new Date().toISOString(),
-        checks: goal.doneEvidence,
-        evaluation: assessment,
+    return this.persist(
+      {
+        ...item,
+        constraints: goal.constraints,
+        state: assessment.pending.length
+          ? "awaiting_confirmation"
+          : "completed",
+        receipt: {
+          attemptId: goal.attemptId,
+          verifiedAt: new Date().toISOString(),
+          checks: goal.doneEvidence,
+          evaluation: assessment,
+        },
       },
-    });
+      turn,
+    );
   }
   approve(id: string, attemptId: string, expectedRevision: string) {
     const item = this.list().find((t) => t.id === id);
