@@ -19,7 +19,7 @@
 `/trust [on\|off]` | Доверие к папке | Manage directory trust | —
 `/sandbox` | Границы изоляции | Show isolation limits | —
 `/ask [question]` | Консультация | Ask a question | →
-`/plan [task]` | Анализ без записи | Plan without edits | →
+`/plan [task\|--show [VERSION]\|--history\|--approve VERSION\|--discard]` | Анализ без записи и согласование версии | Plan without edits and review a version | →
 `/build [task]` | Правки с проверкой | Implement and verify | →
 `/init` | Предпросмотр правил проекта | Preview project rules | —
 `/add path[:from-to]` | Вложить файл или строки | Attach file or range | —

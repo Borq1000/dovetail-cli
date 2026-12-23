@@ -40,6 +40,13 @@ import { blockingChecks, criteria } from "./obligations.js";
 import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
+import {
+  beginPlan,
+  preview as planPreview,
+  proposal,
+  reviewPlan,
+  type Proposal,
+} from "./runtime/plan.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
 import { compareExperiments } from "./experiments.js";
 import { bindCredential } from "./providers/binding.js";
@@ -817,6 +824,26 @@ export async function interactive(o: Options) {
   function writer() {
     if (s.readOnly) fail("Read-only session • /fork", 3);
   }
+  function planOptions(signal: AbortSignal) {
+    return {
+      db,
+      id: s.id,
+      turn,
+      signal,
+      show,
+      tr,
+      trust: () => {
+        trusted();
+        return hash(c.trustVersion);
+      },
+    };
+  }
+  async function enterBuild(signal: AbortSignal, version?: string) {
+    const next = await reviewPlan(planOptions(signal), approve, "build", version);
+    if (!next) return false;
+    s = next;
+    return true;
+  }
   function profile() {
     return c.profile(s.profile);
   }
@@ -1320,6 +1347,10 @@ export async function interactive(o: Options) {
     assertPrompt(db, s.id, text);
     if (goal) assertGoal(db, s.id, goal);
     const p = profile();
+    const publishPlan =
+      mode === "plan" && s.mode === "plan" && canRead()
+        ? beginPlan(planOptions(signal), text)
+        : undefined;
     const generation = c.trustVersion;
     const authorize = () => canRead() && c.trustVersion === generation;
     let status = "";
@@ -1551,6 +1582,7 @@ export async function interactive(o: Options) {
       usage: db.usage(s.id),
       budget: showBudget(),
     });
+    publishPlan?.(proposal(out, "main", s.profile));
     return out;
   }
   async function startQueued(
@@ -1923,9 +1955,62 @@ export async function interactive(o: Options) {
         show(info);
         break;
       }
-      case "ask":
-      case "plan":
+      case "plan": {
+        if (first === "--show" || first === "--history") {
+          trusted();
+          if (first === "--history") {
+            if (rest) fail("/plan --history");
+            show(
+              db.planVersions(id).map(({ seq, time, data }) => ({
+                version: seq,
+                time,
+                agent: data.agent,
+                objective: data.objective,
+              })),
+            );
+          } else {
+            if (
+              rest &&
+              (!/^[1-9]\d*$/.test(rest) || !Number.isSafeInteger(Number(rest)))
+            )
+              fail("/plan --show [VERSION]");
+            const selected = rest
+              ? db.planVersions(id, Number(rest))[0]
+              : db.pendingPlan(id);
+            if (rest && !selected) fail("Unknown plan • /plan --history");
+            show(
+              selected
+                ? planPreview(selected)
+                : "No pending plan • /plan --history",
+            );
+          }
+          break;
+        }
+        if (first === "--approve") {
+          if (!/^[1-9]\d*$/.test(rest)) fail("/plan --approve VERSION");
+          if (await enterBuild(signal, rest)) status();
+          break;
+        }
+        if (first === "--discard" && !rest) {
+          trusted();
+          await reviewPlan(planOptions(signal), approve, "discard");
+          break;
+        }
+        if (first.startsWith("--") && first !== "--")
+          fail(
+            "/plan TASK | --show [VERSION] | --history | --approve VERSION | --discard",
+          );
+        s = db.update(id, { mode: "plan" });
+        if (arg) await task(first === "--" ? rest : arg, signal);
+        else status();
+        break;
+      }
       case "build":
+        if (!(await enterBuild(signal))) break;
+        if (arg) await task(arg, signal);
+        else status();
+        break;
+      case "ask":
         s = db.update(id, { mode: name });
         if (arg) await promptTask(arg, signal);
         else status();
@@ -2432,6 +2517,8 @@ export async function interactive(o: Options) {
         break;
       }
       case "export": {
+        if (arg && s.mode === "plan")
+          fail("Plan mode is read-only • /export without a path", 3);
         const text = db.export(id);
         if (!arg) show(text);
         else {
@@ -2820,7 +2907,10 @@ export async function interactive(o: Options) {
         ) {
           signal.throwIfAborted();
           trusted();
-          if (s.mode !== "build") s = db.update(id, { mode: "build" });
+          if (s.mode !== "build" && !(await enterBuild(signal))) {
+            show("Saved draft • /tasks start " + item.id);
+            break;
+          }
           await startQueued(queue, item, signal);
         } else
           show(
@@ -3365,6 +3455,11 @@ export async function interactive(o: Options) {
         fail("Interrupted patch • /recover before workers", 3);
     };
     authorize();
+    const publishPlan =
+      s.mode === "plan" && kind === "delegate" && role === "plan"
+        ? beginPlan(planOptions(signal), text)
+        : undefined;
+    let workerPlan: Proposal | undefined;
     const { compare } = await import("./parallel/index.js");
     const { replays, replay } = await import("./parallel/verification.js");
     const tests = new Map<
@@ -3771,6 +3866,7 @@ export async function interactive(o: Options) {
             // in answer. Only an actual final reply can supply public claims.
             const last = out.messages.at(-1);
             const final = last?.role === "assistant" && !last.calls?.length;
+            if (publishPlan) workerPlan = proposal(out, channel.member.id, id);
             results[index] = observed.finish(
               final ? out : { ...out, answer: "", next: "Worker " + out.status },
               (value) => c.clean(value),
@@ -4029,6 +4125,7 @@ export async function interactive(o: Options) {
         transferred,
         status: transferred ? "verified" : "not_applied",
       });
+      publishPlan?.(workerPlan);
       return results.map((r, i) =>
         mode === "build" &&
         (!transferred || !selectedIndices.has(i) || !r.paths.length)

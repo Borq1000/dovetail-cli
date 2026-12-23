@@ -11,6 +11,7 @@ import { fireHook } from "../extensions/hooks.js";
 import { Knowledge } from "./memory.js";
 import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   linkSync,
   lstatSync,
@@ -465,16 +466,56 @@ export class Store {
   update(
     id: string,
     changes: Partial<Pick<Session, "name" | "profile" | "mode">>,
+    consent?: { plan: Event; turn: string },
   ) {
     return this.transaction(() => {
       const s = this.view(this.get(id, true));
       if (changes.profile && changes.profile !== s.profile)
         throw Error("Use transfer for profile changes");
+      if (changes.mode === "build" && (s.mode !== "build" || consent)) {
+        // A crash cannot leave behind a reusable approval without the mode
+        // switch. A newer attempt also supersedes any earlier successful one.
+        const pending = this.pendingPlan(id);
+        if (pending || consent) {
+          if (
+            !consent ||
+            pending?.type !== "plan.proposed" ||
+            !isDeepStrictEqual(pending, consent.plan)
+          )
+            throw Error("Review the current plan before entering build");
+          this.record(
+            id,
+            "plan.approved",
+            { version: pending.seq, revision: pending.data.revision },
+            consent.turn,
+          );
+        }
+      }
       this.db
         .prepare("UPDATE sessions SET name=?, mode=? WHERE id=?")
         .run(this.redact(changes.name ?? s.name), changes.mode ?? s.mode, id);
       return this.snapshot(id);
     });
+  }
+  pendingPlan(id: string): Event | undefined {
+    this.get(id);
+    const row = this.db
+      .prepare(
+        "SELECT seq,turnId,time,type,data FROM events WHERE session=? AND type IN ('plan.started','plan.proposed','plan.approved','plan.discarded') ORDER BY seq DESC LIMIT 1",
+      )
+      .get(id);
+    if (row && (row.type === "plan.started" || row.type === "plan.proposed"))
+      return { ...row, data: JSON.parse(String(row.data)) } as Event;
+  }
+  planVersions(id: string, version?: number): Event[] {
+    this.get(id);
+    // Review should not have to load every tool log after compaction.
+    const select =
+      "SELECT seq,turnId,time,type,data FROM events WHERE session=? AND type='plan.proposed'";
+    const rows = version === undefined
+      ? this.db.prepare(select + " ORDER BY seq").all(id)
+      : this.db.prepare(select + " AND seq=?").all(id, version);
+    return rows.map((row) => ({ ...row, data: JSON.parse(String(row.data)) }) as Event);
   }
   release(id: string) {
     this.display?.fence();
