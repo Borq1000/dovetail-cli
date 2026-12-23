@@ -158,6 +158,100 @@ test("F260 two roots retain separate project totals across archive, deletion, re
   assert.equal(peer.projectSpend(x).rows[0].spentMicros, 171);
 });
 
+test("F260 live and retained totals keep pending, unpriced and mixed currency receipts separate", (t) => {
+  const { open, restart } = setup(t);
+  let db = open();
+  const a = db.create("alpha");
+  const b = db.create("beta");
+  db.settle(db.reserve(a.id, "alpha", amount), amount);
+  db.settle(db.reserve(a.id, "alpha", amount, tariff), amount);
+  db.settle(db.reserve(a.id, "alpha", amount, { ...tariff, currency: "EUR" }), {
+    input: 5,
+    output: 1,
+  });
+  const key = db.reserve(b.id, "beta", amount, tariff);
+  db.markChargeUnknown(b.id, key);
+  assert.throws(() => db.forget(b.id), /pending charges/);
+  assert.throws(() => db.forgetProject(), /pending charges/);
+  db.forget(a.id);
+  db = restart(db);
+  db.resume(b.id);
+  const rows = (id: string) =>
+    db
+      .projectSpend(id)
+      .rows.map((r) => [
+        r.currency,
+        r.calls,
+        r.spentMicros,
+        r.reservedMicros,
+        r.pending,
+        r.anonymizedCalls,
+      ]);
+  assert.deepEqual(rows(b.id), [
+    [null, 1, null, null, 0, 1],
+    ["EUR", 1, 8, 0, 0, 1],
+    ["USD", 2, 130, 130, 1, 1],
+  ]);
+  db.reconcileCharge(b.id, key, { input: 15, output: 0 }, "synthetic receipt");
+  db.forget(b.id);
+  assert.deepEqual(rows(db.create("fresh").id), [
+    [null, 1, null, null, 0, 1],
+    ["EUR", 1, 8, 0, 0, 1],
+    ["USD", 2, 145, 0, 0, 2],
+  ]);
+});
+
+test("F256 F264 forgetting a linked session preserves actual dispatch counts without owner metadata", (t) => {
+  const { open, restart } = setup(t);
+  let db = open();
+  const a = db.create("private-profile");
+  const b = db.clearSession(a.id, "remaining");
+  const c = db.clearSession(b.id, "next");
+  for (const httpAttempts of [0, 2, 2]) {
+    const key = db.reserve(a.id, "private-profile", amount, tariff, undefined, {
+      agentId: "private-owner",
+      goalId: "private-goal",
+      model: "private-model",
+    });
+    db.settle(key, httpAttempts ? amount : { input: 0, output: 0 }, {
+      httpAttempts,
+      completed: !!httpAttempts,
+      recipient: "private-endpoint",
+    });
+  }
+  db.forget(a.id);
+  db.forget(b.id);
+  db = restart(db);
+  const report = db.usage(c.id);
+  assert.equal(report.httpAttempts, 4);
+  assert.equal(report.retries, 2);
+  assert.equal(report.errors, 1);
+  assert.equal(db.stats(c.id, "session").rows[0].label, "[forgotten]");
+  assert.doesNotMatch(JSON.stringify(db.charges(c.id)), /private-/);
+  assert.equal(db.projectSpend(c.id).rows[0].anonymizedCalls, 3);
+});
+
+test("F256 linked deletion preserves the overrun gate and clears review evidence", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const a = db.create("origin");
+  const b = db.clearSession(a.id, "linked");
+  db.append(a.id, "budget", { currency: "USD", maxCost: 1 });
+  const charge = db.reserve(a.id, "origin", amount, tariff);
+  db.settle(charge, { input: 500, output: 0 });
+  db.acknowledgeOverrun(a.id, charge, "sensitive evidence");
+  db.forget(a.id);
+  assert.equal(db.budgetStatus(b.id)?.remainingMicros, 999500);
+  assert.doesNotMatch(JSON.stringify(db.charges(b.id)), /sensitive evidence/);
+  const next = db.clearSession(b.id, "last");
+  const open = db.reserve(b.id, "linked", amount, tariff);
+  db.settle(open, { input: 500, output: 0 });
+  db.forget(b.id);
+  assert.equal(db.budgetStatus(next.id)?.frozen, true);
+  db.acknowledgeOverrun(next.id, open, "second review");
+  assert.equal(db.budgetStatus(next.id)?.remainingMicros, 999000);
+});
+
 test("F261 pending spans both UTC boundaries, constraints apply to a parallel fork and settlement counts once at start", (t) => {
   const db = new Store(".", ":memory:");
   t.after(() => db.close());

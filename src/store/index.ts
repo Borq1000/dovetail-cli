@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { Journal, MAX, sha } from "../tools/files.js";
-import { dataHome, historyIdentity, open } from "./schema.js";
+import { dataHome, historyIdentity, open, projectSpendKey } from "./schema.js";
 import type { Goal } from "../core/index.js";
 import {
   projectChecks,
@@ -1048,10 +1048,21 @@ export class Store {
           throw Error(
             "Reconcile pending charges before forgetting a shared session",
           );
-        // Keep only accounting evidence. Dropping the ledger here would refund spent funds.
+        // Keep the shared charge, dispatch counters and gate state. Never
+        // transfer free-form review evidence, worker IDs or provider details.
         this.db
           .prepare(
-            "UPDATE ledger SET session=?, profile='[forgotten]',meta=NULL,tariff=NULL,estimate=NULL WHERE session=?",
+            `UPDATE ledger SET session=?, profile='[forgotten]',tariff=NULL,estimate=NULL,
+              meta=json_patch('{}',json_object(
+                'httpAttempts', CASE WHEN json_type(meta,'$.httpAttempts') IN ('integer','real')
+                  THEN json_extract(meta,'$.httpAttempts') END,
+                'retries', CASE WHEN json_type(meta,'$.retries') IN ('integer','real')
+                  THEN json_extract(meta,'$.retries') END,
+                'completed', json(CASE WHEN json_type(meta,'$.completed') IN ('true','false')
+                  THEN json_type(meta,'$.completed') END),
+                'overrunReviewed', json(CASE WHEN json_extract(meta,'$.overrunReviewed') IS NOT NULL
+                  THEN 'true' END)
+              )) WHERE session=?`,
           )
           .run(String(peer.session), id);
       } else {
@@ -1060,7 +1071,7 @@ export class Store {
           FROM ledger WHERE session=? GROUP BY coalesce(currency,'')
           ON CONFLICT(workspace,currency) DO UPDATE SET
           calls=calls+excluded.calls, spent=spent+excluded.spent`)
-          .run(this.workspace,id);
+          .run(projectSpendKey(this.workspace), id);
         this.db
           .prepare("DELETE FROM budget_limits WHERE account=?")
           .run(account);
@@ -1096,7 +1107,7 @@ export class Store {
       this.db
         .prepare("DELETE FROM memory WHERE workspace=?")
         .run(this.workspace);
-      this.db.prepare("DELETE FROM project_spend WHERE workspace=?").run(this.workspace);
+      this.db.prepare("DELETE FROM project_spend WHERE workspace=?").run(projectSpendKey(this.workspace));
       this.knowledge.forgetProject();
     });
   }
@@ -1679,7 +1690,7 @@ export class Store {
       SELECT currency,sum(calls) AS calls,sum(spent) AS spentMicros,
         sum(held) AS reservedMicros,sum(pending) AS pending,sum(anonymous) AS anonymizedCalls
       FROM all_costs GROUP BY currency ORDER BY currency`)
-      .all(this.workspace,this.workspace)
+      .all(this.workspace, projectSpendKey(this.workspace))
       .map(row=>({
         currency:row.currency || null, calls:Number(row.calls),
         spentMicros:row.currency?Number(row.spentMicros):null,

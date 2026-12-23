@@ -119,6 +119,8 @@ export type HttpObserver = (receipt: {
   time?: number;
   status?: number;
   retryAfterMs?: number;
+  bodyError?: "timeout" | "aborted" | "incomplete";
+  failedAt?: number;
 }) => void;
 export interface ProbeHooks {
   observeHttp?(key: string): HttpObserver;

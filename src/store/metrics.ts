@@ -110,14 +110,6 @@ class Summary {
       if (row.finished === null) c.reservedMicros += Number(row.reserved);
       else c.spentMicros += Number(row.cost);
     }
-    for (const k of timing) {
-      const value = meta[k];
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        this.samples[k]++;
-        this.distribution[k].push(value);
-        this.elapsed[k] += value;
-      }
-    }
     const actual: Usage | undefined = row.actual
       ? JSON.parse(String(row.actual))
       : undefined;
@@ -126,6 +118,16 @@ class Summary {
       const value = actual?.[k];
       if (value === undefined) this.totals[k] = null;
       else if (this.totals[k] !== null) this.totals[k] += value;
+    }
+    // A local refusal has a receipt but no provider latency sample.
+    if (!attempts) return;
+    for (const k of timing) {
+      const value = meta[k];
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        this.samples[k]++;
+        this.distribution[k].push(value);
+        this.elapsed[k] += value;
+      }
     }
     if (meta.durationMs && meta.durationMs > 0 && actual && meta.completed) {
       if (

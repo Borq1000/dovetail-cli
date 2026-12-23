@@ -19,8 +19,17 @@ export function observeHttp(
   charge?: string,
 ): HttpObserver {
   return (event) => {
-    const { request, number, started, result, time, status, retryAfterMs } =
-      event;
+    const {
+      request,
+      number,
+      started,
+      result,
+      time,
+      status,
+      retryAfterMs,
+      failedAt,
+      bodyError,
+    } = event;
     db.recordHttp(session, {
       kind,
       model,
@@ -32,6 +41,8 @@ export function observeHttp(
       time,
       status,
       retryAfterMs,
+      failedAt,
+      bodyError,
     });
   };
 }
@@ -62,7 +73,7 @@ export function httpStats(db: Store, id: string) {
               ? "http-error"
               : a.kind === "catalogue"
                 ? "headers"
-                : row?.completed === 0
+                : a.bodyError || row?.completed === 0
                   ? "incomplete"
                   : row?.completed === 1
                     ? "completed"

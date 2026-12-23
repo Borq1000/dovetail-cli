@@ -278,6 +278,8 @@ export async function* generate(
   ]);
   let usage: Usage | undefined;
   const attempts: { retries?: number } = {};
+  const observe = observers.get(r);
+  let accepted: Parameters<HttpObserver>[0] | undefined;
   try {
     signal.throwIfAborted();
     const { suffix, body } = prepare(p, r);
@@ -294,7 +296,13 @@ export async function* generate(
       },
       !r.image,
       dispatchGuards.get(r),
-      observers.get(r),
+      observe &&
+        ((receipt) => {
+          observe(receipt);
+          const status = receipt.status ?? 0;
+          if (receipt.result === "headers" && status >= 200 && status < 300)
+            accepted = receipt;
+        }),
     );
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";
@@ -503,6 +511,18 @@ export async function* generate(
       ...(calls.length ? { native: [{ scope: scope(p), items, ids }] } : {}),
     };
   } catch (e) {
+    // The request may have been accepted long before the stream failed.
+    // Amend that attempt without overwriting the original header timestamp.
+    if (accepted)
+      observe?.({
+        ...accepted,
+        failedAt: Date.now(),
+        bodyError: signal.aborted
+          ? signal.reason?.name === "TimeoutError"
+            ? "timeout"
+            : "aborted"
+          : "incomplete",
+      });
     // Intermediate cumulative counters are not final receipts. Keep the
     // reservation open if completion was lost or the response is malformed.
     const refusal =

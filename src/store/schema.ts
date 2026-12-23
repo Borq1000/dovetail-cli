@@ -1,6 +1,6 @@
 import { memorySchema } from "./memory.js";
 import { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join, relative, isAbsolute, sep } from "node:path";
 import { homedir } from "node:os";
@@ -15,6 +15,13 @@ export function dataHome() {
         process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
         "dovetail",
       );
+}
+
+// A legacy session namespace may be an absolute path. Retained totals need
+// a stable lookup key after session deletion, never the path itself.
+export function projectSpendKey(workspace: string) {
+  if (/^dt:(?:project|spend):[0-9a-f]{64}$/.test(workspace)) return workspace;
+  return "dt:spend:" + createHash("sha256").update(workspace).digest("hex");
 }
 
 const schema = [
@@ -70,6 +77,17 @@ INSERT OR IGNORE INTO budget_limits
     calls INTEGER NOT NULL, spent INTEGER NOT NULL,
     PRIMARY KEY (workspace,currency)
   )`,
+  (db: DatabaseSync) => {
+    const update = db.prepare(
+      "UPDATE project_spend SET workspace=? WHERE workspace=?",
+    );
+    for (const row of db
+      .prepare("SELECT DISTINCT workspace FROM project_spend")
+      .all()) {
+      const key = projectSpendKey(String(row.workspace));
+      if (key !== row.workspace) update.run(key, row.workspace);
+    }
+  },
 ];
 
 function databasePath(root: string, home: string) {
@@ -129,7 +147,9 @@ export function open(root: string, home: string) {
         );
       db.exec("BEGIN IMMEDIATE");
       for (let i = version(); i < schema.length; i++) {
-        db.exec(schema[i]!);
+        const migration = schema[i]!;
+        if (typeof migration === "string") db.exec(migration);
+        else migration(db);
         db.exec("PRAGMA user_version=" + (i + 1));
       }
       db.exec("COMMIT");

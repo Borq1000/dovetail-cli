@@ -198,6 +198,63 @@ test("Legacy trust evidence binds old path-only SQL state before any new trust g
   }
 });
 
+test("F260 anonymized project spend migrates legacy paths once and follows the original owner", (t) => {
+  const { root, home, swap, restore } = fixture(t);
+  const stat = statSync(root, { bigint: true });
+  const identity = hash([root, stat.dev, stat.ino, stat.birthtimeNs].join("|"));
+  const c = new Config(home, root);
+  atomic(c.trustFile, { identity, generation: "legacy-grant" });
+  new Store(root, home).close();
+  const sql = new DatabaseSync(join(home, "history.sqlite"));
+  try {
+    sql.prepare("INSERT INTO project_spend VALUES (?,?,2,30)").run(root, "USD");
+    sql.exec("PRAGMA user_version=6");
+    let db = new Store(root, home);
+    const { id } = db.create("private");
+    const usage = { input: 20, output: 0 };
+    db.settle(
+      db.reserve(id, "private", usage, {
+        currency: "USD",
+        input: 1,
+        output: 3,
+      }),
+      usage,
+    );
+    db.forget(id);
+    db.close();
+    const totals = sql.prepare("SELECT * FROM project_spend").all();
+    assert.equal(totals.length, 1);
+    assert.notEqual(totals[0].workspace, root);
+    assert.equal(totals[0].spent, 50);
+    // The package smoke test simulates v1 while keeping newer auxiliary tables.
+    sql.exec(
+      "DROP TABLE budget_members; DROP TABLE budget_limits; DROP TABLE ledger; PRAGMA user_version=1",
+    );
+    swap();
+    const replacement = new Config(home, root);
+    replacement.trust(true);
+    db = new Store(root, home);
+    assert.deepEqual(db.projectSpend(db.create("replacement").id).rows, []);
+    db.forgetProject();
+    db.close();
+    replacement.trust(false);
+    restore();
+    new Config(home, root).trust(true);
+    db = new Store(root, home);
+    try {
+      const report = db.projectSpend(db.create("old").id).rows;
+      assert.equal(report[0].spentMicros, 50);
+      assert.equal(report[0].anonymizedCalls, 3);
+      db.forgetProject();
+      assert.deepEqual(sql.prepare("SELECT * FROM project_spend").all(), []);
+    } finally {
+      db.close();
+    }
+  } finally {
+    sql.close();
+  }
+});
+
 test("Unknown legacy state is preserved without automatic adoption on first trust", (t) => {
   const { root, home } = fixture(t);
   const db = new Store(root, home);

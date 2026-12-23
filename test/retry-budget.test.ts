@@ -188,6 +188,7 @@ for (const scenario of [
     const unsent = scenario === "initial" || scenario === "cancel-reserved";
     assert.equal(counts.length, allowed ? 2 : unsent ? 0 : 1);
     assert.equal(httpStats(db, main.id).httpAttempts, counts.length);
+    if (unsent) assert.equal(db.usage(main.id).latencyMs.elapsed.samples, 0);
     assert.equal(db.usage(main.id).pending, 0);
     const local = db
       .stats(main.id, "agentId")

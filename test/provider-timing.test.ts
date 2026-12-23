@@ -161,6 +161,25 @@ test("F262 F263 cancelled or unknown streams never insert zero latency or invent
   });
 });
 
+test("F263 invisible control and formatting deltas cannot start or extend the visible text span", () => {
+  let ms = 0;
+  const c = new RequestClock(prompt(), () => ms);
+  ms = 5;
+  c.event({ type: "text.delta", text: "\u200b\u2060\u0000\x1b[31m" });
+  ms = 20;
+  c.event({ type: "text.delta", text: "📂" });
+  ms = 30;
+  c.event({ type: "text.delta", text: "ответ" });
+  ms = 50;
+  c.event({ type: "text.delta", text: "\x1b[0m\u200d" });
+  assert.deepEqual(c.report(), {
+    firstMs: 5,
+    firstTextMs: 20,
+    lastTextMs: 30,
+    durationMs: 50,
+  });
+});
+
 test("F253 F254 F255 real SSE counters distinguish zero, missing, impossible breakdowns and cache writes", async (t) => {
   const base = { prompt_tokens: 100, completion_tokens: 10 };
   const series: unknown[] = [3, 0, undefined, 11].map((reasoning_tokens) => ({

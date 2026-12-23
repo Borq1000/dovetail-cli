@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import type { ModelEvent, ModelRequest } from "./types.js";
 
 // Requests are never decorated with telemetry. The built-in adapters also mark
@@ -27,7 +28,12 @@ export class RequestClock {
     this.frame();
     if (event.type === "tool.delta" || event.type === "tool.complete")
       this.tool = true;
-    if (event.type === "text.delta" && /\S/u.test(event.text)) {
+    if (
+      event.type === "text.delta" &&
+      /[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(
+        stripVTControlCharacters(event.text),
+      )
+    ) {
       this.lastTextMs = this.now() - this.started;
       this.firstTextMs ??= this.lastTextMs;
     }

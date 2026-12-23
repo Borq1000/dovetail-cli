@@ -129,6 +129,54 @@ test("F264 F266 catalogue, probe and retry have distinct observations, not dupli
   assert.equal(httpStats(db, db.fork(id).id).latest.length, 0);
 });
 
+test("F265 distinguish a timeout after HTTP 200 from a truncated body and retain the original holds", async (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const { id } = db.create("test");
+  const p: Profile = {
+    baseURL: "http://127.0.0.1:1",
+    provider: "custom",
+    protocol: "chat-completions",
+    model: "fixture",
+    capabilities: { streaming: "yes", tools: "yes" },
+    tariff: { input: 1, output: 2, currency: "USD" },
+  };
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response('data: {"choices":[{"delta":{"content":"PRIVATE"}}]}\n\n'),
+  );
+  const late = new AbortController();
+  const record = db.recordHttp.bind(db);
+  t.mock.method(db, "recordHttp", (...args: Parameters<typeof record>) => {
+    record(...args);
+    if (args[1].result === "headers")
+      late.abort(new DOMException("PRIVATE", "TimeoutError"));
+  });
+  for (const signal of [late.signal, new AbortController().signal])
+    await assert.rejects(meteredProbe(db, id, "fixture", p, signal));
+  const stats = httpStats(db, id);
+  assert.equal(stats.httpAttempts, 2);
+  assert.equal(db.usage(id).pending, 2);
+  assert.deepEqual(
+    stats.latest.map((r) => r.bodyError),
+    ["timeout", "incomplete"],
+  );
+  for (const row of stats.latest) {
+    assert.equal(row.status, 200);
+    assert.equal(row.state, "incomplete");
+    assert.ok(
+      row.failedAt !== undefined &&
+        row.time !== undefined &&
+        row.failedAt >= row.time,
+    );
+    assert.ok(Number(row.reservedMicros) > 0);
+    assert.equal(row.costMicros, null);
+  }
+  assert.doesNotMatch(JSON.stringify(db.transportEvents(id)), /PRIVATE/);
+});
+
 test("F264 interrupted preflight is neither a response nor a proven HTTP dispatch", (t) => {
   const db = new Store(".", ":memory:");
   t.after(() => db.close());
