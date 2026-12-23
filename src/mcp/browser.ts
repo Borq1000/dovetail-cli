@@ -289,6 +289,61 @@ async function installRelay(
 }
 
 export class BrowserFailure extends Error {}
+
+export async function launchIsolatedChrome(check: () => void, app?: string) {
+  const { chromium } = await import("playwright-core").catch(() => {
+    throw new BrowserFailure("Install optional playwright-core and Chrome");
+  });
+  check();
+  // Playwright routing skips redirect hops. Deny even implicit loopback
+  // bypass, then allow one canonical scheme/address/port in profile mode.
+  const network =
+    app === undefined
+      ? [
+          "--host-resolver-rules=MAP * ~NOTFOUND",
+          "--proxy-server=http://127.0.0.1:0",
+          "--proxy-bypass-list=<-loopback>",
+        ]
+      : [
+          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+          "--proxy-server=http://dovetail.invalid:1",
+          "--proxy-bypass-list=<-loopback>;" + localOrigin(app),
+        ];
+  return chromium
+    .launch({
+      channel: "chrome",
+      headless: app === undefined,
+      chromiumSandbox: true,
+      timeout: 20000,
+      env: Object.fromEntries(
+        [
+          "TEMP",
+          "TMP",
+          "SYSTEMROOT",
+          "WINDIR",
+          "LOCALAPPDATA",
+          "HOME",
+          "USERPROFILE",
+          ...(app
+            ? ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]
+            : []),
+        ].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
+      ),
+      args: [
+        "--disable-background-networking",
+        "--disable-sync",
+        "--no-first-run",
+        "--disable-quic",
+        "--disable-extensions",
+        ...network,
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      ],
+    })
+    .catch(() => {
+      throw new BrowserFailure("Chrome unavailable or sandbox startup failed");
+    });
+}
+
 export class BrowserProbe {
   private image?: { id: string; data: Buffer };
   private stop = new AbortController();
@@ -343,44 +398,7 @@ export class BrowserProbe {
     check();
     this.image = undefined;
     const source = snapshot(this.origin, this.root, check);
-    const { chromium } = await import("playwright-core").catch(() => {
-      throw new BrowserFailure("Install optional playwright-core and Chrome");
-    });
-    check();
-    const browser = await chromium
-      .launch({
-        channel: "chrome",
-        headless: true,
-        chromiumSandbox: true,
-        timeout: 20000,
-        env: Object.fromEntries(
-          [
-            "TEMP",
-            "TMP",
-            "SYSTEMROOT",
-            "WINDIR",
-            "LOCALAPPDATA",
-            "HOME",
-            "USERPROFILE",
-          ].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
-        ),
-        args: [
-          "--disable-background-networking",
-          "--disable-sync",
-          "--no-first-run",
-          "--disable-quic",
-          "--disable-extensions",
-          "--host-resolver-rules=MAP * ~NOTFOUND",
-          "--proxy-server=http://127.0.0.1:0",
-          "--proxy-bypass-list=<-loopback>",
-          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        ],
-      })
-      .catch(() => {
-        throw new BrowserFailure(
-          "Chrome unavailable or sandbox startup failed",
-        );
-      });
+    const browser = await launchIsolatedChrome(check);
     let phase = "context creation";
     const stop = () => void browser.close().catch(() => {});
     signal.addEventListener("abort", stop, { once: true });

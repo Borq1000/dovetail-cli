@@ -14,6 +14,7 @@ import {
   browserSource,
   type BrowserSource,
 } from "./browser.js";
+import { BrowserProfile, profileTool } from "./browser-profile.js";
 import { modernRequest } from "./http.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -42,6 +43,7 @@ type Remote = {
 type Link = {
   remote?: Remote;
   browser?: BrowserProbe;
+  profile?: BrowserProfile;
   tools: Tool[];
   source: string;
   secrets: string[];
@@ -51,6 +53,7 @@ type Scope = {
   agent?: string;
   servers?: string[];
   guard?: () => void;
+  trustVersion?: () => string;
   reviewResults?: boolean;
   authorize?: Notify;
 };
@@ -532,7 +535,86 @@ export class Mcp implements Extension {
     const link = this.links.get(id);
     this.links.delete(id);
     link?.browser?.close();
+    if (link?.profile) await link.profile.close();
     await link?.remote?.client.close();
+  }
+  private async openProfile(id: string, server: Server, signal: AbortSignal) {
+    const source = JSON.stringify(server);
+    const generation = this.scope.trustVersion?.();
+    assert(
+      this.binding &&
+        this.scope.guard &&
+        generation &&
+        !this.scope.agent &&
+        JSON.stringify(this.load(true)[id]) === source &&
+        "browser" in server &&
+        typeof server.browser === "string" &&
+        (!server.allowTools || server.allowTools.includes("measure")),
+      "Test profile requires a directly trusted project browser and permission to measure",
+    );
+    const previous = this.disconnect(id);
+    const link: Link = { source, tools: [], secrets: [] };
+    const check = () => {
+      this.check(id, source);
+      assert(
+        this.links.get(id) === link &&
+          this.scope.trustVersion?.() === generation &&
+          JSON.stringify(this.load(true)[id]) === source,
+        "Test profile revoked",
+      );
+    };
+    const profile = new BrowserProfile(
+      server.browser,
+      check,
+      () => {
+        if (this.links.get(id) === link) this.links.delete(id);
+      },
+      this.approve,
+    );
+    link.profile = profile;
+    // Reserve the identity before asking, so disconnect also revokes a
+    // pending approval. Expose no tool until the exact tab is ready.
+    this.links.set(id, link);
+    const tool = profileTool(id);
+    try {
+      await previous;
+      signal.throwIfAborted();
+      check();
+      assert(
+        await this.approve(
+          "MCP " +
+            id +
+            " • " +
+            this.scope.project +
+            "\nOpen disposable Chrome test tab " +
+            profile.tab +
+            " at " +
+            server.browser +
+            " for up to 10 minutes? Local app scripts can send GET, HEAD and POST to this origin. Use synthetic test data only. No OS network sandbox." +
+            "\nSign in by hand. Expose " +
+            tool.name +
+            " for one-time approved role counts only. No screenshots. Revoke with /mcp disconnect " +
+            id,
+        ),
+        "Test profile denied",
+      );
+      check();
+      await profile.open(signal);
+      signal.throwIfAborted();
+      check();
+      link.tools = [tool];
+      return (
+        "Test tab " +
+        profile.tab +
+        " • " +
+        tool.name +
+        " • sign in manually with test data only • /mcp disconnect " +
+        id
+      );
+    } catch (e) {
+      await profile.close();
+      throw e;
+    }
   }
   async close() {
     await Promise.all([...this.links.keys()].map((id) => this.disconnect(id)));
@@ -640,7 +722,12 @@ export class Mcp implements Extension {
           this.check(name, link.source, signal);
           const remote = link.remote;
           if (!remote) {
-            health.set(name, "local inspector configured, browser not tested");
+            health.set(
+              name,
+              link.profile
+                ? "disposable test profile, no page data read"
+                : "local inspector configured, browser not tested",
+            );
             continue;
           }
           if (!remote.modern && !remote.client.getServerCapabilities()?.tools) {
@@ -688,6 +775,7 @@ export class Mcp implements Extension {
                       ? "connected"
                       : "reconnect required",
               tools: link?.tools.length ?? 0,
+              ...(link?.profile ? { profile: link.profile.tab } : {}),
               allowTools: s.allowTools,
               agents: s.agents,
               scope:
@@ -726,6 +814,10 @@ export class Mcp implements Extension {
       this.denied.delete(id);
     }
     this.check(id, source, signal);
+    if (action === "profile") {
+      assert(!rest.length, "/mcp profile <project browser id>");
+      return this.openProfile(id, server, signal);
+    }
     if (
       ["resources", "prompts", "read", "prompt", "screenshot"].includes(action)
     ) {
@@ -813,7 +905,7 @@ export class Mcp implements Extension {
     assert(
       ["connect", "auth", "reconnect", "restart"].includes(action) &&
         !rest.length,
-      "/mcp list | tools | add | edit | enable | disable | remove | connect | reconnect | restart | disconnect | doctor | status | resources | read | prompts | prompt | auth | logout",
+      "/mcp list | tools | add | edit | enable | disable | remove | connect | profile | reconnect | restart | disconnect | doctor | status | resources | read | prompts | prompt | auth | logout",
     );
     await this.disconnect(id);
     if ("browser" in server && typeof server.browser !== "string") {
@@ -981,6 +1073,12 @@ export class Mcp implements Extension {
         this.check(id, link.source, signal);
       };
       guard();
+      if (link.profile) {
+        const response = await link.profile.measure(signal, guard);
+        guard();
+        assert(this.links.get(id) === link, "Test profile revoked");
+        return response;
+      }
       if (link.browser) {
         const response = await link.browser.inspect(
           call.arguments as unknown as Parameters<BrowserProbe["inspect"]>[0],
@@ -1032,7 +1130,8 @@ export class Mcp implements Extension {
       guard();
       return text;
     } catch (e) {
-      await this.disconnect(id);
+      if (link.profile) await link.profile.close();
+      else if (this.links.get(id) === link) await this.disconnect(id);
       if (e instanceof BrowserFailure) throw e;
       if (e instanceof Error && e.message.startsWith("MCP RPC failed."))
         throw Error(

@@ -2491,6 +2491,7 @@ export async function interactive(o: Options) {
         mcp ??= new (await import("./mcp/index.js")).Mcp(home, approve, {
           project: root,
           guard,
+          trustVersion: () => c.trustVersion,
           reviewResults: true,
           authorize: (url) =>
             show(
