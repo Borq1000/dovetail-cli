@@ -4,8 +4,17 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { Mcp } from "../src/mcp/index.js";
 
+const pixel = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+const sound = Buffer.from(
+  "524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000008080",
+  "hex",
+);
 const signal = () => AbortSignal.timeout(15000);
 async function fixture(t: TestContext, kind = "normal") {
   const home = mkdtempSync(join(tmpdir(), "dovetail-contract-"));
@@ -68,6 +77,32 @@ async function fixture(t: TestContext, kind = "normal") {
       });
     if (method === "tools/call") {
       calls++;
+      if (kind === "media")
+        return respond({
+          content: [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: pixel.toString("base64"),
+            },
+            {
+              type: "audio",
+              mimeType: "audio/wav",
+              data: sound.toString("base64"),
+            },
+            {
+              type: "resource_link",
+              uri: "https://example.test/a?token=forbidden",
+              name: "asset",
+            },
+            {
+              type: "resource_link",
+              uri: "data:audio/wav;base64," + sound.toString("base64"),
+              name: "direct",
+            },
+          ],
+          structuredContent: { value: 42, password: "forbidden" },
+        });
       if (kind === "lost") return res.destroy();
       if (kind === "failed") return respond({ isError: true, content: [] });
       return respond({
@@ -620,4 +655,60 @@ test("F113 doctor probes approved links, detects drift and refuses to auto-conne
   assert.equal(f.methods.length, n + 1);
   assert.equal(f.count(), 0);
   assert.equal(f.mcp.tools.length, 0);
+});
+
+test("F103 local review receives raw-byte digests, safe links and structured data without media payloads", async (t) => {
+  const f = await fixture(t, "media");
+  const attempts: string[] = [];
+  let allow = false;
+  const c = new Mcp(
+    f.home,
+    async (text) => {
+      if (!text.includes("Release untrusted")) return true;
+      attempts.push(text);
+      return allow;
+    },
+    { reviewResults: true },
+  );
+  try {
+    await c.command("connect lab", signal());
+    const invoke = () =>
+      c.call(
+        {
+          name: "mcp_lab__observe",
+          id: "request",
+          arguments: { text: "test" },
+        },
+        signal(),
+      );
+    const withheld = await invoke();
+    assert.match(withheld, /withheld/);
+    assert.doesNotMatch(withheld, /sha256|value|asset/);
+    allow = true;
+    const text = await invoke();
+    assert.equal(attempts.length, 2);
+    for (const result of [text, ...attempts]) {
+      assert.ok(
+        !result.includes(sound.toString("base64")) &&
+          !result.includes(pixel.toString("base64")),
+      );
+      assert.doesNotMatch(result, /forbidden|data:audio/);
+    }
+    const { content, structuredContent } = JSON.parse(text);
+    assert.equal(structuredContent.value, 42);
+    for (const [index, bytes] of [pixel, sound].entries()) {
+      assert.deepEqual(content[index], {
+        type: index ? "audio" : "image",
+        mimeType: index ? "audio/wav" : "image/png",
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        binaryWithheld: true,
+      });
+    }
+    assert.equal(content[2].uri, "https://example.test/a[redacted]");
+    assert.equal(content[3].uri, "[withheld]");
+    assert.equal(f.count(), 2);
+  } finally {
+    await c.close();
+  }
 });

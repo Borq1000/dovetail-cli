@@ -23,6 +23,7 @@ import {
   OAuthRequired,
   supersededResult,
 } from "./errors.js";
+import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -423,6 +424,13 @@ function present(
     // Replacing a JSON value still exposes its key. Drop the entire field
     // when the peer has echoed a credential in the property name.
     if (key && clean(key, secrets) !== key) return undefined;
+    if (typeof v === "string" && /^(?:uri|url|href)$/i.test(key)) {
+      // A resource link must not smuggle inline media or active content
+      // past the tool result's text-only release boundary.
+      if (/^(?:data|blob|javascript|vbscript):/i.test(v.replace(/[\x00-\x20]/g, "")))
+        return "[withheld]";
+      v = v.replace(/[?#].*$/s, "[redacted]");
+    }
     if (
       /cookie|password|token|secret|authorization|credential|api[-_]?key|session[-_]?id|headers|_meta|blob/i.test(
         key,
@@ -517,11 +525,17 @@ function toolResult(
         typeof v.data === "string" && v.data.length < 2 ** 21,
         "MCP media too large",
       );
+      const bytes = Buffer.from(v.data, "base64");
+      const canonical = bytes.toString("base64");
+      assert(
+        canonical === v.data || canonical.replace(/=+$/, "") === v.data,
+        "Invalid MCP media encoding",
+      );
       return {
         type: v.type,
         mimeType: v.mimeType,
-        bytes: Buffer.byteLength(v.data, "base64"),
-        sha256: hash(v.data),
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
         binaryWithheld: true,
       };
     }
