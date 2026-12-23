@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  copyFileSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -45,6 +46,7 @@ for (const key of [
   "LANG",
   "LC_ALL",
   "npm_config_cache",
+  "npm_config_offline",
 ]) {
   if (process.env[key]) env[key] = process.env[key];
 }
@@ -123,6 +125,20 @@ try {
     : cmd(bin, ["--help"], root, { env: runtime });
   assert.match(help, /Dovetail Code/);
   assert.equal(run("--version").trim(), manifest.version);
+  // Compile and run outside the checkout. The consumer only imports ./sdk.
+  const sdkRoot = join(stage, "sdk-project");
+  const sdkHome = join(stage, "sdk-state");
+  mkdirSync(sdkRoot);
+  mkdirSync(sdkHome, { mode: 0o700 });
+  const sdkEnv = { ...env, DOVETAIL_HOME: sdkHome };
+  cmd(process.execPath, [cli, "trust", "--root", sdkRoot], sdkRoot, { env: sdkEnv });
+  copyFileSync(join(repo,"scripts/sdk-consumer.mts"),join(install,"consumer.mts"));
+  cmd(process.execPath, [
+    join(install,"node_modules/typescript/bin/tsc"),
+    "--strict","--module","NodeNext","--target","ES2023","consumer.mts",
+  ], install);
+  const sdk = JSON.parse(cmd(process.execPath, ["consumer.mjs",sdkHome,sdkRoot], install, { env: sdkEnv }));
+  assert.deepEqual(sdk, { version:1, paused:4, resumed:0, cancelled:true, exhausted:true });
   assert.match(run("models"), /demo/);
   run("trust", "--root", root);
   const events = run(
@@ -260,6 +276,7 @@ try {
       sha256: digest,
       checks,
       events: events.length,
+      sdk,
       install: "pass",
       migration: "pass",
       uninstall: "pass",

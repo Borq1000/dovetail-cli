@@ -1,8 +1,11 @@
 import { automate, type TeamPlan, type TeamReport } from "./automation.js";
 import { Config } from "./config.js";
+import { executionGrant } from "./exec-resume.js";
+import { parallelRead } from "./core/parallel-reads.js";
 export type { TeamJob, TeamPlan, TeamReport, JobReport } from "./automation.js";
 import { Ajv } from "ajv";
-import { validCeilingExpiry } from "./store/ledger.js";
+import { BudgetError, validCeilingExpiry } from "./store/ledger.js";
+export { BudgetError };
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
@@ -62,8 +65,9 @@ const eventTypes = [
 ] as const;
 type Dict = Record<string, unknown>;
 
+export const EXEC_PROTOCOL_VERSION = 1 as const;
 export interface ExecEvent {
-  v: 1;
+  v: typeof EXEC_PROTOCOL_VERSION;
   seq: number;
   sessionId: string;
   turnId: string;
@@ -107,6 +111,11 @@ export interface ExecOptions {
   signal?: AbortSignal;
   onEvent?: (event: ExecEvent) => void | Promise<void>;
 }
+export interface ResumeOptions extends ExecOptions {
+  /** Full IDs of the last paused or cancelled exec attempt. */
+  sessionId: string;
+  turnId: string;
+}
 
 function requireValid(
   value: unknown,
@@ -136,13 +145,35 @@ const uuid = (s: string) =>
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);
 const maxLine = 16 * 1024 * 1024;
 
+// A stalled observer must not retain the project lock after cancellation.
+// Leave stdout connected while the CLI journals the outcome and shuts down.
+async function observe(
+  onEvent: ExecOptions["onEvent"],
+  event: ExecEvent,
+  signal?: AbortSignal,
+) {
+  const pending = onEvent?.(event);
+  if (!pending || !signal) return pending;
+  let release!: () => void;
+  const interrupted = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  if (signal.aborted) release();
+  else signal.addEventListener("abort", release, { once: true });
+  try {
+    await Promise.race([pending, interrupted]);
+  } finally {
+    signal.removeEventListener("abort", release);
+  }
+}
+
 /** Validate a single CLI JSONL stream, including its process exit code. */
 export class ExecProtocol {
   #sequence = 0;
   #session = "";
   #turn = "";
   #end?: ExecResult;
-  #pending?: { step: unknown; call: unknown; name: unknown };
+  #pending: { step: string; call: string; name: string }[] = [];
   #started = false;
   push(line: string): ExecEvent {
     requireValid(!this.#end && line.length > 0 && line.length <= maxLine);
@@ -190,6 +221,7 @@ export class ExecProtocol {
       case "run.finished":
         requireValid(
           oneOf(d.status, terminal) &&
+            (d.status === "cancelled") === (d.code === 130) &&
             (d.status === "completed") === (d.code === 0) &&
             strings(d.paths) &&
             checks(d.checks) &&
@@ -197,7 +229,7 @@ export class ExecProtocol {
         );
         if (d.code === 0)
           requireValid(
-            !this.#pending && this.#started && numeric(d.usage.calls),
+            !this.#pending.length && this.#started && numeric(d.usage.calls),
           );
         for (const key of [
           "calls",
@@ -240,28 +272,37 @@ export class ExecProtocol {
             checks(d.doneEvidence),
         );
         break;
-      case "tool.started":
+      case "tool.started": {
+        // The runtime starts up to two independent reads, then journals
+        // their observations in dispatch order, even if the second wins.
+        const first = this.#pending[0];
         requireValid(
-          !this.#pending &&
+          this.#pending.length < 2 &&
             typeof d.name === "string" &&
+            (!first ||
+              (first.step === d.stepId &&
+                first.call !== d.callId &&
+                parallelRead(first.name) &&
+                parallelRead(d.name))) &&
             typeof d.callId === "string" &&
             typeof d.stepId === "string",
         );
-        this.#pending = { name: d.name, call: d.callId, step: d.stepId };
+        this.#pending.push({ name: d.name, call: d.callId, step: d.stepId });
         break;
+      }
       case "tool.result":
         requireValid(
           (d.check === undefined || checks([d.check])) &&
             (d.paths === undefined || strings(d.paths)) &&
-            this.#pending &&
-            this.#pending.step === d.stepId &&
-            this.#pending.call === d.callId &&
-            this.#pending.name === d.name &&
+            this.#pending.length > 0 &&
+            this.#pending[0].step === d.stepId &&
+            this.#pending[0].call === d.callId &&
+            this.#pending[0].name === d.name &&
             typeof d.ok === "boolean" &&
             typeof d.content === "string" &&
             d.untrusted === true,
         );
-        this.#pending = undefined;
+        this.#pending.shift();
         break;
       case "tool.rejected":
         requireValid(
@@ -485,6 +526,9 @@ export class DovetailClient {
     );
     this.#teamActive = true;
     const signatures = new Map<string, string>();
+    const grants = new Map<string, string>();
+    const key = (o: ExecOptions) =>
+      JSON.stringify([o.project, o.profile ?? "demo"]);
     try {
       return await automate(plan, {
         available: this.#available,
@@ -494,15 +538,27 @@ export class DovetailClient {
           const lease = config.trustVersion;
           const signature = env.DOVETAIL_EXPECT_PROFILE_SHA256!;
           const profile = options.profile ?? "demo";
+          const grant = executionGrant(config, profile, lease);
           requireValid(
             !signatures.has(profile) || signatures.get(profile) === signature,
             "Profile changed during scheduling",
           );
           signatures.set(profile, signature);
+          requireValid(
+            !grants.has(key(options)) || grants.get(key(options)) === grant,
+            "Team grant changed during scheduling",
+          );
+          grants.set(key(options), grant);
           return {
             root,
             trusted: () => {
-              if (!lease || config.trustVersion !== lease) return false;
+              if (
+                !lease ||
+                config.trustVersion !== lease ||
+                executionGrant(new Config(this.#home, root), profile, lease) !==
+                  grant
+              )
+                return false;
               const p = profileFor(
                 this.#home,
                 options.profile ?? "demo",
@@ -517,7 +573,10 @@ export class DovetailClient {
           };
         },
         exec: (options) =>
-          this.#exec(options, signatures.get(options.profile ?? "demo")),
+          this.#exec(options, {
+            signature: signatures.get(options.profile ?? "demo")!,
+            grant: grants.get(key(options))!,
+          }),
       });
     } finally {
       this.#teamActive = false;
@@ -526,6 +585,18 @@ export class DovetailClient {
   async exec(options: ExecOptions): Promise<ExecResult> {
     requireValid(!this.#teamActive, "Team active");
     return this.#exec(options);
+  }
+  async resume(options: ResumeOptions): Promise<ExecResult> {
+    requireValid(!this.#teamActive, "Team active");
+    const { sessionId, turnId } = options;
+    requireValid(
+      typeof sessionId === "string" &&
+        uuid(sessionId) &&
+        typeof turnId === "string" &&
+        uuid(turnId),
+      "Expected full session and turn IDs",
+    );
+    return this.#exec(options, undefined, { sessionId, turnId });
   }
   #prepare(options: ExecOptions) {
     const {
@@ -601,10 +672,8 @@ export class DovetailClient {
     if (mode === "build") args.push("--verify-objective");
     signal?.throwIfAborted();
     if (p && consent) {
-      requireValid(
-        consent.maxMicros <= this.#available,
-        "Client budget exhausted",
-      );
+      if (consent.maxMicros > this.#available)
+        throw new BudgetError("Client budget exhausted");
       const amount = consent.maxMicros / 1000000;
       requireValid(
         Math.round(amount * 1000000) === consent.maxMicros && amount < 1e8,
@@ -635,7 +704,8 @@ export class DovetailClient {
   }
   async #exec(
     options: ExecOptions,
-    expectedProfile?: string,
+    team?: { signature: string; grant: string },
+    previous?: Pick<ResumeOptions, "sessionId" | "turnId">,
   ): Promise<ExecResult> {
     const {
       root,
@@ -649,11 +719,20 @@ export class DovetailClient {
       args,
       env,
     } = this.#prepare(options);
-    if (expectedProfile)
+    if (previous)
+      args.push(
+        "--resume",
+        previous.sessionId,
+        "--resume-turn",
+        previous.turnId,
+      );
+    if (team) {
       requireValid(
-        env.DOVETAIL_EXPECT_PROFILE_SHA256 === expectedProfile,
+        team.grant && env.DOVETAIL_EXPECT_PROFILE_SHA256 === team.signature,
         "SDK profile changed",
       );
+      env.DOVETAIL_EXPECT_GRANT = team.grant;
+    }
     if (consent) this.#available -= consent.maxMicros;
     this.#busy.add(root);
     try {
@@ -662,7 +741,7 @@ export class DovetailClient {
         env,
         windowsHide: true,
         shell: false,
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "ignore", "ipc"],
       });
       let spawnFailed = false;
       const closed = new Promise<number | null>((resolve) => {
@@ -675,7 +754,10 @@ export class DovetailClient {
       const stop = () => {
         if (child.exitCode !== null || child.signalCode !== null || watchdog)
           return;
-        child.kill("SIGINT");
+        // SIGINT terminates a Windows child immediately. Use Node IPC so the
+        // same CLI can release locks and journal cancellation on all platforms.
+        if (child.connected) child.send("cancel", () => {});
+        else child.kill("SIGINT");
         watchdog = setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null)
             child.kill("SIGKILL");
@@ -686,7 +768,7 @@ export class DovetailClient {
       const validator = new ExecProtocol();
       const decoder = new TextDecoder("utf-8", { fatal: true });
       let pending = "";
-      child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      child.stdin!.on("error", (error: NodeJS.ErrnoException) => {
         if (error.code !== "EPIPE") {
           spawnFailed = true;
           stop();
@@ -694,9 +776,9 @@ export class DovetailClient {
       });
       try {
         signal?.throwIfAborted();
-        child.stdin.end(task);
-        for await (const part of child.stdout) {
-          signal?.throwIfAborted();
+        child.stdin!.end(task);
+        for await (const part of child.stdout!) {
+          if (signal?.aborted) continue;
           pending += decoder.decode(part, { stream: true });
           let end = 0;
           while ((end = pending.indexOf("\n")) >= 0) {
@@ -704,14 +786,18 @@ export class DovetailClient {
             pending = pending.slice(end + 1);
             if (event.type === "run.started")
               requireValid(
-                event.data.root === root &&
+                (!previous ||
+                  (event.sessionId === previous.sessionId &&
+                    event.turnId !== previous.turnId &&
+                    event.data.resumedFrom === previous.turnId)) &&
+                  event.data.root === root &&
                   event.data.permission === permission &&
                   event.data.mode === mode &&
                   event.data.profile === profile,
                 "Unexpected execution policy",
               );
-            await onEvent?.(event);
-            signal?.throwIfAborted();
+            await observe(onEvent, event, signal);
+            if (signal?.aborted) break;
           }
           requireValid(pending.length <= maxLine, "Oversized JSONL record");
         }

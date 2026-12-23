@@ -174,7 +174,17 @@ export function demoAdapter(
   return {
     async *generate(request, signal) {
       signal.throwIfAborted();
-      yield next(request);
+      // Fixture errors are local execution failures. No provider was called.
+      let event: ModelEvent;
+      try {
+        event = next(request);
+      } catch (error) {
+        throw Object.assign(
+          error instanceof Error ? error : Error(String(error)),
+          { code: 1 },
+        );
+      }
+      yield event;
       yield { type: "usage", usage: { input: 0, output: 0 } };
       yield { type: "completed" };
     },

@@ -8,12 +8,13 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { Config, fail, rootOf, stateDir, hash } from "./config.js";
 import { Store, type Session } from "./store/index.js";
+import { executionGrant, restoreExec } from "./exec-resume.js";
 import { Broker } from "./broker.js";
-import { type Mode } from "./core/index.js";
+import { type Goal, type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail adapter install FILE | adapter connect NAME MODEL URL --profile ID\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail adapter install FILE | adapter connect NAME MODEL URL --profile ID\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build|review [--resume SESSION_ID --resume-turn TURN_ID] [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -116,6 +117,8 @@ async function main() {
       ephemeral: bool,
       json: bool,
       last: bool,
+      resume: str,
+      "resume-turn": str,
       continue: bool,
       probe: bool,
       "verify-objective": bool,
@@ -129,6 +132,9 @@ async function main() {
   });
   if (v.continue && command) fail("Use --continue alone");
   const cmd = v.continue ? "resume" : command;
+  const resuming = v.resume !== undefined || v["resume-turn"] !== undefined;
+  if (resuming && (cmd !== "exec" || !v.resume || !v["resume-turn"] || v.ephemeral))
+    fail("Use exec --resume SESSION_ID --resume-turn TURN_ID with persistent state");
   if (v.help || cmd === "help" || v.version) {
     if (json) end(0, usage);
     else console.log(v.version ? "0.1.0" : usage);
@@ -254,16 +260,24 @@ async function main() {
       persistentStore.close();
     }
   }
-  session =
-    cmd === "resume"
-      ? db.resume(v.last ? "--last" : args[0])
-      : db.create(id, mode);
+  if (!resuming)
+    session =
+      cmd === "resume"
+        ? db.resume(v.last ? "--last" : args[0])
+        : db.create(id, mode);
   if (cmd !== "resume" && cmd !== "exec") {
-    db.append(session.id, "limits", limits, turnId);
-    if (budget) db.append(session.id, "budget", budget, turnId);
+    db.append(session!.id, "limits", limits, turnId);
+    if (budget) db.append(session!.id, "budget", budget, turnId);
   }
   if (cmd === "exec") {
     process.once("SIGINT", () => abort.abort());
+    if (process.channel) {
+      process.on("message", (message) => {
+        if (message === "cancel") abort.abort();
+      });
+      process.once("disconnect", () => abort.abort());
+      process.channel.unref();
+    }
     if (!config.trusted || !v.permissions)
       fail("Preconfigure trust and specify --permissions", 3);
     let task = args.join(" ");
@@ -272,6 +286,28 @@ async function main() {
       for await (const s of process.stdin) task += s;
     }
     if (!task.trim()) fail("Task required");
+    const generation = config.trustVersion;
+    if (!generation) fail("Project trust revoked", 3);
+    const grant = executionGrant(config, id, generation);
+    if (process.env.DOVETAIL_EXPECT_GRANT && grant !== process.env.DOVETAIL_EXPECT_GRANT)
+      fail("Team execution grant changed", 3);
+    const policy = hash(JSON.stringify([
+      grant, mode, permission, v.send, budget, v.schema,
+      v["verify-objective"], v["machine-contract"],
+    ]));
+    let restored: Goal | undefined;
+    if (resuming) {
+      // Only bind the writer after validation. A refused attempt must not
+      // append a terminal event to the previous, still resumable turn.
+      const previous = restoreExec(db, v.resume!, v["resume-turn"]!, {
+        policy, profile: id, mode, task,
+        checks: v.check ?? [], constraints: v.constraint ?? [],
+      });
+      session = previous.session;
+      restored = previous.goal;
+    }
+    if (!session) fail("Missing execution session");
+    if (generation !== config.trustVersion) fail("Project trust changed", 3);
     const broker = new Broker(
       config,
       db,
@@ -281,9 +317,14 @@ async function main() {
     );
     attachHooks(config, db, session.id);
     fireHook(db, session.id, "SessionStart", { kind: "exec" });
-    emit("run.started", { root, mode, permission, profile: id });
+    emit("run.started", {
+      root, mode, permission, profile: id, policy, resumedFrom: v["resume-turn"],
+    });
     emit("limits", { ...limits });
-    if (budget) emit("budget", budget);
+    if (budget) {
+      if (resuming) presentEvent("budget", budget);
+      else emit("budget", budget);
+    }
     if (
       mode !== "ask" &&
       (permission !== "custom" || config.settings.custom?.read === "allow")
@@ -296,14 +337,19 @@ async function main() {
     }
     const execStore = db,
       execSession = session.id;
-    const generation = config.trustVersion;
     const out = await run({
       broker,
+      verifyScope: () => {
+        if (generation !== broker.config.trustVersion)
+          fail("Project trust changed during execution", 3);
+      },
       accounting: mode === "build" ? { taskId: turnId } : undefined,
       profile: p,
       profileId: id,
       mode,
-      task,
+      task: restored
+        ? "Continue after rechecking current state. Do not duplicate prior effects.\n" + task
+        : task,
       signal: abort.signal,
       emitStep(result, goal) {
         const {observation,snapshot}=execStore.appendStep(execSession, turnId, result, goal);
@@ -341,7 +387,7 @@ async function main() {
       outputSchema: v.schema ? JSON.parse(v.schema) : undefined,
       verifyObjective: v["verify-objective"],
       machineContract: v["machine-contract"],
-      goal: {
+      goal: restored ?? {
         constraints: v.constraint || [],
         acceptanceChecks: v.check || [],
       },
@@ -358,6 +404,7 @@ async function main() {
     return;
   }
   const { interactive } = await import("./interactive.js");
+  if (!session) fail("Missing session");
   await interactive({
     db,
     session,
@@ -389,10 +436,10 @@ try {
   console.error(msg);
   if (!finished) {
     try {
-      end(code, msg);
+      end(code, msg, code === 130 ? "cancelled" : "blocked");
     } catch {
       db = undefined;
-      end(code, msg);
+      end(code, msg, code === 130 ? "cancelled" : "blocked");
     }
   }
 } finally {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { BudgetError } from "./store/ledger.js";
 import { isAbsolute, relative, sep } from "node:path";
 import type { ExecEvent, ExecOptions, ExecResult } from "./sdk.js";
 
@@ -27,6 +28,14 @@ export type JobReport = {
     | "unknown"
     | "skipped";
   result?: ExecResult;
+  /** Safe for the scheduler log. No observer exceptions or task contents. */
+  reason?:
+    | "consent"
+    | "cancelled"
+    | "dependency"
+    | "evidence"
+    | "execution"
+    | "unknown";
 };
 export type TeamReport = { id: string; ok: boolean; jobs: JobReport[] };
 interface Adapter {
@@ -51,6 +60,8 @@ export async function automate(
   adapter: Adapter,
 ): Promise<TeamReport> {
   const { parallelism, timeoutMs, maxMicros, signal, onEvent } = plan;
+  if (Number.isSafeInteger(maxMicros) && maxMicros > adapter.available)
+    throw new BudgetError("Team budget exceeds client budget");
   ensure(
     range(parallelism, 1, 3) &&
       range(timeoutMs, 1, 3600000) &&
@@ -104,7 +115,8 @@ export async function automate(
     const approved = adapter.prepare(request);
     ensure(approved.trusted(), "Untrusted team project");
     const cap = request.consent?.maxMicros ?? 0;
-    ensure(range(cap, 0, remaining), "Team budget exhausted");
+    if (!range(cap, 0, remaining))
+      throw new BudgetError("Team budget exhausted");
     remaining -= cap;
     return {
       id,
@@ -147,72 +159,82 @@ export async function automate(
     }
   }
   const successful = (name: string) => find(name).report?.state === "verified";
-  async function observe(id: string, event: ExecEvent, signal: AbortSignal) {
-    if (!onEvent) return;
-    signal.throwIfAborted();
-    let stop: () => void;
-    const aborted = new Promise<never>((_, reject) => {
-      stop = () => reject(Error("Observer interrupted"));
-      signal.addEventListener("abort", stop, { once: true });
-    });
+  function authorized(j: Job) {
     try {
-      await Promise.race([aborted, onEvent(id, event)]);
-    } finally {
-      signal.removeEventListener("abort", stop!);
+      return j.trusted();
+    } catch {
+      // Deleted, replaced or expired profiles invalidate the original grant.
+      return false;
     }
   }
-  function prove(j: Job, result: ExecResult) {
+  function failure(j: Job, result: ExecResult): JobReport["reason"] {
+    if (j.signal.aborted) return "cancelled";
+    if (!j.after.every(successful)) return "dependency";
+    if (!authorized(j)) return "consent";
     try {
-      if (!j.trusted()) return false;
       const verify = j.verify;
       const verdict: unknown = verify({
         answer: j.answer,
         result: structuredClone(result),
       });
       if (verdict instanceof Promise) void verdict.catch(() => {});
-      return verdict === true;
+      if (j.signal.aborted) return "cancelled";
+      if (!authorized(j)) return "consent";
+      if (verdict !== true) return "evidence";
     } catch {
-      return false;
+      return "evidence";
     }
   }
   async function run(j: Job): Promise<JobReport> {
     const { id, signal } = j;
-    if (signal.aborted) return { id, state: "cancelled" };
-    if (!j.after.every(successful)) return { id, state: "skipped" };
+    if (signal.aborted) return { id, state: "cancelled", reason: "cancelled" };
+    if (!j.after.every(successful))
+      return { id, state: "skipped", reason: "dependency" };
     try {
-      if (!j.trusted()) return { id, state: "blocked" };
+      if (!authorized(j)) return { id, state: "blocked", reason: "consent" };
       const result = await adapter.exec({
         ...j.request,
         signal,
         onEvent(event) {
           if (event.type === "message.assistant")
             j.answer = String(event.data.content);
-          return observe(id, event, signal);
+          return onEvent?.(id, event);
         },
       });
       if (signal.aborted || result.status === "cancelled")
-        return { id, state: "cancelled", result };
-      if (result.code !== 0) return { id, state: "blocked", result };
+        return { id, state: "cancelled", reason: "cancelled", result };
+      if (result.code !== 0)
+        return {
+          id,
+          state: "blocked",
+          reason: result.code === 3 ? "consent" : "execution",
+          result,
+        };
+      const reason = failure(j, result);
+      if (!reason) return { id, state: "verified", result };
       return {
         id,
-        state: prove(j, result) ? "verified" : "unverified",
+        state: reason === "cancelled" ? "cancelled" : "unverified",
+        reason,
         result,
       };
     } catch {
       // Do not leak credentials, task content or exceptions from observers.
       // A missing receipt is an indeterminate effect. This scheduler never retries.
-      return { id, state: signal.aborted ? "cancelled" : "unknown" };
+      const state = signal.aborted ? "cancelled" : "unknown";
+      return { id, state, reason: state };
     }
   }
   for (;;) {
     // Recheck local witnesses after every wave, including before final delivery.
     for (const j of ordered) {
       const r = j.report;
-      if (
-        r?.state === "verified" &&
-        (!j.after.every(successful) || !prove(j, r.result!))
-      )
-        r.state = "stale";
+      if (r?.state !== "verified") continue;
+      const reason = failure(j, r.result!);
+      if (reason) {
+        r.reason = reason;
+        r.state = reason === "cancelled" ? "cancelled" : "stale";
+      }
     }
     const batch: Job[] = [];
     for (const j of ordered) {

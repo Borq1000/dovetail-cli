@@ -8,6 +8,7 @@ import {
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { parallelRead } from "./parallel-reads.js";
 import {
   evaluate,
   latestChecks,
@@ -203,16 +204,8 @@ function fault(code: number, message: string) {
 // Keep index builders, processes, control tools and extensions out of read
 // batches. The search workers have no shared state. read_file updates an
 // edit witness keyed by normalized workspace path.
-const independentReads = new Set([
-  "read_file",
-  "list_directory",
-  "list_files",
-  "glob",
-  "grep",
-  "search_text",
-]);
 function independent(first: Call, next: Call) {
-  if (!independentReads.has(first.name) || !independentReads.has(next.name))
+  if (!parallelRead(first.name) || !parallelRead(next.name))
     return false;
   if (first.name !== "read_file" || next.name !== "read_file") return true;
   const a = first.arguments.path,
