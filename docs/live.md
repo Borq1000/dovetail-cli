@@ -2,6 +2,8 @@
 
 Обычные тесты не обращаются к облачным моделям. `test/live.e2e.ts` проверяет контракт стенда на управляемом локальном сервере. Его результат не подтверждает качество модели или наличие доступа к ней.
 
+В текущей серии разрешены только OpenAI и локальные серверы без ключа на числовом loopback. Перед платным запуском подготовьте [общий журнал испытаний](eval-budget.md), проверьте предел запроса в тарифе, задайте `EVAL_PREVIOUS_AND_PENDING_USD` и `EVAL_ALLOW_PAID=yes`. Прочие поставщики остаются доступными для локальной проверки протоколов.
+
 ## Перед запуском
 
 1. Соберите проект командами `npm ci` и `npm run build`. Запускайте сценарий из исходного репозитория.
@@ -19,7 +21,7 @@
 $profiles = Join-Path $env:DOVETAIL_HOME 'profiles.json'
 $id = Read-Host 'Profile ID'
 $url = Read-Host 'Exact approved baseURL'
-$currency = Read-Host 'Currency, e.g. EUR'
+$currency = Read-Host 'Currency, USD for OpenAI'
 $cap = Read-Host 'Approved cost limit for this run'
 node scripts/live.mjs --allow-live --profiles $profiles --profile $id --confirm-url $url --max-cost $cap --currency $currency
 ```

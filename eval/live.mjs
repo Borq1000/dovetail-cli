@@ -9,6 +9,7 @@ import { revision } from "../dist/src/evidence.js";
 import { run, workspace } from "./offline.mjs";
 import { sandboxStatus, redact } from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
+import { plan } from "./budget.mjs";
 
 const args = process.argv.slice(2);
 const verifyObjective = args.includes("--verify-objective");
@@ -16,31 +17,36 @@ const [profileFile, profileId, id, count = "1"] = args.filter(
   (arg) => arg !== "--verify-objective",
 );
 const minutes = verifyObjective ? 15 : 8;
-if (!profileFile || !id || !Number.isSafeInteger(+count) || +count < 1)
+if (
+  !profileFile ||
+  !id ||
+  !/^[1-9]\d*$/.test(count) ||
+  !Number.isSafeInteger(+count)
+)
   throw Error(
     "node eval/live.mjs profiles.json PROFILE TASK|all [repetitions]",
   );
-const profile = parseProfiles(
+const { profiles } = parseProfiles(
   JSON.parse(readFileSync(profileFile, "utf8").replace(/^\uFEFF/, "")),
-).profiles[profileId];
-if (!profile) throw Error("Unknown profile");
-const local = ["127.0.0.1", "[::1]", "localhost"].includes(
-  new URL(profile.baseURL).hostname,
 );
-const { EVAL_COST_PER_RUN: cost, EVAL_CURRENCY: currency } = process.env;
-if (
-  !local &&
-  (!(Number(cost) > 0) || !currency || process.env.EVAL_ALLOW_PAID !== "yes")
-)
-  throw Error("Explicit paid opt-in and per-run budget required");
-const isolation = await sandboxStatus();
-if (!isolation.available) throw Error(isolation.reason);
+if (!Object.hasOwn(profiles, profileId)) throw Error("Unknown profile");
+const profile = profiles[profileId];
 const cli = fileURLToPath(new URL("../dist/src/cli.js", import.meta.url));
 const selected =
   id === dogfood.id
     ? [dogfood]
     : tasks.filter((t) => id === "all" || id === t.id);
 if (!selected.length) throw Error("Unknown task");
+const allocation = plan({
+  controller: "live",
+  profiles: [profile],
+  amount: process.env.EVAL_COST_PER_RUN,
+  currency: process.env.EVAL_CURRENCY,
+  runs: selected.length * Number(count),
+});
+const isolation = await sandboxStatus();
+if (!isolation.available) throw Error(isolation.reason);
+const reservation = allocation.reserve();
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const observations = [];
 for (const task of selected)
@@ -86,6 +92,7 @@ for (const task of selected)
       provider: profile.provider,
       model: profile.model,
       started: new Date().toISOString(),
+      reservation,
     };
     try {
       git("init", "-q", "--template=");
@@ -138,7 +145,7 @@ for (const task of selected)
           "--check",
           `append:${task.testFile}=${Buffer.byteLength(task.visible.trimEnd())}:${digest(task.visible.trimEnd())}`,
           "--json",
-          ...(cost ? ["--max-cost", cost, "--currency", currency] : []),
+          ...allocation.args,
           task.prompt +
             " First reproduce the failure on the unchanged tree. After the fix rerun that exact command until it passes. Append your new regression test to " +
             task.testFile +
@@ -187,9 +194,10 @@ for (const task of selected)
       });
       const result = {
         ...gradeResult,
-        kind: local
+        reservation,
+        kind: allocation.local
           ? "loopback, model identity unverified"
-          : "external endpoint",
+          : "OpenAI live",
         id: task.id,
         iteration,
         verifyObjective,

@@ -10,6 +10,7 @@ import { Store } from "../dist/src/store/index.js";
 import { Broker } from "../dist/src/broker.js";
 import { run } from "../dist/src/runner.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
+import { plan } from "./budget.mjs";
 import {
   runProcess,
   sandboxStatus,
@@ -23,8 +24,8 @@ if (
   !b ||
   !review ||
   !approvedUrl ||
-  !/^\d+(?:\.\d{1,6})?$/.test(amount) ||
-  !(Number(amount) > 0) ||
+  !amount ||
+  process.argv.length !== 8 ||
   process.env.EVAL_ALLOW_PAID !== "yes"
 )
   throw Error(
@@ -33,17 +34,19 @@ if (
 const { profiles } = parseProfiles(
   JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")),
 );
-for (const name of [a, b, review]) {
-  const p = profiles[name];
-  if (
-    !Object.hasOwn(profiles, name) ||
-    p.baseURL !== approvedUrl ||
-    p.tariff?.currency !== "USD" ||
-    !p.tariff.version ||
-    !p.tariff.source
-  )
-    throw Error("Need approved URL and versioned USD tariffs for all profiles");
-}
+const allocation = plan({
+  controller: "compare",
+  profiles: [a, b, review].map((name) => {
+    if (
+      !Object.hasOwn(profiles, name) ||
+      profiles[name].baseURL !== approvedUrl
+    )
+      throw Error("Need the exact approved URL for all profiles");
+    return profiles[name];
+  }),
+  amount,
+  currency: "USD",
+});
 const signal = AbortSignal.timeout(900000);
 const sandbox = await sandboxStatus(signal);
 if (!sandbox.available) throw Error(sandbox.reason);
@@ -51,7 +54,7 @@ const task = tasks.find((t) => t.id === "py-import");
 const { dir: root, parent, tests, clean } = workspace(task);
 const home = join(parent, "profile");
 fs.mkdirSync(home, { mode: 0o700 });
-const budget = { currency: "USD", maxCost: Number(amount) };
+const { budget } = allocation;
 const report = {
   started: new Date().toISOString(),
   task: task.id,
@@ -163,6 +166,7 @@ try {
     !report.before.output.includes("AssertionError")
   )
     throw Error("Invalid baseline");
+  report.reservation = allocation.reserve();
   await compare({
     root,
     home,

@@ -11,36 +11,23 @@ import { verify } from "./check-v2.mjs";
 import { revision } from "../dist/src/evidence.js";
 import { sandboxStatus } from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
+import { plan } from "./budget.mjs";
 
 const [taskId, profileFile, profileId] = process.argv.slice(2);
 const task = [...tasks, dogfood, ...extended].find((t) => t.id === taskId);
 if (!task || !profileFile || !profileId || process.argv.length !== 5)
   throw Error("node eval/suite-v2.mjs TASK FILE PROFILE");
-const profile = parseProfiles(
+const { profiles } = parseProfiles(
   JSON.parse(readFileSync(profileFile, "utf8").replace(/^\uFEFF/, "")),
-).profiles[profileId];
-if (!profile) throw Error("Unknown profile");
-const base = new URL(profile.baseURL);
-const local = base.hostname === "127.0.0.1" || base.hostname === "[::1]";
-const maxCost = Number(process.env.EVAL_COST_PER_RUN);
-const previous = Number(process.env.EVAL_PREVIOUS_AND_PENDING_USD);
-if (local) {
-  if (process.env.EVAL_ALLOW_LOCAL !== "yes" || profile.apiKeyEnv)
-    throw Error("Explicit local opt-in and keyless loopback profile required");
-} else if (
-  base.href.replace(/\/$/, "") !== "https://api.openai.com/v1" ||
-  profile.provider !== "openai" ||
-  process.env.EVAL_ALLOW_PAID !== "yes" ||
-  !profile.tariff ||
-  profile.tariff.currency !== "USD" ||
-  !profile.apiKeyEnv ||
-  !process.env[profile.apiKeyEnv] ||
-  !(maxCost > 0 && previous >= 1.25161 && maxCost + previous <= 20)
-) {
-  throw Error(
-    "OpenAI requires explicit consent, USD tariff, key via environment, cost cap and previous+pending accounting within USD 20",
-  );
-}
+);
+if (!Object.hasOwn(profiles, profileId)) throw Error("Unknown profile");
+const profile = profiles[profileId];
+const allocation = plan({
+  controller: "suite-v2",
+  profiles: [profile],
+  amount: process.env.EVAL_COST_PER_RUN,
+  currency: process.env.EVAL_CURRENCY ?? "USD",
+});
 const isolation = await sandboxStatus();
 if (!isolation.available) throw Error(isolation.reason);
 const cli = fileURLToPath(new URL("../dist/src/cli.js", import.meta.url));
@@ -103,6 +90,7 @@ try {
   if (!before.valid)
     throw Error("Baseline did not reproduce a real assertion failure");
   localCommand(["node", cli, "trust", "--root", dir]);
+  const reservation = allocation.reserve();
   const start = Date.now();
   const result = run(
     [
@@ -129,7 +117,7 @@ try {
       "--check",
       `append:${task.testFile}=${Buffer.byteLength(task.visible.trimEnd())}:${sha(task.visible.trimEnd())}`,
       "--json",
-      ...(local ? [] : ["--max-cost", String(maxCost), "--currency", "USD"]),
+      ...allocation.args,
       task.prompt +
         " First reproduce the failure on the unchanged tree. After the fix rerun that exact command until it passes. Add the regression test by appending to " +
         task.testFile +
@@ -151,7 +139,10 @@ try {
     .map((e) => e.data);
   const final = last.data;
   const record = {
-    kind: local ? "loopback, model identity unverified" : "OpenAI live",
+    kind: allocation.local
+      ? "loopback, model identity unverified"
+      : "OpenAI live",
+    reservation,
     id: task.id,
     model: profile.model,
     profileId,

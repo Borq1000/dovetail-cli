@@ -9,6 +9,7 @@ import { Store } from "../dist/src/store/index.js";
 import { revision } from "../dist/src/evidence.js";
 import { Config } from "../dist/src/config.js";
 import { run, meteredProbe } from "../dist/src/runner.js";
+import { plan } from "../eval/budget.mjs";
 
 const str = { type: "string" };
 const { values: v } = parseArgs({
@@ -22,7 +23,6 @@ const { values: v } = parseArgs({
   },
 });
 const maxCost = Number(v["max-cost"]);
-const budget = { currency: v.currency, maxCost };
 if (
   !v["allow-live"] ||
   !v.profiles ||
@@ -53,6 +53,13 @@ if (p.apiKeyEnv && !process.env[p.apiKeyEnv])
 if (p.provider === "ollama" && process.env.OLLAMA_NO_CLOUD !== "1")
   throw Error("Disable Ollama cloud and isolate networking before the run");
 
+const allocation = plan({
+  controller: "probe",
+  profiles: [p],
+  amount: v["max-cost"],
+  currency: v.currency,
+});
+const budget = allocation.budget ?? { currency: v.currency, maxCost };
 const adapter = createAdapter(p);
 const folder = mkdtempSync(join(tmpdir(), "dovetail-live-"));
 const root = join(folder, "repo"),
@@ -146,6 +153,7 @@ try {
   if (report.before.exitCode !== 1) throw Error("Invalid baseline");
   if (!maxCost && (p.tariff.input > 0 || p.tariff.output > 0))
     throw Error("Nonzero budget required for priced probe");
+  report.reservation = allocation.reserve();
   const listed = await adapter.listModels(signal);
   report.listed = listed.some((m) => m.id === p.model);
   if (!report.listed) throw Error("Requested model not in catalogue");

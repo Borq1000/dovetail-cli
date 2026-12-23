@@ -12,6 +12,7 @@ npm run build
 npm run eval:offline
 $env:DOVETAIL_SANDBOX_IMAGE='python:3.11-slim'
 $env:EVAL_KEEP='yes'
+$env:EVAL_ALLOW_LOCAL='yes'
 node eval/live.mjs "$env:LOCALAPPDATA\Dovetail\profiles.json" local py-cache 2
 ~~~
 
@@ -85,7 +86,7 @@ node eval/live.mjs "$env:LOCALAPPDATA\Dovetail\profiles.json" local py-cache --v
 
 ### Воспроизведение с согласованным бюджетом
 
-В примере FILE указывает на локальную конфигурацию, wide и mini обозначают профили с точными ID моделей и тарифами. Настройте образ и SDK для выбранного языка. Для сравнения проверяется адрес назначения. Каждая команда может расходовать средства.
+В примере FILE указывает на локальную конфигурацию, wide и mini обозначают профили с точными ID моделей и тарифами. Настройте образ и SDK для выбранного языка. Каждая команда может расходовать средства. Сначала подготовьте [общий журнал испытаний](eval-budget.md), задайте проверенную внешнюю сумму `EVAL_PREVIOUS_AND_PENDING_USD` и действующие пределы запросов. Платные запуски разрешены только на утверждённом адресе OpenAI.
 
 ~~~powershell
 $env:EVAL_ALLOW_PAID='yes'
