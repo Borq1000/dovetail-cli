@@ -111,9 +111,9 @@ export function gitBytes(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOBUFS")
       throw new OutputLimit("Git output exceeds 2 MiB. Narrow the request.");
-    throw Error(
-      "Git unavailable, invalid revision, timeout or excessive output",
-    );
+    if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT")
+      throw Error("Git timed out. Check repository load and retry.");
+    throw Error("Git unavailable or invalid repository or revision");
   }
 }
 

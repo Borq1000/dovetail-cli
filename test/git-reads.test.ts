@@ -296,3 +296,20 @@ test("F174 full IDs and subjects match Git across 34 commits including a filtere
   assert.throws(() => files.read("git_show", { commit: "--output=forbidden" }));
   assert.deepEqual(index(), before);
 });
+
+test("F291 a failed Git read is distinct from an empty diff and never returns stderr", (t) => {
+  const { files, write, git } = project(t);
+  write("value.ts", "before");
+  git("add", "value.ts");
+  git("commit", "-qm", "base");
+  assert.equal(files.reviewDiff("value.ts"), "");
+  write("value.ts", "after");
+  const path = process.env.PATH;
+  try {
+    process.env.PATH = "";
+    assert.throws(() => files.reviewDiff("value.ts"), /^Error: Git unavailable/);
+  } finally {
+    process.env.PATH = path;
+  }
+  assert.match(files.reviewDiff("value.ts"), /\+after/);
+});

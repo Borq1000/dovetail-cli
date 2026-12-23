@@ -783,11 +783,9 @@ export class FileTools {
   reviewDiff(path?: string) {
     const diff = this.diff(path);
     if (diff) return diff;
-    try {
-      return this.read("git_diff", path ? { path } : {});
-    } catch {
-      return "";
-    }
+    // An empty review means a successful Git read with no visible changes.
+    // Preserve sanitized transport, scope and output errors for the operator.
+    return this.read("git_diff", path ? { path } : {});
   }
   async impact(options: {
     status?: string;
