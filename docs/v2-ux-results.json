@@ -142,8 +142,8 @@
   "F036": [
     "Частично",
     "Team.send, Channel.take и Channel.settle сохраняют и подтверждают адресные инструкции, /tell и /agent all доступны во время работы",
-    "test/agent-open.e2e.ts, test/mailbox.test.ts, test/hierarchy.e2e.ts, scripts/team-conpty.py",
-    "В двухадресном ConPTY уточнение попало в 4 из 6 запросов. Изменённый ключ или политика исполнителя блокирует пересылку старой почты",
+    "test/agent-open.e2e.ts, test/mailbox.test.ts, test/hierarchy.e2e.ts, scripts/team-conpty.py, test/mail_conpty.py",
+    "В двухадресном ConPTY уточнение попало в 4 из 6 запросов. При разрыве в группе из трёх агентов сохранена одна квитанция accepted после повтора. Отзыв остановил дальнейшую передачу.",
     "Проверено на локальном API. Граница гарантии доставки проходит по завершённому запросу"
   ],
   "F037": [

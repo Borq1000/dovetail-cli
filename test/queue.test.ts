@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { Store } from "../src/store/index.js";
 import { runAgent, demoTool } from "../src/core/index.js";
 import { revision } from "../src/evidence.js";
@@ -22,9 +22,16 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
   let q = new GoalQueue(db, id);
   const a = q.add("a", ["no changes"], ["lint"]);
   const b = JSON.parse(q.command("add исправить тест"));
+  const c = JSON.parse(q.command("add проверить документацию"));
   assert.equal(q.next()?.id, a.id);
+  q.command("priority " + c.id + " 3");
+  assert.equal(q.next()?.id, c.id);
   q.command("priority " + b.id + " 3");
   assert.equal(q.next()?.id, b.id);
+  assert.deepEqual(
+    q.list().map((t) => t.id),
+    [b.id, c.id, a.id],
+  );
   q.command("constraint " + b.id + " сохранить API");
   q.command("check " + b.id + " node --test");
   q.command("start " + b.id);
@@ -40,6 +47,10 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
     constraints: ["сохранить API"],
     acceptanceChecks: ["node --test"],
   });
+  assert.deepEqual(
+    q.list().map((t) => t.id),
+    [b.id, c.id, a.id],
+  );
   assert.throws(() => q.finish(a.id, true), /active/);
   q.finish(b.id, false);
   assert.equal(q.next()?.id, b.id);
@@ -90,7 +101,19 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
   q.approve(item.id, result.receipt!.attemptId, revision(root));
   assert.equal(JSON.parse(q.command("done " + b.id)).state, "completed");
   assert.throws(() => q.command("check " + b.id + " extra"), /closed/);
+  assert.equal(q.next()?.id, c.id);
+  q.command("start " + c.id);
+  assert.throws(() => q.finish(c.id, out), /evidence/);
+  assert.throws(
+    () => q.approve(c.id, result.receipt!.attemptId, revision(root)),
+    /stale/,
+  );
+  assert.throws(() => q.command("done " + c.id), /evidence/);
+  q.command("cancel " + c.id);
+  assert.equal(q.next()?.id, a.id);
   q.command("cancel " + a.id);
+  writeFileSync(join(root, "other.txt"), "new revision");
+  assert.throws(() => q.command("done " + b.id), /evidence/);
   assert.equal(q.next(), undefined);
   assert.throws(() => q.command("start " + a.id), /closed/);
 });

@@ -37,9 +37,9 @@
   "F234": [
     "Частично",
     "src/obligations.ts criteria и evaluate, src/queue.ts GoalQueue.approve",
-    "test/obligations.test.ts, test/core.test.ts, scripts/goal-check.mjs",
-    "Проверены точный файл, обязательные команды, совокупность условий, ручное согласие и изменение ревизии. Один smoke не закрыл произвольную цель.",
-    "Автоматический разбор точного артефакта узок. Смысловую связь произвольной команды с задачей детерминированно не доказывает."
+    "test/obligations.test.ts, test/core.test.ts, test/integration-v2.e2e.ts, scripts/goal-check.mjs",
+    "Правка README с зелёным тестом не закрыла создание авторизации. Два объединённых изменения и три машинных условия потребовали явной приёмки свободной цели после 101101 независимых сравнений",
+    "Узкий разбор точного артефакта. За достаточность критериев в exec --machine-contract отвечает оператор"
   ],
   "F235": [
     "Частично",
@@ -142,8 +142,8 @@
   "F249": [
     "Полностью",
     "src/interactive.ts dispatch и startQueued, src/queue.ts GoalQueue.command, next и list",
-    "test/queue.test.ts, test/commands.e2e.ts, scripts/goal-check.mjs",
-    "Доказаны порядок по приоритету и FIFO при равенстве, запуск, отмена, восстановление, отказ /tasks done при потерянном доказательстве.",
+    "test/queue.test.ts, test/commands.e2e.ts, test/metrics.test.ts, test/obligations.test.ts, scripts/goal-check.mjs",
+    "Три задачи двух приоритетов открыты заново. Сверены FIFO, выбор следующей, ограничения, проверка и отмена. Попытки принять чужое доказательство или закрыть задачу после изменения файлов отклонены",
     "Зависимости и назначение специалистам ведутся на отдельной доске."
   ],
   "F250": [
