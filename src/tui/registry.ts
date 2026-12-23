@@ -23,9 +23,15 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["profile", "[favorite on|off]", "Параметры модели", "Show model settings"],
   [
     "permissions",
-    "[read-only|ask|workspace|custom]",
+    "[read-only|ask|accept-edits|auto|workspace|custom]",
     "Изменить политику",
     "Set permission policy",
+  ],
+  [
+    "approvals",
+    "[revoke ID|all]",
+    "Просмотр и отзыв правил",
+    "Inspect and revoke grants",
   ],
   ["trust", "[on|off]", "Доверие к папке", "Manage directory trust"],
   ["sandbox", "", "Границы изоляции", "Show isolation limits"],

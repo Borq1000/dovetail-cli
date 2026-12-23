@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Store } from "../store/index.js";
 
-type Receipt = "queued" | "delivered" | "dispatched" | "accepted";
+type Receipt = "queued" | "delivered" | "dispatched" | "accepted" | "cancelled";
 type Envelope = {
   id: string;
   from: string;
@@ -89,7 +89,8 @@ export class Team {
     const items: Envelope[] = [];
     for (const recipient of addresses) {
       const profile = this.members.get(recipient)?.profile;
-      if (!profile) throw Error("Unknown recipient " + recipient);
+      if (!profile || !this.active.has(recipient))
+        throw Error("Unknown recipient " + recipient);
       const id = key + "@" + recipient;
       const existing = this.messages.get(id);
       if (existing) {
@@ -115,8 +116,17 @@ export class Team {
   }
   inbox(to?: string) {
     return [...this.messages.values()].filter(
-      (m) => m.state !== "accepted" && (!to || m.to === to),
+      (m) =>
+        m.state !== "accepted" &&
+        m.state !== "cancelled" &&
+        (!to || m.to === to),
     );
+  }
+  cancel(id: string) {
+    const mail = this.messages.get(id);
+    if (!mail || !this.inbox().includes(mail) || this.active.has(mail.to))
+      throw Error("Choose an undelivered message of an inactive agent");
+    this.receipt([mail], "cancelled");
   }
   receipt(batch: Envelope[], state: Receipt) {
     if (!batch.length) return;
@@ -206,19 +216,22 @@ export class Channel {
     this.abort.abort();
     this.hold?.release();
   }
-  async ready() {
+  async ready(deadline?: AbortSignal) {
+    const signal = deadline
+      ? AbortSignal.any([this.signal, deadline])
+      : this.signal;
     while (this.hold) {
-      this.signal.throwIfAborted();
+      signal.throwIfAborted();
       this.member.state = "paused";
       const hold = this.hold;
-      this.signal.addEventListener("abort", hold.release, { once: true });
+      signal.addEventListener("abort", hold.release, { once: true });
       try {
         await hold.wait;
       } finally {
-        this.signal.removeEventListener("abort", hold.release);
+        signal.removeEventListener("abort", hold.release);
       }
     }
-    this.signal.throwIfAborted();
+    signal.throwIfAborted();
   }
   pending() {
     return this.team.inbox(this.member.id).some((m) => !this.batch.includes(m));

@@ -227,6 +227,37 @@ export class Terminal {
     const p = this.pending;
     if (!p) return;
     const text = this.buffer.text;
+    if (!cancel && !p.secret && !p.editor && !this.buffer.pasted) {
+      const command = text.trim();
+      if (
+        /^\/(trust off|agent .+ stop|stop|pause|goal stop|goal pause)$/.test(
+          command,
+        )
+      ) {
+        try {
+          if (
+            command.endsWith("pause") ||
+            (command.endsWith("stop") && !command.startsWith("/agent "))
+          ) {
+            this.active?.abort(command.split(/[/ ]/).at(-1));
+          } else if (!this.options.control?.(command))
+            throw Error("Command not available");
+          cancel = true;
+        } catch (e) {
+          this.write(String(e));
+          return;
+        }
+      } else if (
+        /y один|\[y\/N\]/i.test(p.label) &&
+        command &&
+        !/^(?:y|yes|да|нет|no|n|workspace|edit|(?:task|session|project)(?: .*)?)$/i.test(
+          command,
+        )
+      ) {
+        this.write("Не отправлено • введите y или n. Esc отменяет вопрос.");
+        return;
+      }
+    }
     this.pending = undefined;
     this.buffer = p.saved;
     if (cancel) p.reject(new DOMException("Cancelled", "AbortError"));

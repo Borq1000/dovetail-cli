@@ -131,7 +131,8 @@ export async function interactive(o: Options) {
         if (!who) show(team.inbox());
         else {
           writer();
-          team.send(who, action);
+          if (who === "cancel") team.cancel(action);
+          else team.send(who, action);
         }
         return true;
       case "agent": {
@@ -673,7 +674,9 @@ export async function interactive(o: Options) {
         goal,
         limits,
         budget,
-        context: [context(goal?.queueId).text, extra].filter(Boolean).join("\n"),
+        context: [context(goal?.queueId).text, extra]
+          .filter(Boolean)
+          .join("\n"),
       });
     } finally {
       if (implicit && goal?.queueId) {
@@ -890,7 +893,7 @@ export async function interactive(o: Options) {
           (arg === "on" && (await approve("Доверять каталогу " + root + "?")))
         ) {
           c.trust(arg === "on");
-          if(arg==="off")db.knowledge.revoke();
+          if (arg === "off") db.knowledge.revoke();
           await reset(s);
         } else status();
         break;
@@ -1137,14 +1140,12 @@ export async function interactive(o: Options) {
               String(e.data.content).toLowerCase().includes(query),
           );
         show(
-          matches
-            .slice(-100)
-            .map((e) => ({
-              seq: e.seq,
-              time: e.time,
-              role: e.type,
-              text: e.data.content,
-            })),
+          matches.slice(-100).map((e) => ({
+            seq: e.seq,
+            time: e.time,
+            role: e.type,
+            text: e.data.content,
+          })),
         );
         break;
       }
@@ -1204,7 +1205,8 @@ export async function interactive(o: Options) {
                 root,
                 sessions: sessions.map((item) => item.id),
                 unresolved: db.outstanding(),
-                memory: db.memory().length, notes:db.knowledge.count(),
+                memory: db.memory().length,
+                notes: db.knowledge.count(),
                 paths,
                 action:
                   "Delete project history, memory and trust. Local backups remain.",
@@ -1242,11 +1244,20 @@ export async function interactive(o: Options) {
           if (["read-only", "custom"].includes(broker.permission))
             fail("Export to disk disabled by policy", 3);
           const path = safePath(root, arg, true);
-          if (await approve(path + " " + estimate(text) + " bytes"))
-            fs.writeFileSync(safePath(root, arg, true), text, {
-              flag: "wx",
-              mode: 0o600,
+          writer();
+          db.assertResolved();
+          if (await approve(path + " " + estimate(text) + " bytes")) {
+            signal.throwIfAborted();
+            trusted();
+            await broker.effect({ name: "export", paths: [arg] }, async () => {
+              trusted();
+              fs.writeFileSync(safePath(root, arg, true), text, {
+                flag: "wx",
+                mode: 0o600,
+              });
+              return { bytes: estimate(text) };
             });
+          }
         }
         break;
       }
@@ -1972,7 +1983,8 @@ export async function interactive(o: Options) {
           await broker.effect({ name: "merge", ...receipt }, async () => {
             signal.throwIfAborted();
             trusted();
-            if (c.trustVersion !== granted) fail("Worker permission revoked", 3);
+            if (c.trustVersion !== granted)
+              fail("Worker permission revoked", 3);
             const effect = patch.apply();
             transferred = true;
             return effect;

@@ -7,7 +7,13 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (...path) =>
   readFileSync(join(root, ...path), "utf8").replace(/\r\n/g, "\n");
 const lock = JSON.parse(read("package-lock.json"));
-const allowed = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause"]);
+const allowed = new Set([
+  "Apache-2.0",
+  "MIT",
+  "ISC",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+]);
 const counts = {};
 const entries = [];
 for (const dir of Object.keys(lock.packages).sort()) {
@@ -30,7 +36,9 @@ for (const dir of Object.keys(lock.packages).sort()) {
     .filter(
       (f) =>
         f.isFile() &&
-        /^(licen[sc]e|copying|notice|copyright)([._-]|$)/i.test(f.name),
+        /^(licen[sc]e|copying|notice|copyright|thirdpartynotice(?:s|text))([._-]|$)/i.test(
+          f.name,
+        ),
     )
     .map((f) =>
       join(f.parentPath, f.name)
@@ -39,13 +47,25 @@ for (const dir of Object.keys(lock.packages).sort()) {
     )
     .filter((f) => !f.includes("node_modules/"))
     .sort();
+  // npm omits this notice. Vendored from the gitHead published for saxes@6.0.0
+  // https://github.com/lddubeau/saxes/blob/211fa0ebec9b628affc09219199639887174bfc3/LICENSE
+  if (name === "saxes" && pkg.version === "6.0.0" && !notices.length)
+    notices.push("saxes-6.0.0.txt");
   assert(notices.length, "Missing license for " + name);
   const text = notices
-    .map((file) => [file, read(dir, file).trimEnd()].join("\n\n"))
+    .map((file) =>
+      [
+        file,
+        (file === "saxes-6.0.0.txt"
+          ? read("docs", "licenses", file)
+          : read(dir, file)
+        ).trimEnd(),
+      ].join("\n\n"),
+    )
     .join("\n\n");
   assert(/copyright/i.test(text), "Review copyright for " + name);
   assert(
-    /permission is hereby granted|permission to use|redistribution and use/i.test(
+    /Apache License|permission is hereby granted|permission to use|redistribution and use/i.test(
       text,
     ),
     "Review notice for " + name,

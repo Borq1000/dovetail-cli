@@ -479,6 +479,22 @@ export class Store {
   ): Event {
     return this.transaction(() => this.record(id, type, data, turnId));
   }
+  private assertMailHandled(id: string) {
+    const pending = new Set<string>();
+    for (const { type, data } of this.runtimeEvents(id)) {
+      if (type === "runtime.mail")
+        for (const entry of data.items) pending.add(entry.id);
+      if (
+        type === "runtime.receipt" &&
+        ["accepted", "cancelled"].includes(data.state)
+      )
+        for (const key of data.ids) pending.delete(key);
+    }
+    if (pending.size)
+      throw Error(
+        "Unconfirmed instructions in " + id + " • /mail, /mail cancel ID",
+      );
+  }
   runtimeEvents(id: string): Event[] {
     const session = this.get(id);
     return this.db
@@ -506,6 +522,8 @@ export class Store {
     return this.transaction(() => {
       if (this.unknown(id).length)
         throw Error("Resolve incomplete effects first");
+      this.assertResolved();
+      this.assertMailHandled(id);
       const { seq } = this.record(
         id,
         "context.reset",
@@ -696,7 +714,7 @@ export class Store {
       id,
       ...Object.fromEntries(counts),
       unresolved: this.unknown(id),
-      notes:this.knowledge.count(id),
+      notes: this.knowledge.count(id),
       sharedAccounting: linked
         ? "retain anonymized usage for linked sessions"
         : "delete",
@@ -705,6 +723,7 @@ export class Store {
   forget(id: string) {
     this.transaction(() => {
       this.get(id, true);
+      this.assertMailHandled(id);
       this.assertIdle(id);
       if (this.unknown(id).length)
         throw Error(
@@ -750,6 +769,7 @@ export class Store {
     this.transaction(() => {
       if (this.inFlight.size || this.list().some((s) => s.readOnly))
         throw Error("Workspace in use");
+      for (const row of this.list()) this.assertMailHandled(row.id);
       this.assertResolved();
       if (
         this.db

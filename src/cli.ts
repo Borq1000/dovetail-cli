@@ -11,7 +11,7 @@ import { type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -156,6 +156,10 @@ async function main() {
   if (cmd === "trust" || cmd === "untrust") {
     if (!v.root) fail("Specify --root DIR");
     config.trust(cmd === "trust");
+    if (cmd === "untrust") {
+      db = new Store(root, home);
+      db.knowledge.revoke();
+    }
     console.log(cmd, root);
     return;
   }
@@ -166,7 +170,14 @@ async function main() {
     permission = (v.permissions || "ask") as Permission;
   if (
     !["ask", "build", "plan", "review"].includes(mode) ||
-    !["workspace", "ask", "custom", "read-only"].includes(permission) ||
+    ![
+      "workspace",
+      "ask",
+      "accept-edits",
+      "auto",
+      "custom",
+      "read-only",
+    ].includes(permission) ||
     (v.send && !["prompt", "context", "workspace"].includes(v.send))
   )
     fail(usage);
@@ -205,6 +216,14 @@ async function main() {
   if (cmd === "sessions") {
     console.log(JSON.stringify(db.search(args.join(" ")), null, 2));
     return;
+  }
+  if (v.ephemeral) {
+    const persistentStore = new Store(root, persistent);
+    try {
+      persistentStore.assertResolved();
+    } finally {
+      persistentStore.close();
+    }
   }
   session =
     cmd === "resume"

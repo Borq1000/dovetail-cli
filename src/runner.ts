@@ -117,8 +117,8 @@ async function runInner(o: Run) {
   );
   const reservations = new Map<string, string>();
   const accounting: Attribution = {
-    agentId: broker.id,
-    attemptId: randomUUID(),
+    agentId: o.channel?.member.id ?? broker.id,
+    attemptId: o.channel?.member.attempt ?? randomUUID(),
     role: mode,
     taskId: (o.goal as Goal & { queueId?: string })?.queueId ?? randomUUID(),
     ...o.accounting,
@@ -184,7 +184,7 @@ async function runInner(o: Run) {
       : [],
     maxOutputTokens: outputOf(p),
     async prepare(request, stepId, signal) {
-      await o.channel?.ready();
+      await o.channel?.ready(signal);
       verifyGrant();
       if (!p || !adapter) {
         o.channel?.dispatch();
@@ -319,7 +319,7 @@ async function runInner(o: Run) {
       }
     },
     async execute(call, signal, waiting) {
-      await o.channel?.ready();
+      await o.channel?.ready(signal);
       if (o.channel?.pending())
         return {
           ok: false,
