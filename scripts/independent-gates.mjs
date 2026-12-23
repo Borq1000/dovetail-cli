@@ -44,6 +44,13 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "F044 two authors, integration and root replay under accept-edits",
+    "F045 two authors, integration and root replay under auto",
+    "F044 protected worker deletion revoke",
+    "F045 protected worker deletion revoke",
+    "F045 auto levels",
+    "F048 custom author transfers only a tested scoped edit",
+    "F048 custom author retry rechecks role",
     "F047 settings reject impossible specialist names",
     ...["approve","decline","replace-settings","unlisted-tool"].map(
       result => "F047 custom team from lead planning to scoped review • " + result,
@@ -114,6 +121,8 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F143 F305 real CLI event",
+    "F305 first hook delivery releases",
     "F154 a later failed /test on identical bytes",
     "F154 the journal rejects a cached approval",
     "F154 a failed operation vetoes approval",
@@ -150,6 +159,13 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "F027 plain prompt reports the new queue",
+    "F028 only a matching blocked lease",
+    "F031/F034 a shared ID prefix",
+    "F033 diff panel links",
+    "F035 restored proposal keeps",
+    "F037 failed persistence at the pause boundary",
+    "F038 a lost resume commit",
     "F023 F024 recover a lost usage checkpoint",
     "F005 F083 two authors keep distinct routes",
     "N02 coordinator allocation blocks one worker before dispatch: timeout",
@@ -211,6 +227,8 @@ const mandatory = {
     "G01/G06 re-trusting a replacement",
   ],
   G07: [
+    "F077 F274 exact catalog selection",
+    "F094 F126 F185 F297 ordered cropped pair",
     "F092 F096 main and routed reviewers negotiate separately",
     "F092 malformed or ambiguous calls",
     "F096 explicit unknowns",
@@ -285,6 +303,8 @@ const mandatory = {
     "G10 ordered patch tracks",
   ],
   G11: [
+    "F099 F101 malformed catalogue blocks dispatch",
+    "F102 reviewed and withheld long results reach the model",
     "F116 fresh process can reopen",
     "F116 additional Windows directory ACE",
     "F116 Windows refuses to persist",
@@ -344,6 +364,19 @@ const mandatory = {
   ],
 };
 const suites = [
+  "risk",
+  "revpolicy53",
+  "team54",
+  "patch52",
+  "approval51",
+  "activity51",
+  "pause51",
+  "catalog52",
+  "diff52",
+  "lsp52",
+  "mentions52",
+  "paste52",
+  "workflow52",
   "sdk",
   "store-start",
   "store-migration",
@@ -463,6 +496,10 @@ const suites = [
       "live",
       "scoped-worker",
       "scoped-author51",
+      "revauthors51",
+      "mcpinterop51",
+      "catalog52",
+      "workflow52",
       "custom50",
       "customreview50",
       "mail-restart",
@@ -472,6 +509,7 @@ const suites = [
       "integration-v2",
       "agent-open",
       "cost-qa",
+      "usage53",
       "hierarchy",
       "memory-handoff",
       "orchestration",
@@ -608,6 +646,30 @@ for (const variant of ["default", "both", "supersede"]) {
       error: String(error).slice(0, 480),
     });
     report.gates.G04.push("N06 " + variant);
+  }
+}
+report.terminalChecks = {};
+for (const [gate, suite, markers] of [
+  ["G04", "team54", ["PASS F040 ConPTY"]],
+  ["G04", "approval51", ["PASS F027", "PASS F028"]],
+  ["G04", "activity51", ["PASS F031", "PASS F032 two live processes", "PASS F034", "PASS F032 rejected"]],
+  ["G04", "pause51", ["PASS F037/F038"]],
+  ["G04", "diff52", ["PASS F033", "PASS F035"]],
+  ["G04", "mention52", ["PASS F280", "5 HTTP requests"]],
+  ["G04", "paste52", ["PASS ConPTY", "264016 bytes"]],
+  ["G07", "vision", ["PASS ConPTY /image"]],
+]) {
+  const name = suite + " ConPTY";
+  try {
+    const output = execFileSync(
+      "python", ["-B", "-X", "utf8", "test/" + suite + "_conpty.py"],
+      { timeout: 180000, windowsHide: true, encoding: "utf8" },
+    );
+    for (const marker of markers) assert(output.includes(marker), "Missing " + marker);
+    report.terminalChecks[suite] = markers;
+  } catch (error) {
+    report.failures.push({name, error: String(error).slice(0,480)});
+    report.gates[gate].push(name);
   }
 }
 report.elapsedMs = Date.now() - before;
