@@ -126,7 +126,8 @@ export async function run(o: Run) {
     status = result.status;
     // A denied worker gets no final model turn. Report the Broker's reason
     // to the roster and candidate preview, never a provisional model claim.
-    if (channel && result.projectDenial) result.answer = result.next;
+    if (channel && (result.projectDenial || result.processDenial))
+      result.answer = result.next;
     channel?.finish(result.status, result.answer);
     return result;
   } catch (error) {

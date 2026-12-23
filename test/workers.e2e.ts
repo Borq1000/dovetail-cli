@@ -138,7 +138,7 @@ for (const isolated of [false, true])
   test(
     isolated
       ? "A22/A18 isolated CLI /compare verifies selected candidate and delegates independent review"
-      : "G09 A22/A18 blocked host tests leave only drafts before independent review",
+      : "F046 G09 A22/A18 blocked host tests leave only drafts before independent review",
     {
       skip:
         isolated && !process.env.DOVETAIL_WORKER_TEST_IMAGE
@@ -148,7 +148,7 @@ for (const isolated of [false, true])
     (t) => runComparison(t, isolated),
   );
 test(
-  "F057 /compare asks the parent for both worker tests, integration and checkout (A22 two passing alternatives)",
+  "F057 /compare replays identical test and build commands under separate worker and checkout rules (A22)",
   { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
   (t) => runComparison(t, true, true),
 );
@@ -158,6 +158,11 @@ test(
   (t) => runComparison(t, true, true, true),
 );
 async function runComparison(t: TestContext, isolated: boolean, promptTests = false, ask = false) {
+  // The chosen author runs the same suite through two registered tools.
+  // Both need approval in a private tree. Only test needs it in the checkout.
+  const mixed = promptTests && !ask;
+  const suite = { executable: "node", argv: ["--test", "sum.test.cjs"] };
+  const classes = mixed ? ["test", "build"] : ["test"];
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dovetail authors ")),
   );
@@ -304,7 +309,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
           });
         }
       } else if (isolated && n >= 3) {
-        if (n === 3) {
+        if (n === 3 || (mixed && profile === "second" && n === 4)) {
           assert.equal(last.role, "tool");
           assert.match(last.content, /signed addition/);
         } else {
@@ -312,15 +317,14 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
           assert.equal(n, 4);
           assert.match(last.content, /Missing|failed/i);
         }
-        message = { role: "assistant", content: "Writer summary" };
+        message = mixed && profile === "second" && n === 3
+          ? call("build", suite)
+          : { role: "assistant", content: "Writer summary" };
       } else {
         assert.equal(n, 2);
         assert.equal(last.role, "tool");
         // Host execution must be denied in autonomous workers without a sandbox.
-        message = call("test", {
-          executable: "node",
-          argv: ["--test", "sum.test.cjs"],
-        });
+        message = call("test", suite);
       }
       res.setHeader("Content-Type", "application/json");
       res.end(
@@ -374,14 +378,12 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     join(home, "profiles.json"),
     JSON.stringify({ version: 1, defaultProfile: "first", profiles }),
   );
-  if (promptTests && !ask)
+  if (mixed)
     writeFileSync(join(home, "settings.json"), JSON.stringify({
-      processRules: [{
-        tool: "test",
-        executable: "node",
-        argv: ["--test", "sum.test.cjs"],
-        decision: "ask",
-      }],
+      processRules: [
+        { tool: "test", ...suite, decision: "ask" },
+        { tool: "build", ...suite, decision: "allow", worker: "ask" },
+      ],
     }));
   const steps = [
     ["/trust on", "yes"],
@@ -393,8 +395,10 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       "yes",
       ...(ask ? ["yes", "yes"] : []),
       ...(promptTests ? ["yes", "yes"] : []),
+      ...(mixed ? ["yes"] : []),
       "2",
       ...(promptTests ? ["yes"] : []),
+      ...(mixed ? ["yes"] : []),
       ...(isolated ? ["yes"] : []),
       ...(promptTests ? ["yes"] : []),
     ],
@@ -476,8 +480,10 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
         e.type === "runtime.approval" && e.data.effect === "process" && e.data.approved
       );
       assert.equal(new Set(prompts.map((entry) => entry.data.agent)).size, 2);
-      assert.equal(events.filter((e) => e.type === "permission.decision" &&
-        e.data.effect === "process" && e.data.approved).length, 2);
+      assert.equal(prompts.length, mixed ? 3 : 2);
+      assert.deepEqual(events.filter((e) => e.type === "permission.decision" &&
+        e.data.effect === "process" && e.data.approved).map((e) => e.data.name),
+        [...classes, "test"]);
     }
     const workers = events.filter((e) => e.type === "worker.result");
     assert.equal(workers.length, 3);
@@ -486,7 +492,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     assert.match(workers[2].data.preview, /"exitCode":4/);
     assert.doesNotMatch(stdout + JSON.stringify(events), /canaryFixture/);
     const checks = events.filter(
-      (e) => e.type === "tool.result" && e.data.name === "test",
+      (e) => e.type === "tool.result" && e.data.scope === "root",
     );
     if (isolated) {
       assert.equal(workers[0].data.status, "verified");
@@ -498,12 +504,17 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       const merge = events.find(
         (e) => e.type === "operation.approved" && e.data.args.name === "merge",
       );
-      const integration = comparison.find((e) => e.type === "worker.check");
-      assert.equal(checks.length, 1, stdout);
+      const integrated = comparison.filter((e) => e.type === "worker.check");
+      const integration = integrated[0];
+      assert.deepEqual(integrated.map(e => e.data.name), classes);
+      assert.deepEqual(checks.map(e => e.data.name), classes);
+      assert.deepEqual(events.filter(e => e.type === "operation.approved" &&
+        e.data.args.spec).map(e => [e.data.args.name, e.data.args.spec]),
+        [...classes, ...classes].map(name => [name, suite]));
       const replay = events.filter(
         (e) => e.type === "operation.finished" && e.data.result?.check,
       );
-      assert.equal(replay.length, 2);
+      assert.equal(replay.length, classes.length * 2);
       assert.ok(replay.every((e) => e.data.result.isolatedUnchanged));
       assert.ok(
         selection &&
@@ -513,12 +524,12 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
           applied &&
           selection.seq < replay[0].seq &&
           replay[0].seq < integration.seq &&
-          integration.seq < approval.seq &&
+          integrated.at(-1)!.seq < approval.seq &&
           approval.seq < merge.seq &&
           merge.seq < applied.seq &&
-          applied.seq < replay[1].seq &&
-          replay[1].seq < checks[0].seq &&
-          checks[0].seq < workers[0].seq,
+          applied.seq < replay[classes.length].seq &&
+          replay[classes.length].seq < checks[0].seq &&
+          checks.at(-1)!.seq < workers[0].seq,
       );
       assert.deepEqual(selection.data.selected, [2]);
       assert.deepEqual(workers[0].data.selected, [2]);
@@ -529,7 +540,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       const verified = checks[0].data.check;
       assert.deepEqual(
         replay.map((e) => e.data.result.check.summary),
-        [integration.data.check.summary, verified.summary],
+        [...integrated, ...checks].map(e => e.data.check.summary),
       );
       assert.equal(verified.command, "node --test sum.test.cjs");
       assert.equal(integration.data.check.command, verified.command);
@@ -540,34 +551,43 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
         authors.map((e) => e.data.profile).sort(),
         ["first", "second"],
       );
-      const runs = authors.map((e) => {
+      const runs = authors.flatMap((e) => {
         assert.ok(e.seq < selection.seq);
         assert.deepEqual(e.data.paths, ["sum.cjs"]);
-        assert.equal(e.data.checks.length, 1);
-        const check = e.data.checks[0];
         const chosen = e.data.profile === "second";
+        assert.equal(e.data.checks.length, chosen ? classes.length : 1);
         if (chosen || promptTests)
           assert.ok(
             e.data.code === 0 ||
               (e.data.code === 6 && e.data.confirmation?.length),
           );
-        assert.equal(check.exitCode, chosen || promptTests ? 0 : 1);
-        assert.ok(check.summary.includes("=> " + (chosen ? "a + b" : other)));
-        return check;
+        for (const check of e.data.checks) {
+          assert.equal(check.exitCode, chosen || promptTests ? 0 : 1);
+          assert.ok(check.summary.includes("=> " + (chosen ? "a + b" : other)));
+        }
+        return e.data.checks;
       });
       assert.match(integration.data.check.summary, /=> a \+ b/);
       assert.match(verified.summary, /=> a \+ b/);
       // Each test process creates its own marker, so re-emitting a worker
       // receipt as an integration or checkout check cannot satisfy A22.
-      runs.push(integration.data.check, verified);
+      runs.push(...[...integrated, ...checks].map(e => e.data.check));
       const markers = runs.map(({ summary }) => {
         const match = /signed addition run ([\da-f-]{36})/.exec(summary);
         assert.ok(match, summary);
         return match[1];
       });
-      assert.equal(new Set(markers).size, 4);
+      assert.equal(new Set(markers).size, 1 + classes.length * 3);
     } else {
       assert.equal(workers[0].data.status, "blocked");
+      const candidates = events.filter((e) => e.type === "worker.candidate" &&
+        e.data.batch === workers[0].data.batch);
+      assert.equal(candidates.length, 2);
+      for (const { data } of candidates) {
+        assert.equal(data.code, 3);
+        assert.match(data.outcome, /verified isolation.*DOVETAIL_SANDBOX_IMAGE/);
+        assert.ok(workers[0].data.preview.includes(data.outcome));
+      }
       assert.equal(
         events.some(
           (e) =>
@@ -577,7 +597,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       );
       assert.equal(checks.length, 0);
     }
-    const requests = promptTests ? 10 : isolated ? 11 : 8;
+    const requests = ask ? 10 : isolated ? 11 : 8;
     const usage = db.usage(id);
     assert.equal(usage.calls, requests);
     assert.equal(usage.input, requests * 100);
@@ -585,7 +605,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     assert.equal(usage.pending, 0);
     assert.equal(
       usage.byCurrency.EUR.spentMicros,
-      promptTests ? 2400 : isolated ? 2680 : 1840,
+      ask ? 2400 : isolated ? 2680 : 1840,
     );
     assert.equal(seen.length, requests);
     const ledger = db.charges(id);

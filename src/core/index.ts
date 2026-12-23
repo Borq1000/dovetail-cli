@@ -60,6 +60,7 @@ export interface Result {
   check?: Check;
   denied?: boolean;
   projectDenial?: string;
+  processDenial?: "isolation" | "processRules" | "gitOperations";
   /** Executor assertion. Command ran in a disposable copy and the source revision still matches. */
   isolatedUnchanged?: boolean;
 }
@@ -141,6 +142,7 @@ export interface Outcome {
   code: number;
   status: State;
   projectDenial?: string;
+  processDenial?: Result["processDenial"];
   answer: string;
   paths: string[];
   checks: Check[];
@@ -893,10 +895,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             "Repeated read without new evidence. Supply a new lead or revise the scope before /continue.",
           );
         if (result.denied) {
-          if (result.projectDenial)
+          if (result.projectDenial || result.processDenial)
             return {
               ...finish(3, "blocked", result.content),
               projectDenial: result.projectDenial,
+              processDenial: result.processDenial,
             };
           return finish(3, "blocked", "Permission required: " + call.name);
         }

@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -23,6 +24,7 @@ import { ApprovalBook } from "../src/security/approvals.js";
 import { replays } from "../src/parallel/verification.js";
 import { revision } from "../src/evidence.js";
 import type { ProcessSpec } from "../src/security/process.js";
+import type { FileRules } from "../src/security/file-rules.js";
 
 const shells: ProcessSpec[] = [
   {
@@ -58,8 +60,9 @@ const docker = {
 function fixture(
   t: TestContext,
   worker: boolean,
-  processRules: ProcessRule[],
+  processRules: ProcessRule[] | undefined,
   isolated = false,
+  fileRules?: FileRules,
 ) {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dt-process-rules-")),
@@ -82,7 +85,7 @@ function fixture(
   };
   const home = dir("home"),
     settings = join(home, "settings.json");
-  writeFileSync(settings, JSON.stringify({ processRules }));
+  writeFileSync(settings, JSON.stringify({ processRules, fileRules }));
   const issuer = new Config(home, dir("parent"));
   issuer.trust(true);
   const config = worker ? new Config(dir("private"), dir("worker")) : issuer;
@@ -170,6 +173,36 @@ test("F057 worker replay preserves the tool that was actually approved", (t) => 
   ]);
 });
 
+test("F046 host execution needs a fresh interactive parent approval", async (t) => {
+  const f = fixture(t, false, undefined);
+  const spec = { executable: process.execPath, argv: ["-e", 'console.log("one-time")'] };
+  // Even an approving callback on a headless broker must never be reached.
+  assert.equal((await f.run("run_process", spec)).processDenial, "isolation");
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.started(), 0);
+  const interactive = new Broker(
+    f.config, f.broker.db, f.broker.id, f.broker.approve, "workspace", true,
+  );
+  const run = () => interactive.execute(
+    { id: "host", name: "run_process", arguments: spec },
+    "build",
+    AbortSignal.timeout(10000),
+  );
+  f.answer(async (detail, scope, request) => {
+    assert.match(detail, /БЕЗ ИЗОЛЯЦИИ.*DOVETAIL_SANDBOX_IMAGE.*SHA256/);
+    assert.equal(scope, undefined);
+    assert.equal(request, undefined);
+    return f.prompts.length === 2;
+  });
+  assert((await run()).denied);
+  const allowed = await run();
+  assert(allowed.ok && !allowed.isolatedUnchanged, allowed.content);
+  assert.equal(JSON.parse(allowed.content).stdout.trim(), "one-time");
+  assert((await run()).denied);
+  assert.equal(f.prompts.length, 3);
+  assert.equal(f.started(), 1);
+});
+
 test(
   "F057 revoked pre-launch consent closes the journal without starting a command",
   docker,
@@ -216,6 +249,55 @@ test("F055 strict settings reject incomplete rules and attempts to elevate worke
 
 for (const worker of [false, true]) {
   const who = worker ? "worker" : "main";
+  test(
+    "F046 " + who + " autonomous workspace writes only the allowed file and tests in a networkless copy",
+    docker,
+    async (t) => {
+      const f = fixture(t, worker, undefined, true, [
+        { operation: "create_file", path: "check.cjs", decision: "allow" },
+      ]);
+      const create = (path: string, content: string) => f.broker.execute(
+        { id: path, name: "create_file", arguments: { path, content } },
+        "build",
+        AbortSignal.timeout(10000),
+      );
+      assert((await create("forbidden.txt", "blocked")).denied);
+      assert(!existsSync(join(f.root, "forbidden.txt")));
+      const script = `
+        const assert = require("node:assert/strict")
+        const fs = require("node:fs")
+        const net = require("node:net")
+        require("node:test")("no host writes or outbound route", async () => {
+          assert.equal(process.cwd(), "/work")
+          assert.deepEqual(Object.keys(require("node:os").networkInterfaces()), ["lo"])
+          assert.equal(fs.existsSync(".env"), false)
+          assert.equal(fs.existsSync("hidden"), false)
+          assert.throws(() => fs.appendFileSync("/input/check.cjs", "changed"), /EROFS|EACCES/)
+          assert.throws(() => fs.writeFileSync("/outside", "changed"), /EROFS|EACCES/)
+          fs.writeFileSync("check.cjs", "disposable")
+          await assert.rejects(new Promise((resolve, reject) => {
+            const socket = net.connect(443, "192.0.2.1")
+            socket.once("connect", () => { socket.destroy(); resolve() })
+            socket.once("error", reject)
+          }), /ENETUNREACH|EHOSTUNREACH/)
+        })
+      `;
+      const written = await create("check.cjs", script);
+      assert(written.ok, written.content);
+      writeFileSync(join(f.root, ".env"), "SYNTHETIC=fixture");
+      writeFileSync(join(f.root, ".dovetailignore"), "hidden\n");
+      writeFileSync(join(f.root, "hidden"), "fixture");
+      const result = await f.run("test", suite);
+      assert(result.ok && result.isolatedUnchanged && result.check, result.content);
+      assert.equal(result.check.exitCode, 0);
+      assert.match(result.check.summary, /no host writes or outbound route/);
+      assert.equal(result.check.revision, revision(f.root));
+      assert.equal(readFileSync(join(f.root, "check.cjs"), "utf8"), script);
+      assert.equal(f.started(), 1);
+      assert.deepEqual(f.prompts, []);
+      if (worker) assert(!existsSync(join(f.issuer.root, "check.cjs")));
+    },
+  );
   test(
     "F055 " +
       who +
@@ -396,6 +478,23 @@ for (const worker of [false, true]) {
         /Project changed after approval/,
       );
       assert.equal(f.started(), 5);
+    },
+  );
+  test(
+    "F057 " + who + " gets no verification receipt for a wholly skipped suite",
+    docker,
+    async (t) => {
+      const f = fixture(t, worker, [rule(suite, "allow", "test")], true);
+      writeFileSync(
+        join(f.root, "check.cjs"),
+        'require("node:test").skip("placeholder",()=>{});',
+      );
+      const skipped = await f.run("test", suite);
+      const report = JSON.parse(skipped.content);
+      assert.equal(report.code, 0);
+      assert.match(report.stdout, /skipped 1/);
+      assert.equal(skipped.check, undefined);
+      assert.equal(f.started(), 1);
     },
   );
 }

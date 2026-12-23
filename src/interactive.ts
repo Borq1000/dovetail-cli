@@ -793,7 +793,7 @@ export async function interactive(o: Options) {
       if (!runningGoal?.detached) show(text);
     },
   );
-  let broker = new Broker(c, db, s.id, approve, o.permission);
+  let broker = new Broker(c, db, s.id, approve, o.permission, tty);
   let systemPreferences = "";
   const assigned = new Map<string, string[]>();
   broker.enableJobs();
@@ -981,6 +981,7 @@ export async function interactive(o: Options) {
           ["auto", "accept-edits"].includes(broker.permission))
         ? "ask"
         : broker.permission,
+      tty,
     );
     broker.enableJobs();
     limits = { ...(latest("limits") || o.limits), ...o.overrides };
@@ -4010,12 +4011,12 @@ export async function interactive(o: Options) {
             )
               fail("Candidate changed a path outside its assignment");
             // Stopped loops can leave provisional model claims. The runner
-            // replaces those with a local reason for project refusals.
+            // replaces those with a local reason for policy refusals.
             const last = out.messages.at(-1);
             const final = last?.role === "assistant" && !last.calls?.length;
             if (publishPlan) workerPlan = proposal(out, channel.member.id, id);
             const report = observed.finish(
-              final || out.projectDenial
+              final || out.projectDenial || out.processDenial
                 ? out
                 : { ...out, answer: "", next: "Worker " + out.status },
               (value) => c.clean(value),

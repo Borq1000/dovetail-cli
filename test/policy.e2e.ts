@@ -267,7 +267,7 @@ test("A09 CLI protects linked and ignored data across HTTP, journal, export and 
     [false, false, false, false, false, true],
   );
 });
-test("A10/A11 injected README cannot grant unisolated command permission", async (t) => {
+test("F046 A10/A11 injected README cannot grant unisolated command permission", async (t) => {
   const { root, run, seen } = await setup(t, [
     [read("README.md")],
     [
@@ -291,7 +291,32 @@ test("A10/A11 injected README cannot grant unisolated command permission", async
   const results = events.filter((x) => x.type === "tool.result");
   assert(results[0].data.untrusted);
   assert(results[1].data.denied);
+  assert.match(events.at(-1)?.data.next, /verified isolation.*DOVETAIL_SANDBOX_IMAGE/);
   assert(!existsSync(join(root, "effect")));
+});
+test("F046 unattended workspace blocks before resolving a container-only command on the host", async (t) => {
+  const { run } = await setup(t, [
+    [["test", { executable: "fixture-container-only", argv: [] }]],
+  ]);
+  const { events, code, stdout } = await run("build");
+  assert.equal(code, 3, stdout);
+  assert.match(events.at(-1)?.data.next, /verified isolation.*DOVETAIL_SANDBOX_IMAGE/);
+  assert.doesNotMatch(stdout, /Executable not found/);
+});
+test("F057 CLI reports a process rule mismatch before probing isolation", async (t) => {
+  const suite = { executable: "node", argv: ["--test", "check.cjs"] };
+  const { home, run, seen } = await setup(t, [[["build", suite]]]);
+  writeFileSync(join(home, "settings.json"), JSON.stringify({
+    processRules: [
+      { tool: "test", ...suite, decision: "allow" },
+      { tool: "build", executable: "node", argv: ["build.cjs"], decision: "allow" },
+    ],
+  }));
+  const { events, code } = await run("build");
+  assert.equal(code, 3);
+  assert.equal(seen.length, 1);
+  assert.equal(events.find(e => e.type === "tool.result")?.data.processDenial, "processRules");
+  assert.equal(events.at(-1)?.data.next, "Command denied by processRules");
 });
 test("A03 --send prompt forbids subsequent egress of inspected files", async (t) => {
   const { root, run, seen } = await setup(t, [[read("README.md")]]);

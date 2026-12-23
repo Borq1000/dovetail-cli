@@ -170,6 +170,9 @@ export class Broker {
     public id: string,
     public approve: Approval,
     public permission: Permission,
+    // Only the interactive parent can review a one-off host warning.
+    // Headless callers must stop before resolving a container command locally.
+    private readonly hostPrompt = false,
   ) {
     this.files = new FileTools(
       config.root,
@@ -651,6 +654,7 @@ export class Broker {
       if (commandBlocked)
         return {
           ...denied,
+          processDenial: gitBlocked ? "gitOperations" : "processRules",
           content: gitBlocked
             ? "Use the dedicated Git tools"
             : "Command denied by processRules",
@@ -838,15 +842,22 @@ export class Broker {
       const sandbox = await sandboxStatus(signal);
       guard();
       if (requireIsolation && !sandbox.available)
-        throw Error("Required script isolation unavailable");
+        throw Error(
+          "Required script isolation unavailable. Check /sandbox and DOVETAIL_SANDBOX_IMAGE.",
+        );
       if (
         !sandbox.available &&
-        (commands || config.delegated || permission === "custom" || background)
+        (!this.hostPrompt ||
+          commands ||
+          config.delegated ||
+          permission === "custom" ||
+          background)
       )
         return {
           ...denied,
+          processDenial: "isolation",
           content:
-            "This operation requires verified isolation: " + sandbox.reason,
+            name + " requires verified isolation. Check /sandbox and DOVETAIL_SANDBOX_IMAGE.",
         };
       signal.throwIfAborted();
       const key = sandbox.available
