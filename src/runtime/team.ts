@@ -150,6 +150,31 @@ export class Team {
     };
   }
   private messages = new Map<string, Envelope>();
+  private submissions = new Map<string, Set<string>>();
+  private version = 0;
+  private rememberMail(key: string, items: Envelope[]) {
+    const addresses = this.submissions.get(key) ?? new Set<string>();
+    for (const item of items) {
+      addresses.add(item.to);
+      this.messages.set(item.id, item);
+    }
+    this.submissions.set(key, addresses);
+  }
+  private save(
+    type: "runtime.member" | "runtime.mail" | "runtime.receipt",
+    data: unknown,
+    turnId?: string,
+  ) {
+    const event = this.db.saveTeam(
+      this.session,
+      this.version,
+      type,
+      data,
+      turnId,
+    );
+    this.version = event.seq;
+    return event;
+  }
   private members = new Map<string, Member>();
   private holds = new Map<
     Member,
@@ -175,8 +200,9 @@ export class Team {
         )
       )
         this.observed.set(data.id, Date.parse(e.time));
-      if (e.type === "runtime.mail")
-        for (const item of data.items) this.messages.set(item.id, item);
+      if (["runtime.member", "runtime.mail", "runtime.receipt"].includes(e.type))
+        this.version = e.seq;
+      if (e.type === "runtime.mail") this.rememberMail(e.turnId, data.items);
       if (e.type === "runtime.receipt")
         for (const id of data.ids) {
           const m = this.messages.get(id);
@@ -386,8 +412,7 @@ export class Team {
     if (upstream) parent = AbortSignal.any([parent, upstream.signal]);
     const recipient = this.checkRecipient(id, profile, role, policy);
     if (taskSource === "user") assertPrompt(this.db, this.session, task);
-    const entry = this.db.append(
-      this.session,
+    const entry = this.save(
       "runtime.member",
       {
         id,
@@ -440,6 +465,14 @@ export class Team {
           )
         : [to];
     if (!addresses.length) throw Error("No active recipient");
+    // The submission key covers the entire original audience, including
+    // accepted and cancelled envelopes. Never expand a replay to new peers.
+    const prior = this.submissions.get(key);
+    if (
+      prior &&
+      (prior.size !== addresses.length || addresses.some((id) => !prior.has(id)))
+    )
+      throw Error("Message id collision");
     const items: Envelope[] = [];
     for (const recipient of addresses) {
       const target = this.active.get(recipient);
@@ -452,6 +485,7 @@ export class Team {
       const existing = this.messages.get(id);
       if (existing) {
         if (
+          existing.to !== recipient ||
           existing.from !== from ||
           existing.text !== text ||
           existing.profile !== profile ||
@@ -462,6 +496,7 @@ export class Team {
           throw Error("Message id collision");
         continue;
       }
+      if (prior) throw Error("Message id collision");
       const queued = this.inbox(recipient);
       if (
         queued.length >= 128 ||
@@ -483,13 +518,9 @@ export class Team {
     if (!items.length) return;
     if (from === "user")
       fireHook(this.db, this.session, "UserPromptSubmit", { prompt: text });
-    const saved: Envelope[] = this.db.append(
-      this.session,
-      "runtime.mail",
-      { items },
-      key,
-    ).data.items;
-    for (const item of saved) this.messages.set(item.id, item);
+    const event = this.save("runtime.mail", { items }, key);
+    const saved: Envelope[] = event.data.items;
+    this.rememberMail(key, saved);
     this.notify({ queued: saved.map((x) => x.id) });
   }
   inbox(to?: string) {
@@ -542,7 +573,7 @@ export class Team {
       )
         throw Error("Invalid mailbox receipt");
     }
-    this.db.append(this.session, "runtime.receipt", { ids, state });
+    this.save("runtime.receipt", { ids, state });
     for (const mail of batch) {
       this.messages.get(mail.id)!.state = state;
       mail.state = state;
@@ -720,7 +751,7 @@ export class Team {
     const channel = this.active.get(member.id);
     if (channel?.member !== member) return;
     try {
-      this.db.append(this.session, "runtime.member", member, member.attempt);
+      this.save("runtime.member", member, member.attempt);
     } catch (error) {
       // The board references this mutable member. Never display an uncommitted
       // completion or leave an undurable attempt eligible for more work.

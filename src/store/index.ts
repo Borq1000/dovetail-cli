@@ -771,7 +771,36 @@ export class Store {
         "Unconfirmed instructions in " + id + " • /mail, /mail cancel ID",
       );
   }
-  saveBoard(id: string, expected: number, jobs: unknown[], goalId?: string) {
+  // A session writer can rebuild its Team while an earlier channel still
+  // holds a dispatch. Fence the attempt and mailbox in the same commit.
+  saveTeam(
+    id: string,
+    expected: number,
+    type: "runtime.member" | "runtime.mail" | "runtime.receipt",
+    data: unknown,
+    turnId: string = randomUUID(),
+  ) {
+    return this.transaction(() => {
+      const reset = this.get(id, true).reset!;
+      const latest = this.db
+        .prepare(
+          `SELECT seq FROM events WHERE session=? AND seq>?
+           AND type IN ('runtime.member','runtime.mail','runtime.receipt')
+           ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(id, reset);
+      if (Number(latest?.seq ?? 0) !== expected)
+        throw Error("Stale team. Reopen session before retrying");
+      return this.record(id, type, data, turnId);
+    });
+  }
+  saveBoard(
+    id: string,
+    expected: number,
+    jobs: unknown[],
+    goalId?: string,
+    commandId?: string,
+  ) {
     return this.transaction(() => {
       const reset = this.get(id, true).reset!;
       const current = this.db
@@ -781,6 +810,17 @@ export class Store {
         .get(id, reset)?.version;
       if (Number(current ?? 0) !== expected)
         throw Error("Stale task board. Reload before retry");
+      // The board may have advanced all the way to reported before a plan
+      // or retry is replayed. Keep its identity on the original snapshot.
+      if (
+        commandId &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM events WHERE session=? AND seq>? AND type='runtime.board' AND turnId=? LIMIT 1",
+          )
+          .get(id, reset, commandId)
+      )
+        throw Error("Duplicate board command. Inspect team_board");
       // Stopping a goal changes the queue, not the board version. Check
       // both in this transaction. Failure cleanup and discard stay possible.
       if (goalId) {
@@ -792,7 +832,7 @@ export class Store {
         if (owner?.state === "cancelled")
           throw Error("Goal cancelled. Inspect /board or use /board discard");
       }
-      return this.record(id, "runtime.board", { jobs }, randomUUID());
+      return this.record(id, "runtime.board", { jobs }, commandId ?? randomUUID());
     });
   }
   // The key belongs to a delivery, not a provider call ID or queued text.

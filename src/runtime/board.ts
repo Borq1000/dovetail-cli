@@ -1,6 +1,6 @@
 import { allocationSchema, checkAllocation, type Allocation } from "./allocation.js";
 import { assessStrategy } from "./strategy.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { MAX_DEPTH } from "./hierarchy.js";
 import {
   compactReport,
@@ -200,18 +200,19 @@ export class Board {
       this.jobs.some((j) => j.goalId === goalId && j.state !== "reported")
     );
   }
-  private save(next: Job[], requireOpen = true) {
+  private save(next: Job[], requireOpen = true, commandId?: string) {
     const event = this.db.saveBoard(
       this.session,
       this.version,
       next,
       requireOpen ? next[0]?.goalId : undefined,
+      commandId,
     );
     this.version = event.seq;
     this.jobs = event.data.jobs;
     this.onSaved?.(this.jobs, this.version);
   }
-  plan(entries: Assignment[], goalId?: string) {
+  plan(entries: Assignment[], goalId?: string, commandId?: string) {
     if (this.jobs.some((x) => x.state !== "reported"))
       throw Error("Finish or explicitly discard the existing board");
     validate(entries);
@@ -231,6 +232,8 @@ export class Board {
         state: "waiting",
         attempt: "",
       })),
+      true,
+      commandId,
     );
   }
   discard() {
@@ -409,7 +412,7 @@ export class Board {
     job.ended = Date.now();
     this.save(jobs, report.ok);
   }
-  retry(key: string, agent: string, feedback: string) {
+  retry(key: string, agent: string, feedback: string, commandId?: string) {
     const jobs = this.list();
     if (jobs.some((j) => j.state === "running")) throw Error("Active tasks");
     const job = jobs.find((x) => x.key === key);
@@ -440,7 +443,7 @@ export class Board {
         delete item.report;
         delete item.ended;
       }
-    this.save(jobs);
+    this.save(jobs, true, commandId);
   }
 }
 export type ControlTools = {
@@ -479,6 +482,13 @@ export function coordinator(
   validateAssignment?: (job: Assignment) => void,
 ): ControlTools {
   const recovering = board.pendingFor(goalId);
+  // Local call IDs can recur in unrelated turns. A queued goal keeps its
+  // namespace when the coordinator is rebuilt after an interruption.
+  const commandScope = goalId ?? randomUUID();
+  const commandId = (id: string) =>
+    createHash("sha256")
+      .update(JSON.stringify([commandScope, id]))
+      .digest("hex");
   const allowed = new Set(roles);
   const scope = (jobs: Assignment[]) => {
     if (
@@ -565,7 +575,7 @@ export function coordinator(
             );
           scope(assignments);
           for (const job of assignments) validateAssignment?.(job);
-          board.plan(assignments, goalId);
+          board.plan(assignments, goalId, commandId(call.id));
           break;
         case "team_retry":
           if (
@@ -579,7 +589,7 @@ export function coordinator(
             throw Error("Specialist outside approved roster");
           const prior = current.find(job=>job.key===key);
           if (prior) validateAssignment?.({...prior, agent, profile: prior.agent === agent ? prior.profile : undefined});
-          board.retry(key, agent, feedback);
+          board.retry(key, agent, feedback, commandId(call.id));
           break;
         case "team_run":
           await dispatch(signal);

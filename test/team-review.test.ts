@@ -311,13 +311,20 @@ test("claim grouping cannot widen ownership or overwrite the assigned role", (t)
   assert.deepEqual(leased.paths, ["src"]);
 });
 test("restoring pre-fix team summaries hides embedded dependency packets and verification reasons", (t) => {
-  const { start, store, id } = fixture(t);
+  const { signal, store, id } = fixture(t);
   for (const [state, problem] of [
     ["paused", "Step limit · Unverified: human: PRIVATE_GOAL · /continue"],
     ["blocked", "Missing or failed verification: output: test (PRIVATE_VALUE)"],
     ["awaiting_confirmation", "review: PRIVATE_REVIEW"],
   ]) {
-    const channel = start(state);
+    // Each legacy checkpoint below bypasses the live Team writer.
+    const channel = new Team(store, id).start(
+      state,
+      "demo",
+      "reviewer",
+      "Inspect code",
+      signal,
+    );
     channel.finish(state, "Public response");
     store.append(id, "runtime.member", {
       ...channel.member,
