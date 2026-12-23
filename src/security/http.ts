@@ -44,6 +44,7 @@ reserved.addSubnet("2002::", 16, "ipv6");
 export async function httpGet(
   url: string,
   signal: AbortSignal,
+  guard?: () => void,
 ): Promise<string> {
   const target = new URL(url);
   if (
@@ -58,6 +59,7 @@ export async function httpGet(
     throw Error("Expected explicit public HTTP(S) URL without credentials");
   const abort = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
   abort.throwIfAborted();
+  guard?.();
   const hostname = target.hostname.replace(/^\[|\]$/g, "");
   if (
     !isIP(hostname) &&
@@ -82,6 +84,7 @@ export async function httpGet(
   )
     throw Error("Local HTTP destinations prohibited");
   abort.throwIfAborted();
+  guard?.();
   // Pin the validated address. Keep the original URL host for TLS verification.
   const request = target.protocol === "https:" ? secure : insecure;
   return new Promise((ok, fail) => {

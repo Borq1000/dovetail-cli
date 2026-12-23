@@ -42,6 +42,45 @@ const limit = 32000;
 const cap = (s: string) =>
   s.length > limit ? s.slice(0, limit) + "\n… truncated" : s;
 
+type Range = { from: number; to: number; first: number; last: number };
+
+// Translate the rendered, LF-normalized slice back to exact offsets in the
+// source. Redacted lines break a range. A multiline redaction destroys the
+// correspondence, in which case a smaller read is required.
+function visibleRanges(
+  text: string,
+  clean: string,
+  start: number,
+  end: number,
+) {
+  const ranges: Range[] = [];
+  const visible = clean.split("\n");
+  const bom = Number(text.startsWith("\uFEFF"));
+  let from = bom;
+  for (let line = 1; line <= end; line++) {
+    const lf = text.indexOf("\n", from);
+    const stop = lf === -1 ? text.length : lf;
+    const body = lf !== -1 && text[lf - 1] === "\r" ? stop - 1 : stop;
+    const next = lf === -1 ? text.length : lf + 1;
+    if (line >= start && text.slice(from, body) === visible[line - start]) {
+      const to =
+        line < end || (next === text.length && clean.endsWith("\n"))
+          ? next
+          : body;
+      const prev = ranges.at(-1);
+      if (prev && prev.to === from) {
+        prev.to = to;
+        prev.last = line;
+      } else ranges.push({ from, to, first: line, last: line });
+    }
+    from = next;
+  }
+  return visible.length ===
+    end - start + 1 + Number(text.endsWith("\n") && from === text.length)
+    ? ranges
+    : [];
+}
+
 type ModelRead = {
   callId: string;
   clean: (text: string) => string;
@@ -54,12 +93,17 @@ export class FileTools {
     string,
     {
       hash: string;
-      start: number;
-      end: number;
+      ranges: Range[];
       callId: string;
       digest: string;
       visible: boolean;
     }
+  >();
+  // Local callers (journals, tests, direct user commands) can carry forward
+  // a complete known version. They must never authorize edits by the model.
+  private local = new Map<
+    string,
+    { hash: string; ranges: Range[]; full: boolean }
   >();
   private versions = new Map<string, Version>();
   constructor(
@@ -98,14 +142,23 @@ export class FileTools {
         truncated,
         untrustedRules: model?.untrustedRules || undefined,
       });
-      if (!model) return result;
+      if (!model) {
+        if (!truncated)
+          this.local.set(key(path), {
+            hash: version.hash,
+            ranges: visibleRanges(text, clean, start, end),
+            full: clean === content && start === 1 && end === lines.length,
+          });
+        else this.local.delete(key(path));
+        return result;
+      }
+      this.local.delete(key(path));
       this.spans.delete(key(path));
       const filtered = model.clean(result);
-      if (!truncated && clean === content && filtered === result) {
+      if (!truncated && filtered === result) {
         this.spans.set(key(path), {
           hash: version.hash,
-          start,
-          end,
+          ranges: visibleRanges(text, clean, start, end),
           callId: model.callId,
           digest: sha(result),
           visible: false,
@@ -198,10 +251,11 @@ export class FileTools {
       throw error;
     }
   }
-  prepare(name: string, args: Args): Prepared {
+  prepare(name: string, args: Args, forModel = false): Prepared {
     check(name, args, "write");
     const blobs = new Map<string, string>();
     const changes = new Map<string, Change>();
+    const allowed = new Map<string, Range[]>();
     const remember = (text: string, mode: number) => {
       if (
         Buffer.byteLength(text) > MAX ||
@@ -237,6 +291,29 @@ export class FileTools {
         version.hash !== (arg.hash ?? this.versions.get(id)?.hash)
       )
         throw Error("Conflict: read_file required on current version");
+      const local =
+        !forModel && name !== "replace_lines" ? this.local.get(id) : undefined;
+      const span = this.spans.get(id);
+      let ranges = allowed.get(id);
+      if (!ranges) {
+        ranges =
+          local?.hash === version.hash
+            ? local.ranges.map((r) => ({ ...r }))
+            : span?.visible && span.hash === version.hash
+              ? span.ranges.map((r) => ({ ...r }))
+              : [];
+        allowed.set(id, ranges);
+      }
+      const requireVisible = (ok: boolean) => {
+        if (!ok)
+          throw Error(
+            "Read a smaller, complete unredacted range in a previous turn before editing",
+          );
+      };
+      if (name === "move_file" || name === "delete_file")
+        requireVisible(
+          ranges.some((r) => r.first === 1 && r.to === text.length),
+        );
       blobs.set(version.hash, text);
       if (name === "move_file") {
         const to = normalize(this.root, String(arg.to), true);
@@ -262,19 +339,11 @@ export class FileTools {
       }
       let after: Version = null;
       if (name === "replace_lines") {
-        const span = this.spans.get(id);
         const start = Number(arg.start),
           end = Number(arg.end);
-        if (
-          !span?.visible ||
-          span.hash !== version.hash ||
-          start < span.start ||
-          end > span.end ||
-          end < start
-        )
-          throw Error(
-            "Read a smaller, complete unredacted range in a previous turn before replacing lines",
-          );
+        requireVisible(
+          end >= start && ranges.some((r) => start >= r.first && end <= r.last),
+        );
         const eol = text.includes("\r\n") ? "\r\n" : "\n";
         const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
         const lines = text.slice(bom.length).split("\n");
@@ -295,8 +364,18 @@ export class FileTools {
         const old = String(arg.old).replace(/\r?\n/g, eol);
         const replacement = String(arg.new).replace(/\r?\n/g, eol);
         const pos = base.indexOf(old);
+        requireVisible(
+          ranges.some((r) => pos >= r.from && pos + old.length <= r.to),
+        );
         if (pos < 0 || base.lastIndexOf(old) !== pos)
           throw Error("Expected exactly one match");
+        // Later replacements are expressed against this intermediate text.
+        // Shift only known ranges, never widen permission into omitted text.
+        const delta = replacement.length - old.length;
+        for (const range of ranges) {
+          if (range.from > pos) range.from += delta;
+          if (range.to > pos) range.to += delta;
+        }
         after = remember(
           base.slice(0, pos) + replacement + base.slice(pos + old.length),
           version.mode,
@@ -304,7 +383,18 @@ export class FileTools {
       }
       changes.set(id, { path, before: version, after });
     }
-    return this.prepared(name, changes, blobs);
+    return this.prepared(
+      name,
+      changes,
+      blobs,
+      !forModel &&
+        [...changes.values()].every(
+          (c) =>
+            !c.before ||
+            (this.local.get(key(c.path))?.full &&
+              this.local.get(key(c.path))?.hash === c.before.hash),
+        ),
+    );
   }
   gitSummary() {
     return git(this.root, "summary", {});
@@ -350,6 +440,7 @@ export class FileTools {
     name: string,
     changes: Map<string, Change>,
     blobs: Map<string, string>,
+    local = false,
   ): Prepared {
     const patch = [...changes.values()].filter(
       (c) => c.rename || c.before?.hash !== c.after?.hash,
@@ -381,7 +472,25 @@ export class FileTools {
         diff.split("\n").length > 250,
       apply: () => {
         const result = this.journal.commit("edit", patch, blobs);
-        for (const c of patch) this.versions.set(key(c.path), c.after);
+        for (const c of patch) {
+          const id = key(c.path);
+          this.versions.set(id, c.after);
+          this.spans.delete(id);
+          if (local && c.after)
+            this.local.set(id, {
+              hash: c.after.hash,
+              full: true,
+              ranges: [
+                {
+                  from: 0,
+                  to: blobs.get(c.after.hash)!.length,
+                  first: 1,
+                  last: Infinity,
+                },
+              ],
+            });
+          else this.local.delete(id);
+        }
         return result;
       },
     };

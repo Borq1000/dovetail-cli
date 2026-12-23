@@ -105,7 +105,7 @@ export const fileTools: FileTool[] = [
   ),
   write(
     "replace_text",
-    "After read_file, change one exact unique old substring to a DIFFERENT new value. Omit hash to use the last read version.",
+    "After read_file in a previous turn, change one exact unique visible unredacted old substring to a DIFFERENT new value. Omit hash to use the last read version.",
     edit,
     required,
   ),
@@ -117,7 +117,7 @@ export const fileTools: FileTool[] = [
   ),
   write(
     "apply_patch",
-    "Apply ordered unique replacements after read_file. Keep all changes within one file per call. Multi-file batches require additional user approval.",
+    "Apply ordered unique replacements within visible unredacted text returned by read_file in a previous turn. Keep all changes within one file per call. Multi-file batches require additional user approval.",
     {
       changes: {
         type: "array",

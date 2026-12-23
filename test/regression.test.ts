@@ -146,10 +146,22 @@ test("A13/A14 broker keeps partially applied patches unknown and blocks subseque
     old: path,
     new: path + "2",
   }));
+  const observations = [];
   for (const { path } of changes) {
     writeFileSync(join(root, path), path);
-    broker.files.read("read_file", { path });
+    const result = await broker.execute(
+      { name: "read_file", id: path, arguments: { path } },
+      "build",
+      signal,
+    );
+    assert(result.ok);
+    observations.push({
+      role: "tool",
+      callId: path,
+      content: JSON.stringify({ untrusted: true, ...result }),
+    });
   }
+  broker.files.confirmReads(observations);
   const rename = fs.renameSync;
   const failure = t.mock.method(
     fs,

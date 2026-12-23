@@ -5,6 +5,7 @@ import { fileTools, FileTools } from "./tools/index.js";
 import {
   httpTool,
   httpGet,
+  authorize,
   decide,
   sandboxStatus,
   fingerprint,
@@ -38,6 +39,14 @@ export type Extension = {
   tools: Tool[];
   call: (call: Call, signal: AbortSignal) => Promise<string>;
 };
+function effectOf(name: string): Effect {
+  if (name === "move_file" || name === "delete_file") return "protected";
+  if (name === demoTool.name) return "read";
+  if (name === httpTool.name) return "network";
+  if (processToolNames.some((n) => n === name)) return "process";
+  return fileTools.find((t) => t.name === name)?.effect ?? "external";
+}
+
 export class Broker {
   files: FileTools;
   extension?: Extension;
@@ -68,24 +77,23 @@ export class Broker {
           ...(this.extension?.tools || []),
         );
     }
-    return tools;
+    return tools.filter(
+      (tool) =>
+        authorize({
+          mode,
+          permission: this.permission,
+          trusted: true,
+          effect: effectOf(tool.name),
+          sandbox: true,
+          custom: this.config.settings.custom,
+        }) !== "deny",
+    );
   }
   registry(mode: Mode, demo: boolean): Registration[] {
     return this.tools(mode, demo).map((tool) => {
       const { name } = tool;
-      const file = fileTools.find((t) => t.name === name);
-      const effect: Effect =
-        name === "move_file" || name === "delete_file"
-          ? "protected"
-          : file
-            ? file.effect
-            : name === demoTool.name
-              ? "read"
-              : name === httpTool.name
-                ? "network"
-                : processToolNames.some((n) => n === name)
-                  ? "process"
-                  : "external";
+      const effect = effectOf(name);
+      const grant = this.config.trustVersion;
       // Include startup and cleanup in the outer deadline. The executor also
       // applies narrower limits to network I/O and the actual child process.
       const timeoutMs = effect === "process" ? 720000 : 120000;
@@ -98,7 +106,11 @@ export class Broker {
         maxOutputChars,
         policy,
         handle: async (call, signal, waiting) => {
-          if (call.name !== name || this.permission !== policy.permission)
+          if (
+            call.name !== name ||
+            this.permission !== policy.permission ||
+            this.config.trustVersion !== grant
+          )
             fail("Tool registration changed", 3);
           const bounded = AbortSignal.any([
             signal,
@@ -128,6 +140,7 @@ export class Broker {
   ) {
     if (this.files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
+    if (!this.config.trusted) fail("Trust revoked", 3);
     const op = randomUUID();
     this.db.begin(this.id, op, args);
     let result: T;
@@ -150,6 +163,8 @@ export class Broker {
     signal: AbortSignal,
     waiting = () => {},
   ): Promise<Result> {
+    // Do not let an async consent callback substitute different arguments.
+    call = structuredClone(call);
     const { name, arguments: a } = call,
       { config, permission, files } = this;
     const denied = {
@@ -158,20 +173,34 @@ export class Broker {
       denied: true,
     };
     const action = fileTools.find((t) => t.name === name);
+    const grant = config.trustVersion;
+    const custom = JSON.stringify(config.settings.custom);
+    const extension = this.extension;
+    const current = () =>
+      !!grant &&
+      grant === config.trustVersion &&
+      permission === this.permission &&
+      custom === JSON.stringify(config.settings.custom) &&
+      extension === this.extension;
+    const guard = () => {
+      signal.throwIfAborted();
+      if (!current()) fail("Permission changed or trust revoked", 3);
+    };
+    const policy = (effect: Effect, sandbox = false) => ({
+      mode,
+      permission,
+      trusted: current(),
+      effect,
+      sandbox,
+      custom: config.settings.custom,
+    });
     const check = async (
       effect: Effect,
       detail = "",
       sandbox = false,
       binding = "",
     ) => {
-      const rule = decide({
-        mode,
-        permission,
-        trusted: config.trusted,
-        effect,
-        sandbox,
-        custom: config.settings.custom,
-      });
+      const rule = authorize(policy(effect, sandbox));
       if (rule !== "ask") return rule === "allow";
       waiting();
       const preview =
@@ -179,7 +208,18 @@ export class Broker {
       const scoped = (effect === "process" && sandbox) || effect === "write";
       const approved = await this.approve(
         preview,
-        scoped ? hash(preview + "|" + binding) : undefined,
+        scoped
+          ? hash(
+              JSON.stringify([
+                preview,
+                binding,
+                permission,
+                grant,
+                custom,
+                mode,
+              ]),
+            )
+          : undefined,
       );
       this.db.append(this.id, "permission.decision", {
         effect,
@@ -188,11 +228,26 @@ export class Broker {
         request: hash(preview),
       });
       signal.throwIfAborted();
-      return approved && config.trusted;
+      return approved && current();
     };
     signal.throwIfAborted();
+    const effect = effectOf(name);
+    if (authorize(policy(effect, true)) === "deny") return denied;
+    // Preparation (including fingerprints, diffs and revision hashes) itself
+    // consumes workspace inputs. Get explicit permission before reading any.
+    if (
+      ["write", "protected", "external", "process"].includes(effect) &&
+      decide(policy("read")) === "ask" &&
+      !(await check(
+        "read",
+        "Allow access to workspace inputs for " + name + "?",
+      ))
+    )
+      return denied;
+    guard();
     if (action?.effect === "read" || name === "demo_test") {
       if (!(await check("read"))) return denied;
+      guard();
       if (name === "read_file") {
         const content = files.read(name, a, {
           callId: call.id,
@@ -206,33 +261,24 @@ export class Broker {
         if (result.check) result.check.revision = revision(config.root);
         return result;
       }
-      return {
-        ok: true,
-        content: config.clean(
-          [
-            "list_files",
-            "glob",
-            "symbols",
-            "search_text",
-            "references",
-          ].includes(name)
-            ? await files.search(name, a, signal)
-            : files.read(name, a),
-        ),
-      };
+      const content = [
+        "list_files",
+        "glob",
+        "symbols",
+        "search_text",
+        "references",
+      ].includes(name)
+        ? await files.search(name, a, signal)
+        : files.read(name, a);
+      guard();
+      return { ok: true, content: config.clean(content) };
     }
     if (!config.trusted || mode !== "build" || permission === "read-only")
       return denied;
     if (files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
     if (action?.effect === "write") {
-      if (
-        permission === "custom" &&
-        (!config.settings.custom?.write ||
-          config.settings.custom.write === "deny")
-      )
-        return denied;
-      const patch = files.prepare(name, a);
+      const patch = files.prepare(name, a, true);
       if (
         !(await check(
           patch.protected ? "protected" : "write",
@@ -242,29 +288,35 @@ export class Broker {
         ))
       )
         return denied;
+      guard();
       return this.effect(
         { name, paths: patch.paths, patch: hash(patch.diff) },
-        async () => ({ ok: true, paths: patch.paths, content: patch.apply() }),
+        async () => {
+          guard();
+          return { ok: true, paths: patch.paths, content: patch.apply() };
+        },
       );
     }
     if (name === httpTool.name) {
       if (!(await check("network", "External HTTP GET • no credentials")))
         return denied;
-      return this.effect({ name, url: a.url }, async () => ({
-        ok: true,
-        content: config.clean(await httpGet(String(a.url), signal)),
-      }));
+      guard();
+      return this.effect({ name, url: a.url }, async () => {
+        const content = await httpGet(String(a.url), signal, guard);
+        guard();
+        return { ok: true, content: config.clean(content) };
+      });
     }
     if (processToolNames.some((n) => n === name)) {
-      if (
-        permission === "custom" &&
-        (!config.settings.custom?.process ||
-          config.settings.custom.process === "deny")
-      )
-        return denied;
       const spec = a as unknown as ProcessSpec;
       const sandbox = await sandboxStatus(signal);
-      signal.throwIfAborted();
+      guard();
+      if (!sandbox.available && permission === "custom")
+        return {
+          ...denied,
+          content:
+            "Custom policy requires verified isolation: " + sandbox.reason,
+        };
       const key = sandbox.available
         ? undefined
         : fingerprint(config.root, spec);
@@ -283,6 +335,7 @@ export class Broker {
         ))
       )
         return denied;
+      guard();
       if (key && key !== fingerprint(config.root, spec))
         fail("Executable changed", 3);
       if (before !== revision(config.root))
@@ -309,11 +362,13 @@ export class Broker {
                 },
                 operationId,
               ),
+            guard,
           );
           if ((r.timedOut || r.cancelled) && !sandbox.available)
             throw Error(
               "Host process interrupted. Reconcile effects manually before continuing.",
             );
+          if (!current()) return denied;
           const content = config.clean(JSON.stringify(r));
           const command = [spec.executable, ...spec.argv].join(" ");
           const ok = r.code === 0 && !r.cancelled && !r.timedOut;
@@ -343,12 +398,16 @@ export class Broker {
       this.extension?.tools.some((t) => t.name === name) &&
       (await check("external", "MCP • external side effects"))
     ) {
+      guard();
       return this.effect(
         { name, args: a },
-        async () => ({
-          ok: true,
-          content: config.clean(await this.extension!.call(call, signal)),
-        }),
+        async () => {
+          guard();
+          const content = await extension!.call(call, signal);
+          return current()
+            ? { ok: true, content: config.clean(content) }
+            : denied;
+        },
         true,
       );
     }

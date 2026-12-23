@@ -37,4 +37,30 @@ export function decide({
   if (effect === "write" || (effect === "process" && sandbox)) return "allow";
   return "ask";
 }
+// An operation can require several independently governed effects. In
+// particular, an arbitrary subprocess or plugin handed a checkout can read
+// every file that was mounted. A grant to execute never grants those reads.
+export function prerequisites(effect: Effect): Effect[] {
+  switch (effect) {
+    case "process":
+    case "write":
+    case "external":
+      return ["read", effect];
+    case "protected":
+      return ["read", "write", effect];
+    default:
+      return [effect];
+  }
+}
+
+export function authorize(policy: Policy): Decision {
+  const decisions = prerequisites(policy.effect).map((effect) =>
+    decide({ ...policy, effect }),
+  );
+  return decisions.includes("deny")
+    ? "deny"
+    : decisions.includes("ask")
+      ? "ask"
+      : "allow";
+}
 export * from "./http.js";

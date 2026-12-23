@@ -475,13 +475,22 @@ export function runtimeOptions(root: string, runtime?: string): string[] {
 }
 
 /** Never bind-mount user tree. Only files accepted by file policy enter this copy. */
-async function snapshot(root: string, dir: string, signal: AbortSignal) {
+async function snapshot(
+  root: string,
+  dir: string,
+  signal: AbortSignal,
+  guard?: () => void,
+) {
   let bytes = 0,
     count = 0;
   async function walk(src: string, dst: string) {
+    guard?.();
     for (const name of readdirSync(src)) {
       if (++count > 30000) throw Error("Sandbox file limit");
-      if (count % 32 === 0) await setImmediate();
+      if (count % 32 === 0) {
+        await setImmediate();
+        guard?.();
+      }
       signal.throwIfAborted();
       const file = join(src, name);
       if (file === dir) continue;
@@ -539,6 +548,7 @@ export async function runProcess(
   isolated: boolean,
   verified?: Sandbox,
   onStart?: ProcessObserver,
+  guard?: () => void,
 ): Promise<ProcessResult> {
   const coldGo =
     isolated &&
@@ -558,6 +568,7 @@ export async function runProcess(
   signal.throwIfAborted();
   if (!isolated) {
     const { executable, cwd, env, cli } = resolveHost(root, spec);
+    guard?.();
     return hostRun(
       executable,
       cli ? [cli, ...spec.argv] : spec.argv,
@@ -597,7 +608,7 @@ export async function runProcess(
   try {
     if (/[,\r\n"]/.test(dir)) throw Error("Unsupported temporary path");
     mkdirSync(dir);
-    await snapshot(base, dir, signal);
+    await snapshot(base, dir, signal, guard);
     chmodSync(dir, 0o755);
     const args = [
       ...prefix,
@@ -628,6 +639,7 @@ export async function runProcess(
       spec.executable,
       ...spec.argv,
     ];
+    guard?.();
     const result = await hostRun(
       docker,
       args,
