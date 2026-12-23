@@ -3021,9 +3021,16 @@ export async function interactive(o: Options) {
         ) {
           signal.throwIfAborted();
           trusted();
-          if (s.mode !== "build" && !(await enterBuild(signal))) {
-            show("Saved draft • /tasks start " + item.id);
-            break;
+          if (s.mode !== "build") {
+            // The queue row is durable before Git validates the pending plan.
+            // A failed witness must leave the user with a resumable task ID.
+            let ready = false;
+            try {
+              ready = await enterBuild(signal);
+            } finally {
+              if (!ready && canRead()) show("Saved draft • /tasks start " + item.id);
+            }
+            if (!ready) break;
           }
           await startQueued(queue, item, signal);
         } else

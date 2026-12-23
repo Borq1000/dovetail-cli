@@ -102,9 +102,12 @@ export function gitBytes(
         windowsHide: true,
         stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
         input,
-        // A killed writer can leave an ambiguous lock, index or ref. Use the
-        // comparison runner's deadline for explicit repository operations.
-        timeout: args[0]?.startsWith("--git-dir=") ? 15000 : 3000,
+        // Git for Windows can spend several seconds starting under I/O
+        // pressure. Match the checkout snapshot deadline there and for
+        // repository writes. Never replay a command after a timeout.
+        timeout: process.platform === "win32" || args[0]?.startsWith("--git-dir=")
+          ? 15000
+          : 3000,
         maxBuffer: 2 ** 21,
       },
     );

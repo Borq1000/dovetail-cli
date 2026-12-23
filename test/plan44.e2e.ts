@@ -144,7 +144,10 @@ test("F042 versioned planning, isolated worker and current consent after restart
         const goalAnswers = ["", "", "yes", "no"];
         this.ask = async () => {
           console.log("PROMPT_42");
-          if (action === "goal") return goalAnswers.shift() ?? "no";
+          if (action === "goal" || action === "goal-no-git") {
+            if (action === "goal-no-git" && goalAnswers.length === 2) process.env.PATH = "";
+            return goalAnswers.shift() ?? "no";
+          }
           if (action === "change") writeFileSync("marker.txt","changed");
           if (action === "abort") ctl.abort();
           return action === "no" ? "no" : "yes";
@@ -228,6 +231,16 @@ test("F042 versioned planning, isolated worker and current consent after restart
   const piped = await visit([["/build"]], true, false);
   assert.doesNotMatch(piped, /PROMPT_42/);
   assert.equal(load().session.mode, "plan");
+  // The goal is already durable when the plan witness is checked. A Git
+  // failure at that boundary must not hide the draft or enter build.
+  const interrupted = await visit([["/goal Inspect marker again", "goal-no-git"]]);
+  assert.match(interrupted, /Git unavailable/);
+  const draft = load();
+  const saved = draft.events.findLast(e => e.type === "task.queue" && e.data.objective === "Inspect marker again");
+  assert.ok(saved && saved.data.state === "queued");
+  assert.ok(interrupted.includes("Saved draft • /tasks start " + saved.data.id), interrupted.slice(-640));
+  assert.equal(draft.session.mode, "plan");
+  assert.equal(seen.length, 4);
   const declined = await visit([
     ["/build unexpected task", "no"],
     ["/plan --approve " + child.seq, "abort"],
