@@ -166,7 +166,7 @@ export function preview(
   return redact(patch);
 }
 
-function save(path: string, text: string) {
+function save(path: string, text: string | Buffer) {
   const tmp = path + "." + randomUUID();
   try {
     fs.writeFileSync(tmp, text, { flag: "wx", flush: true, mode: 0o600 });
@@ -405,16 +405,20 @@ export class Journal {
   commit(
     kind: "edit" | "undo" | "redo",
     patch?: Change[],
-    blobs?: Map<string, string>,
+    blobs?: ReadonlyMap<string, string | Buffer>,
     review?: {
       checkpoint?: string;
       head: string;
       identities: (string | undefined)[];
     },
     move = false,
+    verify?: () => void,
   ) {
     return this.lock((h) => {
       if (h.pending) throw Error("Pending patch: recover before writing");
+      // Another writer may have held the lock since the approval. Validate
+      // the observed objects, including read-only sources, under this lock.
+      verify?.();
       if (
         review?.checkpoint &&
         (h.done.at(-1)?.id !== review.head ||
