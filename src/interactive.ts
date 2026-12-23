@@ -19,6 +19,7 @@ import {
   coordinator,
   type Strategy,
   type Job,
+  type Assignment,
   type Report,
   type ControlTools,
 } from "./runtime/board.js";
@@ -38,6 +39,7 @@ import { memoryRecipient } from "./store/memory.js";
 import { parseCompact } from "./store/focus.js";
 import { knowledgeCommand } from "./store/commands.js";
 import { blockingChecks, criteria } from "./obligations.js";
+import { customWorker } from "./security/delegation.js";
 import { ReferenceRoots, referenceName } from "./security/references.js";
 import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
 import { cap } from "./store/ledger.js";
@@ -193,6 +195,13 @@ export async function interactive(o: Options) {
     spec.profile || job.profile || routes.get(spec.mode) || s.profile;
   const workerPolicy = (spec: Specialist, revision?: number) =>
     hash(JSON.stringify([spec, revision]));
+  function validateCustomAssignment(job: Assignment) {
+    if (broker.permission !== "custom") return;
+    const spec = specialist(job.agent);
+    if (!customWorker(c, spec, job.paths) || (job.profile && job.profile !== spec.profile)
+        || assigned.get("agent:" + spec.name)?.length || teamDepth !== 1)
+      fail("Custom delegation denied for " + job.agent, 3);
+  }
   async function schedule(
     signal: AbortSignal,
     reviewersOnly = useTeam === "review",
@@ -216,6 +225,7 @@ export async function interactive(o: Options) {
         useTeam === "review" || teamDepth > 1 ? 1 : 3,
         (job) => {
           const spec = allocated(specialist(job.agent), job.allocation);
+          validateCustomAssignment(job);
           const address = job.board + "-" + job.key;
           // A recovered mailbox mismatch must not spend an attempt or
           // block an independent assignment. Check again at actual start.
@@ -1515,14 +1525,16 @@ export async function interactive(o: Options) {
       const account = showBudget();
       const scope =
         !!p && capabilities(p).tools !== "no" &&
-        mode !== "ask" && canRead() && broker.permission !== "custom";
+        mode !== "ask" && canRead() &&
+        (broker.permission !== "custom" || (c.customWorkers.length > 0 && teamDepth === 1));
       const rolesFor = (policy: Strategy) =>
         scope && policy !== "single"
           ? eligible().filter((x) =>
-            policy === "review"
+            (broker.permission !== "custom" || !!customWorker(c,x)) &&
+            (policy === "review"
               ? x.mode === "review"
               : x.mode !== "build" ||
-                (mode === "build" && ["ask", "workspace"].includes(broker.permission)),
+                (mode === "build" && ["ask", "workspace","custom"].includes(broker.permission))),
           )
           : [];
       const resources = {
@@ -1545,6 +1557,7 @@ export async function interactive(o: Options) {
             (sig) => schedule(sig, strategy === "review"),
             rosterRoles,
             goal?.queueId,
+            validateCustomAssignment,
           )
         : undefined;
       const assessment = assessStrategy(text,{
@@ -2108,6 +2121,10 @@ export async function interactive(o: Options) {
         status();
         if (c.fileRules) show({ fileRules: c.fileRules });
         if (c.processRules) show({ processRules: c.processRules });
+        if (broker.permission === "custom") show({
+          effects:c.settings.custom ?? {}, customWorkers:c.customWorkers,
+          eligible:eligible().filter(x=>customWorker(c,x)).map(x=>x.name),
+        });
         if (c.settings.gitOperations)
           show({
             gitOperations: {
@@ -3360,10 +3377,12 @@ export async function interactive(o: Options) {
           if (first !== "single") {
             trusted();
             writer();
-            if (broker.permission === "custom")
+            if (broker.permission === "custom" && !c.customWorkers.length)
               fail("Custom policy prohibits delegation");
           }
           const options = depthOptions(first, rest);
+          if (broker.permission === "custom" && first !== "single" && options.depth > 1)
+            fail("Custom delegation requires depth 1",3);
           if (options.roster) registry.members(options.roster);
           useTeam = first as Strategy | "auto";
           teamDepth = options.depth;
@@ -3386,6 +3405,8 @@ export async function interactive(o: Options) {
           trusted();
           writer();
           specialist(agent);
+          const prior = board.list().find(j => j.key === job);
+          if (prior) validateCustomAssignment({...prior, agent, profile: prior.agent === agent ? prior.profile : undefined});
           board.retry(job, agent, feedback);
         } else if (first === "run") await schedule(signal);
         else if (first === "discard") {
@@ -3508,12 +3529,24 @@ export async function interactive(o: Options) {
           : "plan";
     const parentPermission = broker.permission;
     const workerPermission = mode === "build" ? parentPermission : "read-only";
+    const custom = parentPermission === "custom";
+    const checkCustom = () => {
+      if (!custom) return;
+      if (kind !== "board" || thread || branch || !details?.length || teamDepth !== 1)
+        fail("Custom permissions require named board assignments", 3);
+      for (const {spec,job,profile} of details) {
+        if (!customWorker(c,spec,job.paths) || profile !== spec.profile ||
+            assigned.get("agent:" + spec.name)?.length)
+          fail("Custom delegation denied for " + spec.name, 3);
+      }
+    };
+    checkCustom();
     if (
       mode === "build" &&
-      (s.mode !== "build" || !["workspace", "ask"].includes(parentPermission))
+      (s.mode !== "build" || !["workspace", "ask","custom"].includes(parentPermission))
     )
       fail("/build + /permissions ask or workspace required", 3);
-    if (s.mode === "ask" || broker.permission === "custom")
+    if (s.mode === "ask")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
     // Supersede the old version before any skill or delegation prompt.
@@ -3590,6 +3623,7 @@ export async function interactive(o: Options) {
             })),
           } : {}),
           permission: workerPermission,
+          ...(custom ? {customWorkers: details?.map(({spec,job})=>customWorker(c,spec,job.paths))} : {}),
           approvedInputs: inputs,
           skills,
           mode,
@@ -3612,6 +3646,7 @@ export async function interactive(o: Options) {
       return;
     const verifyWorker = () => {
       checkDeadline(signal);
+      checkCustom();
       branch?.verify();
       if (
         revisionAtStart !== undefined &&
@@ -3835,7 +3870,7 @@ export async function interactive(o: Options) {
     try {
       const result = await compare({
         profiles,
-        independentGit: mode === "build" && !!c.gitPolicy(true),
+        independentGit: !custom && mode === "build" && !!c.gitPolicy(true),
         readPaths,
         readOnly: mode !== "build",
         root,
@@ -3886,7 +3921,7 @@ export async function interactive(o: Options) {
           child.profiles = c.profiles;
           child.settings = c.settings;
           authorize();
-          c.bindChild(child);
+          c.bindChild(child, custom ? detail!.job.paths : undefined);
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
           let workerStatus = "failed";
@@ -4027,7 +4062,7 @@ export async function interactive(o: Options) {
             };
             let control: ControlTools | undefined;
             try {
-              if (detail && !spec?.readPaths)
+              if (detail && !custom && !spec?.readPaths)
                 control =
                   consultation(detail.job, { channel, spec: detail.spec }) ??
                   communication(
@@ -4038,7 +4073,7 @@ export async function interactive(o: Options) {
                   );
               // A consultation cannot be reopened as a standalone worker
               // without the parent's restrictions and spending allowance.
-              if (!branch)
+              if (!branch && !custom)
                 bindDiscussion(
                   db,
                   s.id,

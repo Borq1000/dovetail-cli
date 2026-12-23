@@ -1,3 +1,4 @@
+import { scopedFiles, type CustomWorker } from "./security/delegation.js";
 import { workspaceIdentity, legacyOwner } from "./security/workspace.js";
 import { ProjectDenials } from "./security/denials.js";
 import type { FileRules } from "./security/file-rules.js";
@@ -129,6 +130,7 @@ export class Config {
     gitOperations?: Partial<Record<"main" | "worker", GitPolicy>>;
     fileRules?: FileRules;
     bindings?: Record<string, string>;
+    customWorkers?: CustomWorker[];
     custom?: Record<string, "allow" | "deny" | "ask">;
     lang?: "ru" | "en";
     processRules?: ProcessRules;
@@ -250,11 +252,24 @@ export class Config {
     return [];
   }
   private fileRevoked = false;
+  get customWorkers(): readonly CustomWorker[] {
+    if (this.delegated || this.settings.custom?.read !== "allow" ||
+        !this.settings.customWorkers?.length) return [];
+    try {
+      const disk = read<Config["settings"]>(join(this.home, "settings.json"), {});
+      if (settingsVersion(this.home, disk) === this.initialSettingsVersion &&
+          isDeepStrictEqual(this.settings, disk))
+        return disk.customWorkers ?? [];
+    } catch { /* Missing or unreadable policy cannot grant delegation. */ }
+    return [];
+  }
   // A changed settings file invalidates writes until the user reloads it.
   // A delegated checkout must never select policy from its private home.
   get fileRules(): FileRules {
     const issuer = this.lease?.issuer ?? this.parent;
-    if (issuer) return issuer.fileRules;
+    if (issuer) return this.lease?.writeScope
+      ? scopedFiles(issuer.fileRules, this.lease.writeScope)
+      : issuer.fileRules;
     if (this.fileRevoked) return [];
     try {
       const disk = read<Config["settings"]>(
@@ -282,8 +297,8 @@ export class Config {
     this.settings = parent.settings;
     this.credentialHome = parent.credentialHome;
   }
-  private lease?: { issuer: Config; granted: string; identity: string };
-  bindChild(child: Config): void {
+  private lease?: { issuer: Config; granted: string; identity: string; writeScope?: string[] };
+  bindChild(child: Config, writeScope?: readonly string[]): void {
     const granted = this.trustVersion;
     if (!granted || child === this || child.lease)
       fail("Invalid or revoked parent grant", 3);
@@ -293,7 +308,9 @@ export class Config {
       ancestor = ancestor.lease?.issuer
     )
       if (ancestor === child) fail("Cyclic delegation", 3);
-    child.lease = { issuer: this, granted, identity: child.identity() };
+    if (writeScope?.some(path => !/^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(path)))
+      fail("Invalid delegated path", 3);
+    child.lease = { issuer: this, granted, identity: child.identity(), writeScope: writeScope && [...writeScope] };
   }
   private identity() {
     return workspaceIdentity(this.root);

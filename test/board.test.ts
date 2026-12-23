@@ -203,3 +203,18 @@ test("recipient grant changes when a provider key rotates in place", () => {
     delete process.env.DT_KEY_ROTATION_TEST;
   }
 });
+
+test("F047 custom assignment refusal leaves the active board unchanged before plan or retry", async (t) => {
+  const {board}=fixture(t);
+  const control = coordinator(board, ["reviewer","critic"],"team",async()=>assert.fail("no dispatch"),[],undefined,
+    job=>{ if(job.agent!=="reviewer" || job.paths.length) throw Error("outside approved assignment"); });
+  const call = (name:string, args:Record<string,unknown>)=>control.call({name,id:name,arguments:args},new AbortController().signal);
+  await assert.rejects(call("team_plan",{assignments:[task("aa"),task("bb",[],["src"])]}),/outside approved/);
+  assert.deepEqual(board.list(),[]);
+  await call("team_plan",{assignments:[task("aa")]});
+  const [job]=board.claim(1);
+  board.report(job,{ok:false,summary:"needs review",paths:[],checks:[]});
+  const before=board.list();
+  await assert.rejects(call("team_retry",{key:"aa",agent:"critic",feedback:"review"}),/outside approved/);
+  assert.deepEqual(board.list(),before);
+});

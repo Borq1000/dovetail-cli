@@ -476,6 +476,7 @@ export function coordinator(
   dispatch: (signal: AbortSignal) => Promise<void>,
   roster: readonly { name: string; mode: "plan" | "review" | "build"; profile?: string }[] = [],
   goalId?: string,
+  validateAssignment?: (job: Assignment) => void,
 ): ControlTools {
   const recovering = board.pendingFor(goalId);
   const allowed = new Set(roles);
@@ -563,6 +564,7 @@ export function coordinator(
               "Resume the existing assignments via team_board and team_run",
             );
           scope(assignments);
+          for (const job of assignments) validateAssignment?.(job);
           board.plan(assignments, goalId);
           break;
         case "team_retry":
@@ -575,6 +577,8 @@ export function coordinator(
             );
           if (!allowed.has(agent))
             throw Error("Specialist outside approved roster");
+          const prior = current.find(job=>job.key===key);
+          if (prior) validateAssignment?.({...prior, agent, profile: prior.agent === agent ? prior.profile : undefined});
           board.retry(key, agent, feedback);
           break;
         case "team_run":
