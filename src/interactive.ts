@@ -1697,6 +1697,7 @@ export async function interactive(o: Options) {
           project: root,
           guard,
           reviewResults: true,
+          authorize: (url) => show("OAuth • open this link in your browser and return to the console within 2 minutes.\n" + url.href),
         });
         broker.extension = mcp;
         show(await mcp.command(arg, signal));

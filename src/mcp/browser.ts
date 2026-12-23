@@ -145,6 +145,7 @@ async function installRelay(
   });
 }
 
+export class BrowserFailure extends Error {}
 export class BrowserProbe {
   private image?: { id: string; data: Buffer };
   private stop = new AbortController();
@@ -181,7 +182,7 @@ export class BrowserProbe {
     if (!/^\/(?!\/)[a-zA-Z0-9_./-]*$/.test(path) || path.includes(".."))
       throw Error("Invalid app path");
     const { chromium } = await import("playwright-core").catch(() => {
-      throw Error("Install optional playwright-core and Chrome");
+      throw new BrowserFailure("Install optional playwright-core and Chrome");
     });
     check();
     this.image = undefined;
@@ -190,7 +191,7 @@ export class BrowserProbe {
         channel: "chrome",
         headless: true,
         chromiumSandbox: true,
-        timeout: 14000,
+        timeout: 20000,
         env: Object.fromEntries(
           [
             "TEMP",
@@ -215,8 +216,11 @@ export class BrowserProbe {
         ],
       })
       .catch(() => {
-        throw Error("Chrome unavailable or sandbox startup failed");
+        throw new BrowserFailure(
+          "Chrome unavailable or sandbox startup failed",
+        );
       });
+    let phase = "context creation";
     const stop = () => void browser.close().catch(() => {});
     signal.addEventListener("abort", stop, { once: true });
     try {
@@ -234,7 +238,7 @@ export class BrowserProbe {
         serviceWorkers: "block",
         permissions: [],
       });
-      context.setDefaultTimeout(5000);
+      context.setDefaultTimeout(10000);
       await installRelay(context, this.origin, counts, check, signal);
       const page = await context.newPage();
       context.on("page", (p) => {
@@ -247,8 +251,10 @@ export class BrowserProbe {
       page.on("pageerror", () => {
         counts.pageErrors++;
       });
+      phase = "local app load";
       const response = await page.goto("https://dovetail.invalid" + path);
       if (!response?.ok()) throw Error();
+      phase = "interaction";
       for (const action of data.actions ?? []) {
         check();
         if ((action.role === "textbox") !== (action.text !== undefined))
@@ -258,10 +264,12 @@ export class BrowserProbe {
           action.text,
         );
       }
+      phase = "network idle";
       await page.waitForLoadState("networkidle");
       check();
       if (new URL(page.url()).origin !== "https://dovetail.invalid")
         throw Error();
+      phase = "viewport measurement";
       const width = await page.evaluate(() => window.innerWidth),
         height = await page.evaluate(() => window.innerHeight);
       if (width !== data.width || height !== data.height) throw Error();
@@ -275,10 +283,11 @@ export class BrowserProbe {
         checkboxes: await page.getByRole("checkbox").count(),
       };
       if (data.screenshot) {
+        phase = "screenshot";
         const png = await page.screenshot({
           type: "png",
           mask: [page.locator("input,textarea,[contenteditable]")],
-          timeout: 3000,
+          timeout: 10000,
         });
         check();
         if (png.length < 12 * 1024 * 1024)
@@ -297,8 +306,8 @@ export class BrowserProbe {
     } catch {
       this.image = undefined;
       check();
-      throw Error(
-        "Local browser inspection failed. Verify the app, viewport and requested controls.",
+      throw new BrowserFailure(
+        "Local browser inspection failed during " + phase + ".",
       );
     } finally {
       signal.removeEventListener("abort", stop);

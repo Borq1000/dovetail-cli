@@ -1,0 +1,169 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Mcp } from "../src/mcp/index.js";
+
+test("local MCP OAuth public client with S256, resource binding, issuer check, refresh and logout", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let issuer = "",
+    resource = "",
+    challenge = "",
+    lastToken = "",
+    expired = false,
+    failRefresh = false;
+  const requests: string[] = [];
+  const service = createServer(async (req, res) => {
+    const u = new URL(req.url!, issuer);
+    const ok = (x: unknown) =>
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify(x));
+    if (u.pathname.startsWith("/.well-known/oauth-protected-resource"))
+      return ok({ resource, authorization_servers: [issuer] });
+    if (u.pathname.startsWith("/.well-known/oauth-authorization-server"))
+      return ok({
+        issuer,
+        authorization_endpoint: issuer + "/authorize",
+        token_endpoint: issuer + "/token",
+        revocation_endpoint: issuer + "/revoke",
+        code_challenge_methods_supported: ["S256"],
+        response_types_supported: ["code"],
+        token_endpoint_auth_methods_supported: ["none"],
+        authorization_response_iss_parameter_supported: true,
+      });
+    let body = "";
+    for await (const b of req) body += b;
+    if (u.pathname === "/token") {
+      const form = new URLSearchParams(body);
+      assert.equal(form.get("client_id"), "dovetail-test");
+      assert.equal(form.get("resource"), resource);
+      const grant = form.get("grant_type")!;
+      requests.push(grant);
+      if (grant === "authorization_code") {
+        assert.equal(form.get("code"), "test-opaque-code");
+        assert.equal(
+          createHash("sha256")
+            .update(form.get("code_verifier")!)
+            .digest("base64url"),
+          challenge,
+        );
+      } else {
+        assert.equal(form.get("refresh_token"), "private_REFRESH");
+        if (failRefresh)
+          return res
+            .writeHead(400, { "content-type": "application/json" })
+            .end(JSON.stringify({ error: "invalid_grant" }));
+      }
+      lastToken = "private_ACCESS" + requests.length;
+      return ok({
+        access_token: lastToken,
+        token_type: "Bearer",
+        refresh_token: "private_REFRESH",
+        scope: "read",
+        expires_in: expired ? 1 : 3600,
+      });
+    }
+    if (u.pathname === "/revoke") {
+      requests.push("revoke");
+      return ok({});
+    }
+    if (u.pathname === "/mcp") {
+      const { id, method } = JSON.parse(body);
+      assert.equal(req.headers.authorization, "Bearer " + lastToken);
+      requests.push(method);
+      if (method === "tools/list")
+        return ok({
+          id,
+          jsonrpc: "2.0",
+          result: {
+            tools: [
+              { name: "read", inputSchema: { type: "object", properties: {} } },
+            ],
+          },
+        });
+      return ok({
+        id,
+        jsonrpc: "2.0",
+        result: { content: [{ type: "text", text: lastToken }] },
+      });
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => service.listen(0, "127.0.0.1", r));
+  issuer = "http://127.0.0.1:" + (service.address() as { port: number }).port;
+  resource = issuer + "/mcp";
+  const home = mkdtempSync(join(tmpdir(), "dovetail-oauth-"));
+  const mcp = new Mcp(home, async () => true, {
+    authorize: async (url: URL) => {
+      assert.equal(url.searchParams.get("resource"), resource);
+      assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+      challenge = url.searchParams.get("code_challenge")!;
+      const callback = new URL(url.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("code", "test-opaque-code");
+      callback.searchParams.set("state", url.searchParams.get("state")!);
+      callback.searchParams.set("iss", issuer + "/malicious");
+      assert.equal((await fetch(callback)).status, 400);
+      callback.searchParams.set("iss", issuer);
+      assert.equal((await fetch(callback)).status, 200);
+    },
+  });
+  t.after(async () => {
+    await mcp.close();
+    service.closeAllConnections();
+    service.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const cmd = (arg: string) => mcp.command(arg, AbortSignal.timeout(20000));
+  await cmd(
+    "add lab " +
+      JSON.stringify({
+        url: resource,
+        protocol: "2026-07-28",
+        oauth: { issuer, clientId: "dovetail-test", scopes: ["read"] },
+      }),
+  );
+  await assert.rejects(cmd("connect lab"), /auth/);
+  expired = true;
+  await cmd("auth lab");
+  expired = false;
+  t.mock.timers.tick(1001);
+  const invoke = () =>
+    mcp.call(
+      { id: "m", name: "mcp_lab__read", arguments: {} },
+      AbortSignal.timeout(10000),
+    );
+  assert.doesNotMatch(await invoke(), /private_ACCESS/);
+  assert.equal(requests.filter((x) => x === "refresh_token").length, 1);
+  for (const name of readdirSync(home))
+    assert.doesNotMatch(
+      readFileSync(join(home, name), "utf8"),
+      /private_ACCESS|private_REFRESH|test-opaque-code/,
+    );
+  const other = new Mcp(home, async () => true);
+  t.after(() => other.close());
+  if (process.platform === "win32") {
+    await other.command("connect lab", AbortSignal.timeout(10000));
+  }
+  await cmd("logout lab");
+  if (process.platform === "win32") {
+    await assert.rejects(
+      other.call(
+        { id: "m", name: "mcp_lab__read", arguments: {} },
+        AbortSignal.timeout(10000),
+      ),
+    );
+  }
+  assert(requests.includes("revoke"));
+  await assert.rejects(cmd("connect lab"), /logged out/);
+  expired = true;
+  await cmd("auth lab");
+  failRefresh = true;
+  t.mock.timers.tick(1001);
+  await assert.rejects(invoke(), /auth|cancelled/);
+  assert.equal(requests.filter((x) => x === "tools/call").length, 1);
+  assert.equal(requests.filter((x) => x === "refresh_token").length, 2);
+});

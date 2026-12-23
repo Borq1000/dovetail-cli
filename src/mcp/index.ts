@@ -1,6 +1,17 @@
+import {
+  OAuthSession,
+  validateOAuth,
+  type OAuth,
+  type Notify,
+} from "./oauth.js";
 import { atomic, hash } from "../config.js";
 import { redact } from "../security/path.js";
-import { BrowserProbe, browserTools, localOrigin } from "./browser.js";
+import {
+  BrowserFailure,
+  BrowserProbe,
+  browserTools,
+  localOrigin,
+} from "./browser.js";
 import { modernRequest } from "./http.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +23,7 @@ import type { Tool } from "../core/index.js";
 
 type Endpoint =
   | { command: string; args?: string[]; env?: string[] }
-  | { url: string; bearerEnv?: string; protocol?: "2026-07-28" };
+  | { url: string; oauth?: OAuth; bearerEnv?: string; protocol?: "2026-07-28" };
 type Server = (Endpoint | { browser: string }) & {
   disabled?: boolean;
   allowTools?: string[];
@@ -20,7 +31,10 @@ type Server = (Endpoint | { browser: string }) & {
 };
 type Remote = {
   client: Client;
-  modern?: { url: string; authorization?: string };
+  modern?: {
+    url: string;
+    authorization?: (signal: AbortSignal) => Promise<string | undefined>;
+  };
   check: () => void;
 };
 type Link = {
@@ -36,6 +50,7 @@ type Scope = {
   servers?: string[];
   guard?: () => void;
   reviewResults?: boolean;
+  authorize?: Notify;
 };
 const browserMethods = new Set([
   "take_screenshot",
@@ -114,12 +129,16 @@ function validate(s: Server) {
   }
   if ("url" in s) {
     assert(
-      allowed(s, [...keys, "url", "bearerEnv", "protocol"]) &&
+      allowed(s, [...keys, "url", "bearerEnv", "protocol", "oauth"]) &&
         (s.protocol === undefined || s.protocol === "2026-07-28") &&
         typeof s.url === "string" &&
         (!s.bearerEnv || envName(s.bearerEnv)),
     );
     const u = new URL(s.url);
+    if (s.oauth !== undefined) {
+      assert(!s.bearerEnv);
+      validateOAuth(s.oauth);
+    }
     assert(
       !u.username &&
         !u.password &&
@@ -155,26 +174,32 @@ function validate(s: Server) {
       );
   }
 }
-async function transport(s: Endpoint, home: string, check: () => void) {
+async function transport(
+  s: Endpoint,
+  home: string,
+  check: () => void,
+  authorization: (signal: AbortSignal) => Promise<string | undefined>,
+) {
   if ("url" in s) {
     const { StreamableHTTPClientTransport } =
       await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
     const url = new URL(s.url);
     return new StreamableHTTPClientTransport(url, {
-      requestInit: {
-        redirect: "error",
-        headers: s.bearerEnv
-          ? { Authorization: "Bearer " + env(s.bearerEnv) }
-          : {},
-      },
-      fetch: (input, init) => {
+      requestInit: { redirect: "error" },
+      fetch: async (input, init) => {
         assert(
           new URL(input instanceof Request ? input.url : String(input)).href ===
             url.href,
           "MCP destination changed",
         );
         check();
-        return fetch(input, { ...init, redirect: "error" });
+        const headers = new Headers(init?.headers);
+        const token = await authorization(
+          init?.signal ?? AbortSignal.timeout(15000),
+        );
+        check();
+        if (token) headers.set("Authorization", token);
+        return fetch(input, { ...init, headers, redirect: "error" });
       },
       reconnectionOptions: {
         maxRetries: 0,
@@ -247,21 +272,30 @@ async function rpc<T>(
 ): Promise<T> {
   signal.throwIfAborted();
   remote.check();
-  if (remote.modern)
-    return schema.parse(
-      await modernRequest(
-        remote.modern.url,
-        method,
-        params,
-        signal,
-        remote.modern.authorization,
-      ),
+  try {
+    if (remote.modern) {
+      const authorization = await remote.modern.authorization?.(signal);
+      remote.check();
+      return schema.parse(
+        await modernRequest(
+          remote.modern.url,
+          method,
+          params,
+          signal,
+          authorization,
+        ),
+      );
+    }
+    return (await remote.client.request(
+      { method, params },
+      schema as never,
+      limit(signal),
+    )) as T;
+  } catch {
+    throw Error(
+      "MCP RPC failed. Check /mcp doctor and /mcp auth. Reconcile any pending effects.",
     );
-  return remote.client.request(
-    { method, params },
-    schema as never,
-    limit(signal),
-  ) as Promise<T>;
+  }
 }
 async function discover(
   id: string,
@@ -416,6 +450,18 @@ function toolResult(
 export class Mcp implements Extension {
   private links = new Map<string, Link>();
   private denied = new Set<string>();
+  private sessions = new Map<string, OAuthSession>();
+  private session(id: string, s: Server) {
+    if (!("url" in s) || !s.oauth) return;
+    const scope = JSON.stringify([id, this.scope.project, this.scope.agent]);
+    const key = hash(JSON.stringify([scope, s.url, s.oauth]));
+    if (!this.sessions.has(key))
+      this.sessions.set(
+        key,
+        new OAuthSession(this.home, scope, s.url, s.oauth),
+      );
+    return this.sessions.get(key)!;
+  }
   constructor(
     private home: string,
     private approve: (detail: string) => Promise<boolean>,
@@ -496,6 +542,26 @@ export class Mcp implements Extension {
       );
       if (action === "logout") this.denied.add(id);
       await this.disconnect(id);
+      const current = this.servers()[id];
+      if (action === "logout" && current) {
+        const session = this.session(id, current);
+        if (session) {
+          const remote = await this.approve(
+            "Revoke OAuth credentials at configured issuer? Declining removes local access only.",
+          );
+          const revoked = await session.logout(signal, () => {
+            assert(remote, "Local logout");
+            this.scope.guard?.();
+            assert(
+              JSON.stringify(this.servers()[id]) === JSON.stringify(current),
+              "MCP changed",
+            );
+          });
+          return revoked
+            ? "OAuth grants revoked"
+            : "Local OAuth grant removed. Remote revocation unconfirmed.";
+        }
+      }
       return action === "logout"
         ? "Local access revoked for " +
             id +
@@ -512,6 +578,10 @@ export class Mcp implements Extension {
         action === "add" ? !Object.hasOwn(map, id) : Object.hasOwn(map, id),
         "MCP registration conflict or unknown ID",
       );
+      const previous =
+        action === "edit" || action === "remove"
+          ? this.session(id, map[id])
+          : undefined;
       if (action === "add" || action === "edit") {
         const item = JSON.parse(input);
         validate(item);
@@ -529,6 +599,10 @@ export class Mcp implements Extension {
         "Config changed, retry",
       );
       atomic(this.path(project), { version: 1, servers: map });
+      if (previous)
+        await previous.logout(signal, () => {
+          throw Error("Local cleanup only");
+        });
       return (
         "MCP " + action + " " + id + " • " + (project ? "project" : "global")
       );
@@ -590,8 +664,8 @@ export class Mcp implements Extension {
       source = JSON.stringify(server);
     if (action === "auth") {
       assert(
-        "url" in server && server.bearerEnv,
-        "Use bearerEnv for static bearer authentication",
+        "url" in server && (server.oauth || server.bearerEnv),
+        "Configure oauth or bearerEnv first",
       );
       secretsFor(server);
       this.denied.delete(id);
@@ -688,10 +762,11 @@ export class Mcp implements Extension {
     );
     await this.disconnect(id);
     const secrets = secretsFor(server);
+    const envSecrets = JSON.stringify(secrets);
     const check = () => {
       this.check(id, source, signal);
       assert(
-        JSON.stringify(secretsFor(server)) === JSON.stringify(secrets),
+        JSON.stringify(secretsFor(server)) === envSecrets,
         "MCP credential changed",
       );
     };
@@ -737,6 +812,18 @@ export class Mcp implements Extension {
       { capabilities: {} },
     );
     const remote: Remote = { client, check };
+    const oauth = this.session(id, server);
+    if (oauth && action === "auth") {
+      assert(this.scope.authorize, "Use an interactive console for OAuth");
+      await oauth.login(signal, check, this.scope.authorize);
+    }
+    const authorization = async (signal: AbortSignal) => {
+      remote.check();
+      if (oauth)
+        return await oauth.authorization(signal, () => remote.check(), secrets);
+      if ("url" in server && server.bearerEnv)
+        return "Bearer " + env(server.bearerEnv);
+    };
     let closed = false;
     client.onclose = () => {
       closed = true;
@@ -746,13 +833,14 @@ export class Mcp implements Extension {
       if ("url" in server && server.protocol === "2026-07-28")
         remote.modern = {
           url: server.url,
-          authorization: server.bearerEnv
-            ? "Bearer " + env(server.bearerEnv)
-            : undefined,
+          authorization,
         };
       else {
-        const channel = await transport(server, this.home, () =>
-          remote.check(),
+        const channel = await transport(
+          server,
+          this.home,
+          () => remote.check(),
+          authorization,
         );
         check();
         await client.connect(channel, limit(signal));
@@ -782,7 +870,7 @@ export class Mcp implements Extension {
           "MCP changed, reconnect",
         );
         assert(
-          JSON.stringify(secretsFor(server)) === JSON.stringify(secrets),
+          JSON.stringify(secretsFor(server)) === envSecrets,
           "MCP credential changed",
         );
       };
@@ -798,7 +886,7 @@ export class Mcp implements Extension {
       )
         throw Error(e.message.split(".")[0]);
       throw Error(
-        "MCP connection failed. Check credentials, endpoint and protocol with /mcp doctor.",
+        "MCP connection failed. Check credentials via /mcp auth and protocol with /mcp doctor.",
       );
     }
   }
@@ -862,6 +950,11 @@ export class Mcp implements Extension {
       return text;
     } catch (e) {
       await this.disconnect(id);
+      if (e instanceof BrowserFailure) throw e;
+      if (e instanceof Error && e.message.startsWith("MCP RPC failed."))
+        throw Error(
+          "MCP RPC failed. Check /mcp auth. Reconcile pending effects before retrying.",
+        );
       if (e instanceof Error && /^MCP changed/.test(e.message))
         throw Error("MCP changed, reconnect");
       throw Error(

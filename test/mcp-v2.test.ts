@@ -18,9 +18,17 @@ async function fixture(t: TestContext, kind = "normal") {
     const { method, id, params } = JSON.parse(body);
     methods.push(method);
     const respond = (result: unknown) =>
-      res
-        .writeHead(200, { "Content-Type": "application/json" })
-        .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      kind === "sse"
+        ? res
+            .writeHead(200, { "Content-Type": "text/event-stream" })
+            .end(
+              "event: message\ndata: " +
+                JSON.stringify({ jsonrpc: "2.0", id, result }) +
+                "\n\n",
+            )
+        : res
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
     if (kind === "modern") {
       assert.equal(req.headers["mcp-protocol-version"], "2026-07-28");
       assert.equal(req.headers["mcp-method"], method);
@@ -98,7 +106,9 @@ async function fixture(t: TestContext, kind = "normal") {
       join(home, "mcp.json"),
       JSON.stringify({ version: 1, servers: { lab: { url, ...options } } }),
     );
-  configure(kind === "modern" ? { protocol: "2026-07-28" } : {});
+  configure(
+    kind === "modern" || kind === "sse" ? { protocol: "2026-07-28" } : {},
+  );
   const cmd = (arg: string) => mcp.command(arg, signal());
   const invoke = (args: Record<string, unknown>, name = "observe") =>
     mcp.call({ id: "c", name: "mcp_lab__" + name, arguments: args }, signal());
@@ -283,4 +293,52 @@ test("MCP rechecks current trust at RPC boundary and before returning an externa
   await assert.rejects(invoke());
   assert.equal(f.count(), 1);
   assert.equal(reviews, 1);
+});
+
+test("modern SSE and indirect protected arguments", async (t) => {
+  const f = await fixture(t, "sse");
+  await f.cmd("connect lab");
+  await assert.rejects(
+    f.invoke({ text: "hello", nested: [{ filePath: "output.png" }] }),
+    /protected/,
+  );
+  assert.equal(f.count(), 0);
+  assert.match(await f.invoke({ text: "hello" }), /structuredContent/);
+  assert.equal(f.count(), 1);
+});
+test("MCP project override, agent allowlist, explicit tool scope, consent to release", async (t) => {
+  const f = await fixture(t);
+  const scope = {
+    project: "example",
+    agent: "qa",
+    servers: ["lab"],
+    reviewResults: true,
+  };
+  const mcp = new Mcp(
+    f.home,
+    async (text) => !text.includes("Release untrusted"),
+    scope,
+  );
+  const main = new Mcp(f.home, async () => true, { project: "example" });
+  const child = new Mcp(f.home, async () => true, { ...scope, servers: [] });
+  t.after(async () => {
+    await Promise.all([mcp.close(), main.close(), child.close()]);
+  });
+  const cfg = { url: f.url, allowTools: ["observe"], agents: ["qa"] };
+  await mcp.command("--project add lab " + JSON.stringify(cfg), signal());
+  await assert.rejects(main.command("connect lab", signal()), /this agent/);
+  await assert.rejects(
+    child.command("connect lab", signal()),
+    /outside agent scope/,
+  );
+  await mcp.command("connect lab", signal());
+  assert.equal(mcp.tools.length, 1);
+  const result = await mcp.call(
+    { id: "c", name: "mcp_lab__observe", arguments: { text: "hello" } },
+    signal(),
+  );
+  assert.match(result, /withheld/);
+  assert.doesNotMatch(result, /PRIVATE|value|42/);
+  await f.cmd("connect lab"); // no project override
+  assert.equal(f.mcp.tools.length, 1);
 });
