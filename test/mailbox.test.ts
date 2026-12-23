@@ -3,8 +3,13 @@ import assert from "node:assert/strict";
 import { Store } from "../src/store/index.js";
 import { Team } from "../src/runtime/team.js";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import { Config } from "../src/config.js";
+import { Broker } from "../src/broker.js";
+import { memoryRecipient } from "../src/store/memory.js";
+import { run } from "../src/runner.js";
 test("G04 durable mailbox survives restart, rejects replay and preserves audience boundaries", (t) => {
   const home = mkdtempSync(join(tmpdir(), "dt-mail-"));
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
@@ -157,3 +162,148 @@ test("G04 account rotation fences recovered mail and pending dispatch until the 
     db.close();
   }
 });
+
+test("G04 recovered specialist mail needs the exact policy even if role and profile match", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const id = db.create("demo").id;
+  const start = (team: Team, policy?: string) =>
+    team.start(
+      "a",
+      "demo",
+      "reviewer",
+      "check",
+      new AbortController().signal,
+      undefined,
+      policy,
+    );
+  const original = new Team(db, id);
+  const first = start(original, "A");
+  original.send("a", "local observation");
+  first.finish("blocked");
+  const recovered = new Team(db, id);
+  assert.throws(() => start(recovered), /recipient/);
+  assert.throws(() => start(recovered, "B"), /recipient/);
+  const second = start(recovered, "A");
+  assert.equal(second.take(), "local observation");
+  second.dispatch();
+  second.settle(true);
+  assert.deepEqual(new Team(db, id).inbox(), []);
+});
+
+for (const stage of ["reserved", "responding", "disconnecting"]) {
+  test(
+    "G04 revocation while " +
+      stage +
+      " keeps mail pending and preserves the transport's accounting outcome",
+    async (t) => {
+      const dir = realpathSync.native(
+        mkdtempSync(join(tmpdir(), "dt-receipt-")),
+      );
+      const home = join(dir, "home"),
+        root = join(dir, "root");
+      mkdirSync(home, { mode: 0o700 });
+      mkdirSync(root);
+      const config = new Config(home, root);
+      config.trust(true);
+      const db = new Store(root, home);
+      const id = db.create("local", "plan").id;
+      const revoke = () => {
+        config.trust(false);
+        config.trust(true);
+      };
+      const packets: string[] = [];
+      const server = createServer(async (req, res) => {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        packets.push(raw);
+        if (stage !== "reserved") revoke();
+        if (stage === "disconnecting") {
+          res.destroy();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: { role: "assistant", content: "OK" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 110, completion_tokens: 10 },
+          }),
+        );
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      t.after(() => {
+        server.closeAllConnections();
+        server.close();
+        db.close();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      });
+      const profile = {
+        provider: "custom",
+        protocol: "chat-completions",
+        model: "test",
+        baseURL:
+          "http://127.0.0.1:" + (server.address() as { port: number }).port,
+        capabilities: {
+          streaming: "no" as const,
+          tools: "yes" as const,
+          contextTokens: 65536,
+          maxOutputTokens: 512,
+        },
+        tariff: { currency: "USD", input: 1, output: 1 },
+      };
+      config.save("local", profile);
+      const team = new Team(db, id, undefined, undefined, (name) =>
+        memoryRecipient(name, profile, config.trustVersion),
+      );
+      const signal = AbortSignal.timeout(30000);
+      const channel = team.start("qa", "local", "qa", "Review", signal);
+      team.send("qa", "PRIVATE_MAIL");
+      const result = await run({
+        broker: new Broker(config, db, id, async () => true, "read-only"),
+        profile,
+        profileId: "local",
+        mode: "plan",
+        task: "Review",
+        signal,
+        channel,
+        context: "",
+        send: "workspace",
+        limits: { maxSteps: 3, maxActions: 3, timeoutMs: 30000 },
+        emit(type, data) {
+          db.append(id, type, data);
+          if (type === "request.reserved" && stage === "reserved") revoke();
+        },
+      });
+      assert.notEqual(result.code, 0);
+      const sent = stage !== "reserved";
+      assert.equal(packets.length, sent ? 1 : 0);
+      if (sent) assert.match(packets[0], /PRIVATE_MAIL/);
+      assert.equal(
+        new Team(db, id).inbox()[0]?.state,
+        sent ? "dispatched" : "delivered",
+      );
+      if (stage === "disconnecting") {
+        assert.equal(db.usage(id).pending, 1);
+        assert.ok(db.usage(id).byCurrency.USD.reservedMicros > 0);
+        assert.deepEqual(
+          db.charges(id).map((row) => row.actual),
+          [null],
+        );
+        return;
+      }
+      assert.equal(db.usage(id).pending, 0);
+      assert.deepEqual(
+        db.charges(id).map((row) => row.actual),
+        [sent ? { input: 110, output: 10 } : { input: 0, output: 0 }],
+      );
+      assert.equal(db.usage(id).byCurrency.USD.spentMicros, sent ? 120 : 0);
+    },
+  );
+}

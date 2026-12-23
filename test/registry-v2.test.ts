@@ -158,3 +158,18 @@ test("F142 trust revocation and optimistic project cleanup never leak custom tem
   reg.forgetAtRevision(reg.revision());
   assert.throws(() => reg.get("qa2"));
 });
+
+test("F142 a new trust grant cannot validate an old roster approval", async (t) => {
+  const { c, reg } = fixture(t);
+  const observer = new Config(c.home, c.root);
+  await assert.rejects(
+    reg.command("clone qa before_revoke", async () => {
+      observer.trust(false);
+      observer.trust(true);
+      return true;
+    }),
+    /trust/i,
+  );
+  assert.equal(reg.revision(), 0);
+  assert.throws(() => reg.get("before_revoke"));
+});

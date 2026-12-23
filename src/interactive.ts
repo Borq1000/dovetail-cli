@@ -224,8 +224,20 @@ export async function interactive(o: Options) {
     }
   }
   const openTeam = () =>
-    new Team(db, s.id, show, (text) => c.clean(text), (id) =>
-      memoryRecipient(id, c.profile(id), c.trustVersion),
+    new Team(
+      db,
+      s.id,
+      show,
+      (text) => c.clean(text),
+      (id) => {
+        const model = c.profile(id);
+        const grant = c.trustVersion;
+        // Demo has no remote profile to bind. Its pending instructions still
+        // belong to the grant under which the operator sent them.
+        return model
+          ? memoryRecipient(id, model, grant)
+          : hash(JSON.stringify([id, grant]));
+      },
     );
   let team = openTeam();
   const appearancePath = join(home, "appearance.json");
@@ -2657,7 +2669,7 @@ export async function interactive(o: Options) {
     if (!text) fail("Worker task required");
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
-    const revisionAtStart = hierarchical ? registry.revision() : undefined;
+    const revisionAtStart = jobs ? registry.revision() : undefined;
     const specs = jobs?.map((j) => branch?.spec ?? specialist(j.agent));
     const supervisors = branch?.supervisors ?? [];
     const parentId = supervisors.at(-1)?.channel.member.id;
@@ -2776,10 +2788,13 @@ export async function interactive(o: Options) {
       ))
     )
       return;
-    const authorize = () => {
+    const verifyWorker = () => {
       signal.throwIfAborted();
       branch?.verify();
-      if (hierarchical && registry.revision() !== revisionAtStart)
+      if (
+        revisionAtStart !== undefined &&
+        registry.revision() !== revisionAtStart
+      )
         fail("Specialist roster changed during delegation", 3);
       trusted();
       writer();
@@ -2801,14 +2816,17 @@ export async function interactive(o: Options) {
         )
       )
         fail("Worker recipient changed during approval", 3);
-      db.assertResolved();
-      if (broker.files.hasPending())
-        fail("Interrupted patch • /recover before workers", 3);
       if (
         mode === "build" &&
         (s.mode !== "build" || broker.permission !== "workspace")
       )
         fail("Worker permission revoked", 3);
+    };
+    const authorize = () => {
+      verifyWorker();
+      db.assertResolved();
+      if (broker.files.hasPending())
+        fail("Interrupted patch • /recover before workers", 3);
     };
     authorize();
     const { compare } = await import("./parallel/index.js");
@@ -2991,17 +3009,7 @@ export async function interactive(o: Options) {
                 agentId,
                 signal,
                 (msg) => prompts(msg, agentId),
-                () => {
-                  signal.throwIfAborted();
-                  trusted();
-                  writer();
-                  if (
-                    c.trustVersion !== granted ||
-                    s.mode !== "build" ||
-                    broker.permission !== "workspace"
-                  )
-                    fail("Delegated server access revoked", 3);
-                },
+                verifyWorker,
               );
             }
             const start = performance.now();
@@ -3015,6 +3023,7 @@ export async function interactive(o: Options) {
               detail?.task ?? text,
               signal,
               parentId,
+              spec ? hash(JSON.stringify(spec)) : undefined,
             );
             const attribution = {
               teamId: detail?.job.board ?? thread?.teamId ?? turn,
@@ -3053,20 +3062,16 @@ export async function interactive(o: Options) {
             }
             const out = await run({
               broker: worker,
-              verifyScope: thread
-                ? () => {
-                    validateDiscussion(c, registry, thread);
-                  }
-                : hierarchical
-                  ? () => {
-                      authorize();
-                      if (incompleteConsultation)
-                        fail(
-                          "Incomplete consultation. Review /board before retry.",
-                          3,
-                        );
-                    }
-                  : undefined,
+              verifyScope: () => {
+                if (hierarchical) authorize();
+                else verifyWorker();
+                if (thread) validateDiscussion(c, registry, thread);
+                if (incompleteConsultation)
+                  fail(
+                    "Incomplete consultation. Review /board before retry.",
+                    3,
+                  );
+              },
               channel,
               profile: workerProfile,
               profileId: id,
@@ -3259,10 +3264,7 @@ export async function interactive(o: Options) {
           record("worker.approved", receipt);
           authorize();
           await broker.effect({ name: "merge", ...receipt }, async () => {
-            signal.throwIfAborted();
-            trusted();
-            if (c.trustVersion !== granted)
-              fail("Worker permission revoked", 3);
+            verifyWorker();
             const effect = patch.apply();
             transferred = true;
             return effect;

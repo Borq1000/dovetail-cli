@@ -376,33 +376,44 @@ async function runInner(o: Run) {
         verifyInput(clean);
         db.assertDispatch(id, reservation);
       });
+      try {
+        emit("request.reserved", { recipient, stepId, size });
+        broker.files.confirmReads(clean.messages);
+        o.channel?.dispatch();
+      } catch (error) {
+        // prepare has not returned the packet to the adapter. A revoked
+        // mailbox receipt here cannot have incurred provider charges.
+        db.settle(
+          reservation,
+          { input: 0, output: 0 },
+          { completed: false, rejected: true, recipient, stepId },
+        );
+        throw error;
+      }
       reservations.set(stepId, reservation);
-      emit("request.reserved", { recipient, stepId, size });
-      broker.files.confirmReads(clean.messages);
-      o.channel?.dispatch();
       return clean;
     },
     settle(stepId, usage, timing, completed, rejected) {
-      o.channel?.settle(completed);
       const key = reservations.get(stepId);
       if (key && usage) {
+        let cost;
         try {
-          const cost = db.settle(key, usage, {
+          cost = db.settle(key, usage, {
             ...timing,
             completed,
             recipient,
             stepId,
           });
-          o.channel?.event("ui.usage", {
-            input: usage.input,
-            output: usage.output,
-            cost,
-            currency: p?.tariff?.currency,
-          });
         } catch (error) {
           db.markChargeUnknown(id, key);
           throw error;
         }
+        o.channel?.event("ui.usage", {
+          input: usage.input,
+          output: usage.output,
+          cost,
+          currency: p?.tariff?.currency,
+        });
       }
       if (key && !usage) {
         if (rejected)
@@ -421,6 +432,9 @@ async function runInner(o: Run) {
           });
         }
       }
+      // The response's usage survives a subsequent refusal to acknowledge
+      // mail for an account whose authority changed during the request.
+      o.channel?.settle(completed);
     },
     async execute(call, signal, waiting) {
       await o.channel?.ready(signal);

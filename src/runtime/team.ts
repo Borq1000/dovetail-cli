@@ -9,6 +9,7 @@ type Envelope = {
   profile: string;
   role?: string;
   audience?: string;
+  policy?: string;
   text: string;
   state: Receipt;
 };
@@ -187,6 +188,7 @@ export class Team {
     task: string,
     parent: AbortSignal,
     parentId?: string,
+    policy?: string,
   ) {
     parent.throwIfAborted();
     if (!id || id === "all" || id === "user" || !profile || !role)
@@ -210,7 +212,7 @@ export class Team {
         "Undelivered mail belongs to a different role. Review via /mail before reassigning.",
       );
     const recipient = this.audience?.(profile);
-    if (pending.some((m) => m.audience !== recipient))
+    if (pending.some((m) => m.audience !== recipient || m.policy !== policy))
       throw Error(
         "Mailbox recipient changed. Inspect /mail and cancel undelivered instructions before reassigning.",
       );
@@ -233,7 +235,7 @@ export class Team {
     ).data as Member;
     this.replace(member);
     this.observed.delete(id);
-    const channel = new Channel(this, member, parent, recipient);
+    const channel = new Channel(this, member, parent, recipient, policy);
     this.active.set(id, channel);
     return channel;
   }
@@ -270,6 +272,7 @@ export class Team {
           existing.from !== from ||
           existing.text !== text ||
           existing.profile !== profile ||
+          existing.policy !== target.policy ||
           existing.audience !== target.recipient ||
           (existing.role !== undefined && existing.role !== target.member.role)
         )
@@ -290,6 +293,7 @@ export class Team {
         profile,
         role: target.member.role,
         audience: target.recipient,
+        policy: target.policy,
         state: "queued",
       });
     }
@@ -338,6 +342,7 @@ export class Team {
           : !channel ||
             this.active.get(mail.to) !== channel ||
             channel.signal.aborted ||
+            mail.policy !== channel.policy ||
             mail.audience !== channel.recipient ||
             mail.audience !== this.audience?.(mail.profile)) ||
         (state === "accepted" && mail.state !== "dispatched") ||
@@ -535,6 +540,7 @@ export class Channel {
     readonly member: Member,
     parent: AbortSignal,
     readonly recipient?: string,
+    readonly policy?: string,
   ) {
     this.signal = AbortSignal.any([parent, this.abort.signal]);
   }

@@ -264,7 +264,10 @@ export class AgentRegistry {
   constructor(private readonly config: Config) {}
   /** Keep project state in private storage and recheck the revision under SQLite's
    * write lock. No lock is held during an interactive approval. */
-  private snapshot(write?: Snapshot): Snapshot {
+  private snapshot(
+    write?: Snapshot,
+    grant = this.config.trustVersion,
+  ): Snapshot {
     const { home, root } = this.config;
     const canonical = realpathSync.native(home),
       project = realpathSync.native(root);
@@ -325,7 +328,8 @@ export class AgentRegistry {
       if (!write) return state;
       if (write.revision !== state.revision)
         throw Error("Roster changed since approval");
-      if (!this.config.trusted) throw Error("Project trust revoked");
+      if (!grant || grant !== this.config.trustVersion)
+        throw Error("Project trust revoked");
       db.prepare("INSERT OR REPLACE INTO roster VALUES(1,?,?)").run(
         write.revision + 1,
         JSON.stringify(write.roster),
@@ -371,6 +375,7 @@ export class AgentRegistry {
     const team = first === "team";
     const [verb, input] = team ? split(rest) : [first, rest];
     const [key, payload] = split(input);
+    const grant = this.config.trustVersion;
     const state = this.snapshot();
     const { roster, revision } = state;
     const teams = [...groups, ...roster.teams];
@@ -491,10 +496,11 @@ export class AgentRegistry {
       2,
     );
     if (!(await approve(review))) throw Error("Roster change declined");
-    if (!this.config.trusted) throw Error("Project trust revoked");
+    if (!grant || this.config.trustVersion !== grant)
+      throw Error("Project trust revoked");
     checkRoster(roster, this.config);
     return {
-      revision: this.snapshot(state).revision,
+      revision: this.snapshot(state, grant).revision,
       action: verb,
       before,
       after,

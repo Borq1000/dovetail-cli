@@ -27,6 +27,10 @@ for (const scenario of [
   "steer",
   "quota",
   "default",
+  "policy",
+  "roster",
+  "revoke",
+  "overdepth",
 ] as const)
   test(
     "F012 CLI with restricted read-only hierarchy and local HTTP model: " +
@@ -73,6 +77,8 @@ for (const scenario of [
           let raw = "";
           for await (const chunk of req) raw += chunk;
           const { tools, messages } = JSON.parse(raw);
+          if (scenario === "policy")
+            assert.doesNotMatch(raw, /Stop and review/);
           const names: string[] = tools.map((x: any) => x.function.name);
           const call = (name: string, args: unknown) => ({
             role: "assistant",
@@ -104,7 +110,10 @@ for (const scenario of [
                 ],
               });
             else if (lead === 2) message = call("team_run", {});
-            else {
+            else if (scenario === "roster") {
+              assert.match(last.content, /roster changed/i);
+              message = answer("Stopped after roster change");
+            } else {
               assert.match(
                 last.content,
                 scenario === "nested" || scenario === "default"
@@ -124,7 +133,10 @@ for (const scenario of [
                 ? "reviewer"
                 : "critic";
             seen.push(role);
-            const allow = role !== "critic" && scenario !== "default";
+            const allow =
+              role !== "critic" &&
+              !["default", "roster"].includes(scenario) &&
+              !(scenario === "overdepth" && role === "reviewer");
             assert.deepEqual(
               names.sort(),
               allow ? ["read_file", "team_consult"] : ["read_file"],
@@ -139,7 +151,18 @@ for (const scenario of [
               );
             }
             if (role === "captain") {
-              if (!allow || last.role === "tool") {
+              if (scenario === "roster") {
+                assert.equal(
+                  seen.filter((x) => x === "captain").length,
+                  1,
+                  "stale specialist sent a second request",
+                );
+                await new AgentRegistry(new Config(home, root)).command(
+                  'edit captain {"tools":[]}',
+                  async () => true,
+                );
+                message = call("read_file", { path: "source.txt" });
+              } else if (!allow || last.role === "tool") {
                 if (scenario === "nested")
                   assert.match(last.content, /Reviewer findings/);
                 message = answer("Captain findings");
@@ -149,6 +172,13 @@ for (const scenario of [
                   objective: "SECOND_123 Check assumptions",
                 });
             } else if (role === "reviewer") {
+              // At depth two the server intentionally requests an unoffered
+              // third level. The CLI must reject it before any prompt or work.
+              if (scenario === "revoke") {
+                const other = new Config(home, root);
+                other.trust(false);
+                other.trust(true);
+              }
               if (last.role === "tool") {
                 assert.match(last.content, /Critic findings/);
                 message = answer("Reviewer findings");
@@ -241,8 +271,20 @@ for (const scenario of [
             maxCost: scenario === "quota" ? 0.065536 : 1,
           }),
         "/roster team create council captain,reviewer,critic,backend",
-        "/team team council" + (scenario === "default" ? "" : " --depth 3"),
+        "/team team council" +
+          (["default", "roster"].includes(scenario)
+            ? ""
+            : scenario === "overdepth"
+              ? " --depth 2"
+              : " --depth 3"),
         "MAIN_ONLY_MARKER examine design",
+        ...(scenario === "policy"
+          ? [
+              '/roster edit captain {"instructions":"Changed assignment policy"}',
+              "/board retry inspect captain Check the same task",
+              "/board run",
+            ]
+          : []),
         "/board",
       ];
       const keyboard = join(tmp, "keyboard.mjs");
@@ -264,7 +306,7 @@ for (const scenario of [
         if(board.decisions?.at(-1)?.action==="delegation"){
           approvals++
           if(approvals===2 && scenario==="decline") return "no"
-          if(approvals===2 && scenario==="steer"){
+          if(approvals===2 && ["steer", "policy"].includes(scenario)){
             const parent=board.members.find(m=>m.role==="captain"&&m.active)
             assert.ok(this.options.control("/tell "+parent.id+" Stop and review"))
           }
@@ -276,7 +318,7 @@ for (const scenario of [
         return "yes"
       }
       for(const line of ${JSON.stringify(steps)})await dispatch(line,new AbortController().signal)
-      assert.equal(approvals,scenario==="default"?1:["decline","steer","quota"].includes(scenario)?2:3)
+      assert.equal(approvals,["default","roster"].includes(scenario)?1:["decline","steer","quota","revoke","overdepth"].includes(scenario)?2:3)
       assert.ok(this.options.dashboard().members.every(m=>!m.active))
     }
   `,
@@ -311,9 +353,28 @@ for (const scenario of [
       const critic = members.find((x) => x.role === "critic");
       assert.equal(captain.parent, "main");
       assert.equal(db.usage(id).calls, seen.length);
-      assert.equal(db.usage(id).byCurrency.USD.spentMicros, 110 * seen.length);
       assert.equal(db.budgetStatus(id)?.completionMicros, undefined);
-      assert.equal(db.usage(id).pending, 0);
+      if (scenario === "overdepth") {
+        // The unauthorized tool makes the reviewer's HTTP answer invalid.
+        // Its counters are not a trusted final receipt. Keep the full hold.
+        assert.ok(reviewer);
+        assert.equal(db.usage(id).pending, 1);
+        assert.equal(db.usage(id).byCurrency.USD.reservedMicros, 65536);
+        assert.equal(db.usage(id).byCurrency.USD.spentMicros, 440);
+        assert.deepEqual(
+          db
+            .charges(id)
+            .filter((r) => r.actual === null)
+            .map((r) => r.meta.agentId),
+          [reviewer.id],
+        );
+      } else {
+        assert.equal(
+          db.usage(id).byCurrency.USD.spentMicros,
+          110 * seen.length,
+        );
+        assert.equal(db.usage(id).pending, 0);
+      }
       assert.equal(
         job.state,
         scenario === "nested" || scenario === "default"
@@ -348,6 +409,29 @@ for (const scenario of [
             discussion(db, id, config, new AgentRegistry(config), critic!.id),
           /session unavailable/,
         );
+      } else if (scenario === "roster") {
+        assert.deepEqual(seen, ["main", "main", "captain", "main"]);
+        assert.ok(
+          !new Team(db, id)
+            .history(captain.id)
+            .some(
+              (e) =>
+                e.type === "runtime.activity" &&
+                e.data.type === "tool.result" &&
+                String(e.data.detail).includes("measured sample"),
+            ),
+        );
+      } else if (scenario === "revoke") {
+        assert.deepEqual(seen, ["main", "main", "captain", "reviewer"]);
+        assert.equal(job.consultations?.[0].state, "blocked");
+        assert.equal(critic, undefined);
+      } else if (scenario === "overdepth") {
+        assert.deepEqual(seen, ["main", "main", "captain", "reviewer", "main"]);
+        assert.deepEqual(
+          job.consultations?.map((c) => c.state),
+          ["blocked"],
+        );
+        assert.equal(critic, undefined);
       } else if (scenario === "cancel") {
         assert.equal(captain.state, "cancelled");
         assert.equal(reviewer?.state, "cancelled");
@@ -365,7 +449,8 @@ for (const scenario of [
           assert.deepEqual(seen, ["main", "main", "captain", "main"]);
         }
         if (scenario === "decline") assert.equal(reviewer, undefined);
-        if (scenario === "steer") {
+        if (scenario === "steer" || scenario === "policy") {
+          if (scenario === "policy") assert.equal(job.tries, 2);
           assert.equal(reviewer, undefined);
           const [pending] = new Team(db, id).inbox(captain.id);
           assert.equal(pending.text, "Stop and review");

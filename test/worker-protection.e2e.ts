@@ -189,6 +189,34 @@ test("G01/G09 workers honor revocation and incomplete operations, refuse a faile
       assert.equal(JSON.parse(readFileSync(demo, "utf8")).rates.student, 10);
       assert.deepEqual(git("ls-files", "--stage"), index);
       assert.equal(readFileSync(source, "utf8"), "manual");
+
+      // Reopen the defect. Change the grant immediately after recording the
+      // merge, before the verifier starts in the actual checkout.
+      const fixture = JSON.parse(readFileSync(demo, "utf8"));
+      fixture.rates.student = 15;
+      writeFileSync(demo, JSON.stringify(fixture, null, 2) + "\n");
+      const rootChecks = () =>
+        events("tool.result").filter((e) => e.data.scope === "root");
+      const prior = rootChecks().length;
+      assert.equal(prior, 1);
+      const append = db.append.bind(db);
+      t.mock.method(db, "append", (...args: Parameters<Store["append"]>) => {
+        const event = append(...args);
+        if (event.type === "worker.applied") {
+          config.trust(false);
+          config.trust(true);
+        }
+        return event;
+      });
+      await command("/compare demo test", "yes", "1", "yes");
+      assert.equal(events("worker.applied").length, 2);
+      assert.equal(JSON.parse(readFileSync(demo, "utf8")).rates.student, 10);
+      assert.equal(rootChecks().length, prior);
+      const last = events("worker.result").at(-1)?.data;
+      assert.equal(last.status, "applied_unconfirmed");
+      assert.equal(last.transferred, true);
+      assert.match(last.error, /revoked/i);
+      assert.deepEqual(git("ls-files", "--stage"), index);
     },
   );
   await interactive({
