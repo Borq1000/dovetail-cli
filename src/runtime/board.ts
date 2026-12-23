@@ -1,6 +1,11 @@
 import { assessStrategy } from "./strategy.js";
 import { randomUUID } from "node:crypto";
 import { MAX_DEPTH } from "./hierarchy.js";
+import {
+  compactReport,
+  reportPacket,
+  type SelfReport,
+} from "./worker-report.js";
 import type { Store } from "../store/index.js";
 import type { Tool } from "../core/index.js";
 import type { Call } from "../providers/index.js";
@@ -17,6 +22,14 @@ export type Report = {
   summary: string;
   paths: string[];
   checks: unknown[];
+  actions?: { name: string; ok: number; failed: number }[];
+  evidence?: {
+    revision: string;
+    passed: number;
+    pending: number;
+    missing: number;
+  };
+  selfReport?: SelfReport;
   risk?: string;
   truncated?: boolean;
 };
@@ -305,16 +318,20 @@ export class Board {
     )
       throw Error("Invalid read-only consultation report");
     const ok = this.consultationsPassed(children, child) && report.ok;
-    child.report = {
+    // Read-only consultation results never disclose command lines.
+    child.report = compactReport({
+      ...report,
       ok,
-      summary: report.summary.slice(0, 1600),
       checks: [],
-      paths: [],
-    };
+      truncated: report.truncated || report.checks.length > 0,
+    });
     child.state = ok ? "reported" : "blocked";
     child.ended = Date.now();
     this.save(jobs);
-    return structuredClone(child.report);
+    const saved = this.jobs
+      .flatMap((job) => job.consultations ?? [])
+      .find((job) => job.attempt === lease.attempt)!;
+    return structuredClone(saved.report!);
   }
   private consultationsPassed(children: Job[], parent: Job) {
     const own = children.filter((x) => x.parent?.attempt === parent.attempt);
@@ -345,43 +362,7 @@ export class Board {
       throw Error("Missing report");
     if (report.paths.some((path) => !ownsPath(job.paths, path)))
       throw Error("Report outside task ownership");
-    // Only the compact, visible evidence fields belong in another worker's
-    // context. A reported command is a reference, never a proof of success.
-    const checks: unknown[] = [];
-    for (const raw of report.checks.slice(-12)) {
-      if (!raw || typeof raw !== "object") continue;
-      const { command, exitCode, revision } = raw as Record<string, unknown>;
-      if (
-        typeof command !== "string" ||
-        command.length > 1024 ||
-        !Number.isSafeInteger(exitCode)
-      )
-        continue;
-      checks.push({
-        command,
-        exitCode,
-        ...(typeof revision === "string" && revision.length <= 128
-          ? { revision }
-          : {}),
-      });
-    }
-    const paths = report.paths.slice(0, 100);
-    while (paths.length && JSON.stringify(paths).length > 4096) paths.pop();
-    const risk = report.risk?.slice(0, 512);
-    job.report = {
-      ok: report.ok,
-      summary: report.summary.slice(0, 2000),
-      paths,
-      checks,
-      ...(risk ? { risk } : {}),
-      ...(report.truncated ||
-      paths.length !== report.paths.length ||
-      checks.length !== report.checks.length ||
-      report.summary.length > 2000 ||
-      risk !== report.risk
-        ? { truncated: true }
-        : {}),
-    };
+    job.report = compactReport(report);
     job.state = report.ok ? "reported" : "blocked";
     job.ended = Date.now();
     this.save(jobs);
@@ -529,32 +510,7 @@ export function coordinator(
       signal.throwIfAborted();
       const jobs = board.list();
       scope(jobs);
-      // Shrink details before serialization, never cut a JSON string or lose
-      // the last blocked task just because earlier reports were verbose.
-      for (const limit of [undefined, 384, 0]) {
-        const payload = JSON.stringify(
-          jobs.map(({ key, state, agent, report, after, tries }) => ({
-            key,
-            state,
-            agent,
-            after,
-            tries,
-            report:
-              !report || limit === undefined
-                ? report
-                : {
-                    ok: report.ok,
-                    truncated: true,
-                    summary: report.summary.slice(0, limit),
-                    risk: report.risk?.slice(0, Math.min(128, limit)),
-                    pathsCount: report.paths.length,
-                    checksCount: report.checks.length,
-                  },
-          })),
-        );
-        if (payload.length <= 24000) return payload;
-      }
-      throw Error("Task board exceeds model response limit");
+      return reportPacket(jobs);
     },
   };
 }

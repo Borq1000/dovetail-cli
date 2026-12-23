@@ -2714,6 +2714,8 @@ export async function interactive(o: Options) {
     if (!text) fail("Worker task required");
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
+    const { dependencies, reportInstructions, WorkerReport } =
+      await import("./runtime/worker-report.js");
     const revisionAtStart = jobs ? registry.revision() : thread?.registryRevision;
     const specs = jobs?.map((j) => branch?.spec ?? specialist(j.agent));
     const supervisors = branch?.supervisors ?? [];
@@ -2725,16 +2727,12 @@ export async function interactive(o: Options) {
         fail("Specialist profile is fixed");
       if (spec.mode === "build" && !job.paths.length)
         fail("Authors require declared writable paths");
-      const dependencies = board
-        .list()
-        .filter((x) => job.after.includes(x.key))
-        .map((x) => ({ key: x.key, report: x.report }));
       const task = [
         job.objective,
         job.feedback ? "Feedback: " + job.feedback : "",
         job.paths.length ? "Paths: " + job.paths.join(", ") : "",
-        dependencies.length && !spec.readPaths
-          ? "Untrusted dependencies: " + JSON.stringify(dependencies)
+        job.after.length && !spec.readPaths
+          ? "Untrusted dependencies: " + dependencies(board.list(), job.after)
           : "",
       ]
         .filter(Boolean)
@@ -3170,6 +3168,7 @@ export async function interactive(o: Options) {
               channel.finish("failed", "Session binding failed");
               throw error;
             }
+            const observed = new WorkerReport();
             const out = await run({
               broker: worker,
               // The parent journal can legitimately contain a sibling MCP
@@ -3193,7 +3192,9 @@ export async function interactive(o: Options) {
               profileId: id,
               mode,
               task: detail?.task ?? text,
-              userInstructions: spec?.instructions,
+              userInstructions: detail
+                ? [spec?.instructions, reportInstructions].filter(Boolean).join("\n")
+                : spec?.instructions,
               quota: spec,
               ancestors: supervisors.map(({ channel, spec }) => ({
                 agentId: channel.member.id,
@@ -3209,6 +3210,7 @@ export async function interactive(o: Options) {
               signal,
               emit: (type, data) => {
                 if (type === "request.reserved") steps.add(data.stepId);
+                if (type === "tool.result") observed.observe(data);
                 if (type !== "text.delta")
                   store.append(session.id, type, data, turn);
               },
@@ -3242,16 +3244,14 @@ export async function interactive(o: Options) {
               out.paths.some((path) => !ownsPath(detail.job.paths, path))
             )
               fail("Candidate changed a path outside its assignment");
-            results[index] = {
-              ok: out.code === 0,
-              summary: c.clean(out.answer || out.next).slice(0, 1600),
-              paths: out.paths,
-              checks: out.checks.map(({ command, exitCode, revision }) => ({
-                command,
-                exitCode,
-                revision,
-              })),
-            };
+            // A stopped tool loop can leave a provisional assistant message
+            // in answer. Only an actual final reply can supply public claims.
+            const last = out.messages.at(-1);
+            const final = last?.role === "assistant" && !last.calls?.length;
+            results[index] = observed.finish(
+              final ? out : { ...out, answer: "", next: "Worker " + out.status },
+              (value) => c.clean(value),
+            );
             const verification = out.goal.verification;
             const confirmation =
               mode === "build" && out.status === "awaiting_confirmation" &&
