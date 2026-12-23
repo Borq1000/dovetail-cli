@@ -553,3 +553,99 @@ test("F051 custom protected denial and invalid masks cannot be granted by a file
     );
   }
 });
+
+test("F052 worker case change preserves Git index, approval boundaries, verification and undo", async (t) => {
+  const rules = [
+    rule("move_from", "**"),
+    rule("move_to", "**"),
+    rule("create_file", "**"),
+    rule("delete_file", "**"),
+  ];
+  const f = fixture(t, false, rules);
+  const { root, home } = f.issuer;
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      windowsHide: true,
+      encoding: "utf8",
+    });
+  git("init", "--template=", "-q");
+  const source = "tracer.ts",
+    target = "Tracer.ts";
+  const bytes = "export const tracer = true;";
+  f.write(source, bytes);
+  git("add", "--", source);
+  const index = git("ls-files", "--stage");
+  const exact = (dir: string, name: string) => {
+    assert.equal(realpathSync.native(join(dir, name)), join(dir, name));
+    assert.equal(readFileSync(join(dir, name), "utf8"), bytes);
+  };
+  const files = f.broker.files;
+  let verified = 0;
+  async function integrate(revoke: boolean) {
+    return compare({
+      root,
+      home,
+      profiles: ["worker"],
+      independentGit: true,
+      signal: AbortSignal.timeout(30000),
+      async run(tree, _, state) {
+        const child = new FileTools(
+          tree,
+          state,
+          "worker",
+          () => f.issuer.fileRules,
+        );
+        child.read("read_file", { path: source });
+        const op = child.prepare("move_file", { path: source, to: target });
+        op.apply();
+        exact(tree, target);
+        assert.deepEqual(new Set(op.paths), new Set([source, target]));
+        return {
+          code: 0,
+          answer: "Rename",
+          checks: [],
+          paths: op.paths,
+          movePaths: child.movePaths(),
+        };
+      },
+      async choose(preview, _, available) {
+        assert.deepEqual(available, [0], preview);
+        assert.ok(preview.includes(source) && preview.includes(target));
+        return 0;
+      },
+      async verify(tree) {
+        verified++;
+        exact(tree, target);
+        exact(root, source);
+        return { passed: true, summary: "verified" };
+      },
+      async apply(changes, fresh) {
+        const patch = files.prepareMerge(changes);
+        assert.ok(patch.diff.includes(source) && patch.diff.includes(target));
+        if (revoke)
+          writeFileSync(
+            f.settings,
+            JSON.stringify({
+              fileRules: [...rules, rule("move_to", target, "deny")],
+            }),
+          );
+        fresh();
+        patch.apply();
+      },
+    });
+  }
+  await assert.rejects(integrate(true), /denied/);
+  exact(root, source);
+  assert.equal(git("ls-files", "--stage"), index);
+  writeFileSync(f.settings, JSON.stringify({ fileRules: rules }));
+  assert.equal(await integrate(false), "verified");
+  assert.equal(verified, 2);
+  exact(root, target);
+  assert.equal(git("ls-files", "--stage"), index);
+  files.undo();
+  exact(root, source);
+  files.redo();
+  exact(root, target);
+  assert.equal(git("ls-files", "--stage"), index);
+});

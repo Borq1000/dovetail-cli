@@ -21,6 +21,7 @@ export interface Candidate {
 interface Change {
   path: string;
   move?: true;
+  rename?: string;
   before: string | null;
   after: string | null;
 }
@@ -161,6 +162,14 @@ function readScopes(input: Comparison["readPaths"], count: number) {
       owners.some((owner) => path === owner || path.startsWith(owner + "/"));
   });
 }
+function caseChange(from: string, to: string) {
+  return (
+    process.platform === "win32" &&
+    from !== to &&
+    dirname(from) === dirname(to) &&
+    from.toLowerCase() === to.toLowerCase()
+  );
+}
 function snapshot(
   root: string,
   signal: AbortSignal,
@@ -182,14 +191,20 @@ function snapshot(
   const base: Snapshot = new Map();
   let size = 0,
     omitted = 0;
-  for (const path of paths) {
+  for (let path of paths) {
     signal.throwIfAborted();
     if (sensitive(path)) {
       omitted++;
       continue;
     }
     try {
-      if (normalize(root, path) !== path) throw Error("Noncanonical path");
+      const actual = normalize(root, path);
+      if (actual !== path) {
+        // Git retains the spelling in the index after a Windows case rename.
+        // Witness the physical name, never silently omit that tracked file.
+        if (!caseChange(path, actual)) throw Error("Noncanonical path");
+        path = actual;
+      }
     } catch {
       omitted++;
       continue;
@@ -346,16 +361,49 @@ export async function compare(o: Comparison): Promise<string> {
         guard();
         const changes: Change[] = [];
         const allows = scopes?.[i];
-        for (const path of new Set(result.paths)) {
+        const touched = new Set(result.paths);
+        for (const path of touched) {
           // Check before looking up the original or producing even a draft.
           // An ignored existing file is not an authorized new path.
           if (allows && (!allows(path) || hiddenOriginal(path)))
             throw Error("Proposal outside worker read scope");
-          if (
-            normalize(tree, path) !== path ||
-            normalize(o.root, path, true) !== path
-          )
-            throw Error("Unsafe worker path");
+          const physical = normalize(tree, path);
+          const original = normalize(o.root, path, true);
+          if (physical !== path || original !== path) {
+            // Require both names in the journal and the same physical alias
+            // in each workspace. Restricted snapshots cannot widen a grant.
+            if (
+              allows ||
+              !caseChange(original, physical) ||
+              (path !== physical && path !== original) ||
+              !touched.has(original) ||
+              !touched.has(physical) ||
+              !result.movePaths?.has(original) ||
+              !result.movePaths.has(physical) ||
+              normalize(tree, original) !== physical ||
+              normalize(o.root, physical, true) !== original ||
+              !base.has(original) ||
+              base.has(physical)
+            )
+              throw Error("Unsafe worker path");
+            if (path !== original) continue;
+            const source = base.get(original)!;
+            const { text, version } = current(tree, physical);
+            if (
+              !version ||
+              source.text !== text ||
+              source.mode !== version.mode
+            )
+              throw Error("Separate case-only rename and content changes");
+            changes.push({
+              path,
+              rename: physical,
+              before: text,
+              after: text,
+              move: true,
+            });
+            continue;
+          }
           const before = base.get(path)?.text ?? null;
           const { version, text } = current(tree, path);
           const after = version ? text : null;
@@ -371,7 +419,11 @@ export async function compare(o: Comparison): Promise<string> {
         }
         validate(o.root, base, changes);
         const diff = changes
-          .map(({ path, before, after }) => preview(path, before, after))
+          .map(({ path, rename, before, after }) =>
+            rename
+              ? "Rename " + path + " → " + rename
+              : preview(path, before, after),
+          )
           .join("\n");
         if (diff.length > 128 * 1024)
           throw Error("Patch too large for full preview");
@@ -402,9 +454,9 @@ export async function compare(o: Comparison): Promise<string> {
     const variants = new Map<string, Set<string | null>>();
     for (const report of reports)
       if (report.status === "fulfilled")
-        for (const { path, after } of report.value.changes) {
+        for (const { path, rename, after } of report.value.changes) {
           const versions = variants.get(path) ?? new Set();
-          versions.add(after);
+          versions.add(JSON.stringify([rename, after]));
           variants.set(path, versions);
         }
     const conflicts = [...variants]
@@ -463,7 +515,10 @@ export async function compare(o: Comparison): Promise<string> {
       candidates.push(selected.value.result);
       for (const change of selected.value.changes) {
         const previous = merged.get(change.path);
-        if (previous && previous.after !== change.after)
+        if (
+          previous &&
+          (previous.after !== change.after || previous.rename !== change.rename)
+        )
           throw Error("Conflicting selected patches: " + change.path);
         // Identical proposals must preserve any move authorization required
         // by either contributor, regardless of selection order.
@@ -475,8 +530,11 @@ export async function compare(o: Comparison): Promise<string> {
     validate(o.root, base, changes);
     assertRoot();
     const proposed = new Map(base);
-    for (const { path, after } of changes) {
-      if (after === null) proposed.delete(path);
+    for (const { path, rename, after } of changes) {
+      if (rename) {
+        proposed.set(rename, base.get(path)!);
+        proposed.delete(path);
+      } else if (after === null) proposed.delete(path);
       else
         proposed.set(path, {
           text: after,

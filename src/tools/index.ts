@@ -597,6 +597,7 @@ export class FileTools {
       before: string | null;
       after: string | null;
       move?: true;
+      rename?: string;
     }[],
   ): Prepared {
     if (!Array.isArray(input) || input.length > 50)
@@ -622,6 +623,17 @@ export class FileTools {
       if ((version ? text : null) !== entry.before)
         throw Error("Conflict: stale merge " + path);
       if (version) blobs.set(version.hash, text);
+      if (entry.rename !== undefined) {
+        const rename = entry.rename;
+        if (
+          process.platform !== "win32" || !version || !entry.move ||
+          entry.before !== entry.after || path !== entry.path || path === rename ||
+          dirname(path) !== dirname(rename) || key(path) !== key(rename) ||
+          normalize(this.root, rename, true) !== path
+        ) throw Error("Invalid merge rename");
+        changes.set(key(path),{path,rename,before:version,after:version,move:true});
+        continue;
+      }
       const after =
         entry.after === null
           ? null

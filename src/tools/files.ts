@@ -87,7 +87,10 @@ const reverse = (changes: Change[]) =>
 function movePaths(transactions: Transaction[]) {
   const paths = new Set<string>();
   for (const tx of transactions)
-    for (const c of tx.changes) if (tx.move || c.move) paths.add(c.path);
+    for (const c of tx.changes) if (tx.move || c.move || c.rename) {
+      paths.add(c.path);
+      if (c.rename) paths.add(c.rename);
+    }
   return paths;
 }
 export function textFile(buf: Buffer) {
