@@ -862,9 +862,12 @@ export class Mcp implements Extension {
           link.browser && rest.length === 1,
           "Expected local browser screenshot ID",
         );
+        const name = link.browser.screenshotName(rest[0]);
         assert(
           await this.approve(
-            "Export local screenshot into Dovetail home. Page may contain private data.",
+            "Export local screenshot " +
+              name +
+              " into Dovetail home. Page may contain private data.",
           ),
           "MCP export denied",
         );
@@ -1029,6 +1032,7 @@ export class Mcp implements Extension {
             this.check(id, source);
           },
           this.scope.project,
+          this.home,
         ),
         tools,
         source,

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { extname, isAbsolute, join } from "node:path";
 import { readChecked, safePath, sensitive } from "../security/path.js";
+import { workspaceIdentity } from "../security/workspace.js";
 
 export function browserTools(prefix: string): Tool[] {
   const viewport = {
@@ -344,26 +345,54 @@ export async function launchIsolatedChrome(check: () => void, app?: string) {
     });
 }
 
+const screenshotFields = [
+  "input",
+  "textarea",
+  "select",
+  "[contenteditable]",
+  ...["textbox", "searchbox", "combobox", "listbox", "spinbutton"].map(
+    (role) => `[role~="${role}" i]`,
+  ),
+].join(",");
+
+function screenshotHome(home: string) {
+  if (!isAbsolute(home)) throw Error("Expected absolute screenshot directory");
+  return workspaceIdentity(safePath(home, "."));
+}
+
 export class BrowserProbe {
-  private image?: { id: string; data: Buffer };
+  private image?: { id: string; name: string; data: Buffer };
+  private readonly homeIdentity?: string;
   private stop = new AbortController();
   constructor(
     private origin: BrowserSource,
     private guard: () => void,
     private root?: string,
+    home?: string,
   ) {
     this.origin = structuredClone(browserSource(origin));
+    if (home !== undefined) this.homeIdentity = screenshotHome(home);
   }
   close() {
     this.stop.abort();
     this.image = undefined;
   }
-  export(home: string, id: string) {
+  private currentImage(id: string) {
     this.guard();
     if (!this.image || this.image.id !== id)
       throw Error("No current screenshot");
-    const path = join(home, "browser-" + this.image.id + ".png");
-    writeFileSync(path, this.image.data, { flag: "wx", mode: 0o600 });
+    return this.image;
+  }
+  screenshotName(id: string) {
+    return this.currentImage(id).name;
+  }
+  export(home: string, id: string) {
+    const image = this.currentImage(id);
+    const path = join(home, image.name);
+    const identity = screenshotHome(home);
+    if (this.homeIdentity !== undefined && this.homeIdentity !== identity)
+      throw Error("Screenshot directory changed. Reconnect the browser.");
+    writeFileSync(path, image.data, { flag: "wx", mode: 0o600 });
     this.image = undefined;
     return path;
   }
@@ -500,12 +529,17 @@ export class BrowserProbe {
         phase = "screenshot";
         const png = await page.screenshot({
           type: "png",
-          mask: [page.locator("input,textarea,[contenteditable]")],
+          animations: "disabled",
+          // Hide overflowing text and controls painted above the mask overlay.
+          style: `${screenshotFields} { opacity: 0 !important }`,
+          mask: [page.locator(screenshotFields)],
+          maskColor: "#ff00ff",
           timeout: 10000,
         });
         check();
-        if (png.length < 12 * 1024 * 1024)
-          this.image = { id: randomUUID(), data: png };
+        if (png.length > quota) throw Error();
+        const id = randomUUID();
+        this.image = { id, name: "browser-" + id + ".png", data: png };
       }
       check();
       return JSON.stringify({
