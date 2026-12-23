@@ -105,6 +105,7 @@ async function fixture(t: test.TestContext) {
   return {
     run,
     queue,
+    store: () => db,
     hooks,
     restart,
     write,
@@ -244,4 +245,34 @@ test("F154 journal failure rolls back the approval, event and enqueue together b
   assert.equal(approve().state, "completed");
   assert.equal(restart().next()?.objective, next);
   assert.equal(hooks().length, 1);
+});
+
+test("F154 the journal rejects a cached approval after a failed rerun", async (t) => {
+  const { run, store, id, restart, hooks } = await fixture(t);
+  const pending = (await run("Review results")).finish();
+  const receipt = pending.receipt!;
+  const cached: QueueItem = {
+    ...pending,
+    state: "completed",
+    receipt: { ...receipt, approvedAt: new Date().toISOString() },
+  };
+  store().append(id, "tool.result", {
+    name: "test",
+    ok: false,
+    check: { ...receipt.checks[0], exitCode: 1 },
+  });
+  assert.throws(
+    () =>
+      store().appendCompletion(
+        id,
+        { type: "task.queue", data: cached },
+        () => true,
+      ),
+    /completion evidence/,
+  );
+  const q = restart();
+  assert.equal(q.list()[0].state, "stale");
+  assert.equal(q.list()[0].receipt!.approvedAt, undefined);
+  assert.equal(q.next(), undefined);
+  assert.deepEqual(hooks(), []);
 });

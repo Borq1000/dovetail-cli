@@ -92,6 +92,105 @@ test("G03 subjective objectives require confirmation despite green tests", async
   assert.equal(out.status, "awaiting_confirmation");
 });
 
+test("F154 tracked failures invalidate only matching receipts, even with no hooks installed", async (t) => {
+  const { db, id, run, queue, root } = fixture(t);
+  db.knowledge.toggle(id, true);
+  const task = "Inspect the layout";
+  const first = await run(task, ["node --test smoke"]);
+  const item = queue.finish(first.task.id, first.out);
+  const receipt = item.receipt!;
+  const pass = receipt.checks[0];
+  const fail = { ...pass, exitCode: 1 };
+  const record = (check: typeof pass) =>
+    db.append(id, "tool.result", { check });
+  const project = () => db.knowledge.status(() => revision(root));
+  const states = () => [queue.list()[0].state, project().tasks[0].state];
+  const approve = () =>
+    queue.approve(item.id, receipt.attemptId, pass.revision);
+  record({ ...fail, revision: "other" });
+  record({ ...fail, command: pass.command + " other" });
+  assert.deepEqual(states(), [
+    "awaiting_confirmation",
+    "awaiting_confirmation",
+  ]);
+  queue.command("priority " + item.id + " 1");
+  record(fail);
+  assert.deepEqual(states(), ["stale", "stale"]);
+  assert.throws(approve, /stale/);
+  record(pass);
+  assert.deepEqual(states(), ["stale", "stale"]);
+  assert.equal(
+    project().checks.filter((c) => c.command === pass.command).length,
+    1,
+  );
+  assert.throws(approve, /stale/);
+  const restored = queue.previous(item.id)!;
+  assert.equal(restored.verification, undefined);
+  assert.deepEqual(restored.doneEvidence.at(-1), {
+    ...fail,
+    summary: "",
+    stale: true,
+    blockingOnly: true,
+  });
+  assert.deepEqual(
+    db.events(id).findLast((e) => e.type === "goal.updated")!.data.doneEvidence,
+    [pass],
+  );
+  const second = await run(task, ["node --test smoke"]);
+  const pending = queue.finish(second.task.id, second.out);
+  assert.equal(pending.state, "awaiting_confirmation");
+  db.knowledge.toggle(id, false);
+  record({ ...fail, summary: "PRIVATE_RECHECK" });
+  db.knowledge.toggle(id, true);
+  assert.equal(queue.list().find((i) => i.id === pending.id)?.state, "stale");
+  const tracked = project();
+  assert.equal(
+    tracked.tasks.find((i) => i.id === pending.id)?.state,
+    "awaiting_confirmation",
+  );
+  assert.doesNotMatch(JSON.stringify(tracked), /PRIVATE_RECHECK/);
+});
+
+test("F154 a failed operation vetoes approval even when tool.result rolls back", async (t) => {
+  const { db, id, run, queue, root } = fixture(t);
+  db.knowledge.toggle(id, true);
+  const first = await run("Inspect design");
+  const item = queue.finish(first.task.id, first.out);
+  const {
+    attemptId,
+    checks: [pass],
+  } = item.receipt!;
+  db.begin(id, "recheck", {
+    name: "test",
+    spec: { executable: "node", argv: ["--test", "smoke"] },
+    before: pass.revision,
+  });
+  const result = { ok: false, check: { ...pass, exitCode: 1 } };
+  db.finish(id, "recheck", result);
+  // Force a real transaction rollback after the tool.result insert.
+  assert.throws(
+    () =>
+      db.appendStep(id, "retry", result, {
+        ...first.out.goal,
+        invalid: 1n,
+      } as typeof first.out.goal),
+    /BigInt/,
+  );
+  assert.equal(db.events(id).filter((e) => e.type === "tool.result").length, 1);
+  assert.throws(
+    () => queue.approve(item.id, attemptId, pass.revision),
+    /stale/,
+  );
+  assert.equal(
+    queue.previous(item.id)!.doneEvidence.at(-1)?.blockingOnly,
+    true,
+  );
+  assert.equal(
+    db.knowledge.status(() => revision(root)).tasks[0].state,
+    "stale",
+  );
+});
+
 test("G03 accepting an exact artifact requires current bytes, stale completion cannot be reused", async (t) => {
   const { run, queue, artifact } = fixture(t);
   writeFileSync(artifact, "Hello");

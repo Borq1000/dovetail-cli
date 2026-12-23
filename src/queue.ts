@@ -3,6 +3,7 @@ import { revision } from "./evidence.js";
 import { criteria, currentReceipt, type Evaluation } from "./obligations.js";
 import type { Check, Goal, Outcome } from "./core/index.js";
 import type { Event, Store } from "./store/index.js";
+import { FailedChecks } from "./store/failed-checks.js";
 
 export interface QueueItem {
   id: string;
@@ -105,14 +106,17 @@ export class GoalQueue {
             ),
           );
     }
-    for (const id of this.staleReceipts(items.values()))
+    for (const id of this.staleReceipts(items.values(), events))
       items.get(id)!.state = "stale";
     // Map insertion order makes ties FIFO, including after priority changes.
     return [...items.values()].sort((a, b) => b.priority - a.priority);
   }
   /** Check the latest snapshot per task against one live workspace revision.
    * Never persist a temporary loss of access as a change to the task. */
-  staleReceipts(items: Iterable<QueueItem>) {
+  staleReceipts(
+    items: Iterable<QueueItem>,
+    events = this.db.events(this.session),
+  ) {
     const closed = [...items].filter(
       (item) =>
         item.state === "completed" || item.state === "awaiting_confirmation",
@@ -124,8 +128,22 @@ export class GoalQueue {
     } catch {
       /* No read access or unknown effects. */
     }
+    const verified = new Map<string, number>();
+    for (const e of events)
+      if (e.type === "goal.updated" && e.data?.attemptId)
+        verified.set(e.data.attemptId, e.seq);
+    const failures = FailedChecks.from(events);
     return closed
-      .filter((item) => !currentReceipt(item.receipt, current))
+      .filter(
+        ({ receipt }) =>
+          !currentReceipt(receipt, current) ||
+          (!!receipt &&
+            failures.after(
+              verified.get(receipt.attemptId) ?? 0,
+              receipt.checks,
+              current,
+            ).length > 0),
+      )
       .map((item) => item.id);
   }
   private current() {
@@ -264,7 +282,12 @@ export class GoalQueue {
       !currentReceipt(
         { evaluation: assessment, checks: goal.doneEvidence },
         this.current(),
-      )
+      ) ||
+      FailedChecks.from(current).after(
+        last.seq,
+        goal.doneEvidence,
+        assessment.revision,
+      ).length
     )
       return this.persist({ ...item, state: "stale" });
     return this.persist(

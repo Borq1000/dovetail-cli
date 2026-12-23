@@ -10,6 +10,7 @@ import { WorkspaceBinding } from "../security/workspace.js";
 import { fireHook, completionPolicy } from "../extensions/hooks.js";
 import { completionEvidence, type Completion } from "./completion.js";
 import { Board } from "../runtime/board.js";
+import { FailedChecks } from "./failed-checks.js";
 import { Knowledge } from "./memory.js";
 import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
 import { randomUUID } from "node:crypto";
@@ -914,8 +915,27 @@ export class Store {
       .get(id, this.get(id).reset!, queueId ?? null, queueId ?? null);
     if (!row) return;
     const data = JSON.parse(String(row.data));
-    if (Array.isArray(data.doneEvidence))
+    if (Array.isArray(data.doneEvidence)) {
       this.recoverFailedCheck(id, Number(row.seq), String(row.turnId), data);
+      if (data.doneEvidence.length) {
+        const failures = new FailedChecks();
+        const later = this.db.prepare(
+          `SELECT seq, CASE type WHEN 'tool.result' THEN json_extract(data,'$.check')
+           ELSE json_extract(data,'$.result.check') END AS evidence
+           FROM events WHERE session=? AND seq>? AND
+           ((type='tool.result' AND json_type(data,'$.check')='object')
+           OR (type='operation.finished' AND json_type(data,'$.result.check')='object'))
+           ORDER BY seq`,
+        );
+        for (const event of later.iterate(id, row.seq))
+          failures.observe(Number(event.seq), JSON.parse(String(event.evidence)));
+        const vetoes = failures.after(Number(row.seq), data.doneEvidence, data.verification?.revision);
+        if (vetoes.length) {
+          data.doneEvidence.push(...vetoes);
+          delete data.verification;
+        }
+      }
+    }
     projectEvent(
       { seq: Number(row.seq), type: "goal.updated", data },
       this.views.get(id),

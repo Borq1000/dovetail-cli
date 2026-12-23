@@ -64,6 +64,26 @@ test("I06 unambiguous replay identity, structured arguments survive and collidin
   assert.deepEqual(replays(db, id, root, expected, false), [
     { name: "test", arguments: exact },
   ]);
+  const second = db.create("demo").id;
+  db.begin(second, "5", { name: "test", spec: { ...exact, cwd: "other" } });
+  db.finish(second, "5", {
+    ok: true,
+    check: expected[0],
+    isolatedUnchanged: true,
+  });
+  assert.throws(
+    () => replays(db, second, root, expected, false),
+    /Missing isolated verification/,
+  );
+  db.begin(second, "6", { name: "test", spec: exact });
+  db.finish(second, "6", {
+    ok: true,
+    check: expected[0],
+    isolatedUnchanged: true,
+  });
+  assert.deepEqual(replays(db, second, root, expected, false), [
+    { name: "test", arguments: exact },
+  ]);
 });
 
 test(

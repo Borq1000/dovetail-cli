@@ -18,6 +18,7 @@ import { canVarySource, type GrantRequest } from "./security/approvals.js";
 import { fireHook } from "./extensions/hooks.js";
 import { rules } from "./extensions/index.js";
 import { revision, suite } from "./evidence.js";
+import { checkCommand } from "./core/check-command.js";
 import { randomUUID } from "node:crypto";
 import { fileTools, FileTools } from "./tools/index.js";
 import { gitWrites, gitAllowed, prepareGit } from "./tools/git-operations.js";
@@ -938,7 +939,12 @@ export class Broker {
             );
           if (!current()) return denied;
           const content = config.clean(JSON.stringify(r));
-          const command = [spec.executable, ...spec.argv].join(" ");
+          // Manual /test and the durable process receipt need the same
+          // argument, environment and cwd identity as a model-initiated test.
+          const command = checkCommand(
+            spec,
+            [spec.executable, ...spec.argv].join(" "),
+          );
           const ok = r.code === 0 && !r.cancelled && !r.timedOut;
           const valid = suite(spec, r.stdout + "\n" + r.stderr, ok);
           const unchanged = before === revision(config.root);

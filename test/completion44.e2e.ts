@@ -9,7 +9,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -30,32 +30,46 @@ test("F154 exec verifies an actual file before delivering and ignores plain answ
   mkdirSync(root);
   mkdirSync(home, { mode: 0o700 });
   let requests = 0;
+  let testNext = false;
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
     requests++;
     const create = requests === 1;
-    const message = create
-      ? {
-          role: "assistant",
-          tool_calls: [
-            {
-              type: "function",
-              id: "edit",
-              function: {
-                name: "create_file",
-                arguments: JSON.stringify({
-                  path: "report.txt",
-                  content: "VERIFIED",
-                }),
+    const testing = testNext;
+    testNext = false;
+    const message =
+      create || testing
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                type: "function",
+                id: testing ? "test" : "edit",
+                function: testing
+                  ? {
+                      name: "test",
+                      arguments: JSON.stringify({
+                        executable: "node",
+                        argv: ["--test", "service.test.cjs"],
+                      }),
+                    }
+                  : {
+                      name: "create_file",
+                      arguments: JSON.stringify({
+                        path: "report.txt",
+                        content: "VERIFIED",
+                      }),
+                    },
               },
-            },
-          ],
-        }
-      : { role: "assistant", content: "Done" };
+            ],
+          }
+        : { role: "assistant", content: "Done" };
     res.writeHead(200, { "content-type": "application/json" }).end(
       JSON.stringify({
-        choices: [{ message, finish_reason: create ? "tool_calls" : "stop" }],
+        choices: [
+          { message, finish_reason: create || testing ? "tool_calls" : "stop" },
+        ],
         usage: { prompt_tokens: 100, completion_tokens: 10 },
       }),
     );
@@ -116,7 +130,7 @@ test("F154 exec verifies an actual file before delivering and ignores plain answ
     timeout: 45000,
     windowsHide: true,
     env: {
-      PATH: process.env.PATH,
+      PATH: dirname(process.execPath) + delimiter + process.env.PATH,
       SystemRoot: process.env.SystemRoot,
       HOME: home,
       USERPROFILE: home,
@@ -258,6 +272,86 @@ test("F154 exec verifies an actual file before delivering and ignores plain answ
   assert.equal(approved.match(/"event": "TaskCompleted"/g)?.length, 1);
   assert.match(approved, /"kind": "approved"/);
   assert.equal(requests, before);
+  await t.test(
+    "F154 a later failed /test on identical bytes vetoes approval across restart",
+    async () => {
+      // Represent a service whose status can change without editing the project.
+      const status = (value: string) =>
+        writeFileSync(join(temp, "service"), value);
+      writeFileSync(
+        join(root, "service.test.cjs"),
+        'require("node:test")("service", () => require("node:assert/strict").equal(require("node:fs").readFileSync("../service", "utf8"), "up"));',
+      );
+      const suite = "node --test service.test.cjs";
+      const task = "Check service readiness";
+      status("up");
+      const snapshot = revision(root);
+      testNext = true;
+      const initial = await resume([
+        ["/goal " + task, "", suite, "yes", "workspace", "yes"],
+      ]);
+      assert.match(initial, /awaiting_confirmation/);
+      status("down");
+      await resume([["/test " + suite, "yes"]]);
+      assert.equal(revision(root), snapshot);
+      const observe = () => {
+        const db = new Store(root, home);
+        try {
+          const queue = new GoalQueue(db, pending.id, () => true);
+          const item = queue.list().find((i) => i.objective === task)!;
+          const checks = db
+            .events(pending.id)
+            .filter(
+              (e) =>
+                e.type === "tool.result" && e.data.check?.command === suite,
+            )
+            .map((e) => [e.data.check.revision, e.data.check.exitCode]);
+          const hooks = db
+            .hookEvents(pending.id)
+            .filter((e) => e.data.taskId === item.id);
+          return { item, checks, hooks };
+        } finally {
+          db.close();
+        }
+      };
+      assert.deepEqual(observe().checks, [
+        [snapshot, 0],
+        [snapshot, 1],
+      ]);
+      const veto = await resume([["/goal approve"]]);
+      assert.match(veto, /No current verification awaits approval/);
+      assert.deepEqual(observe().hooks, []);
+      assert.equal(observe().item.state, "stale");
+      const previous = observe().item.receipt!.attemptId;
+      await resume([["/continue", "workspace"]]);
+      assert.equal(observe().item.state, "paused");
+      assert.deepEqual(observe().hooks, []);
+      status("up");
+      testNext = true;
+      await resume([
+        ["/continue", "workspace", "yes"],
+        ["/goal approve", "yes"],
+      ]);
+      const accepted = observe();
+      assert.equal(accepted.item.state, "completed");
+      assert.notEqual(accepted.item.receipt!.attemptId, previous);
+      assert.deepEqual(accepted.checks, [
+        [snapshot, 0],
+        [snapshot, 1],
+        [snapshot, 0],
+      ]);
+      assert.equal(accepted.hooks.length, 1);
+      assert.equal(
+        accepted.hooks[0].data.attemptId,
+        accepted.item.receipt!.attemptId,
+      );
+      status("down");
+      await resume([["/test " + suite, "yes"]]);
+      const historical = observe();
+      assert.equal(historical.item.state, "stale");
+      assert.deepEqual(historical.hooks, accepted.hooks);
+    },
+  );
   await policy("off");
   assert.deepEqual((await exec("build", objective)).hooks, []);
 });

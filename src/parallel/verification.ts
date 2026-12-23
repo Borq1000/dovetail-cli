@@ -60,7 +60,13 @@ export function replays(
     const spec = approved.arguments;
     const display = [spec.executable, ...spec.argv].join(" ");
     const command = checkCommand(spec, display);
-    if (r.check.command !== display || !required.has(command)) continue;
+    // Older process receipts used the display string. For either format,
+    // require the full identity reconstructed from the approved arguments.
+    if (
+      (r.check.command !== display && r.check.command !== command) ||
+      !required.has(command)
+    )
+      continue;
     missing.delete(command);
     // Identical argv under different tool names can carry distinct rules.
     verified.set(JSON.stringify(approved), approved);

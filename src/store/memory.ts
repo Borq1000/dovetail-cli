@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Event } from "./context.js";
 import type { QueueItem } from "../queue.js";
 import { currentReceipt } from "../obligations.js";
+import { failedCheck } from "./failed-checks.js";
 
 // Local facts are distinct from transport-visible pins. Sharing a project or a
 // provider ID does not imply consent to share anything with the current model.
@@ -424,7 +425,7 @@ export class Knowledge {
       const rows = this.db
         .prepare(
           `SELECT seq,type,data FROM events WHERE session=? AND seq>?
-       AND type IN ('goal.updated','task.queue','state.changed','tool.result','project.note','decision') ORDER BY seq`,
+       AND type IN ('goal.updated','task.queue','state.changed','tool.result','operation.finished','project.note','decision') ORDER BY seq`,
         )
         .iterate(id, reset);
       for (const r of rows)
@@ -473,10 +474,30 @@ export class Knowledge {
       case "project.note":
         key = "note:" + data.field;
         break;
-      case "tool.result":
-        if (!data.check?.command) return;
-        key = "check:" + data.check.command;
+      case "operation.finished":
+      case "tool.result": {
+        const check = type === "tool.result" ? data.check : data?.result?.check;
+        if (!check?.command) return;
+        if (failedCheck(check)) {
+          // Retain a pointer only for tracked tasks whose proof was
+          // contradicted. Another unrelated pass replaces the display
+          // check, but cannot restore an older task's approval.
+          this.db.prepare(
+            `INSERT OR REPLACE INTO project_refs(workspace,session,kind,seq)
+             SELECT p.workspace,p.session,'veto:'||p.kind,?
+             FROM project_refs p JOIN events e USING(session,seq)
+             JOIN project_tracking t ON t.workspace=p.workspace
+             WHERE p.workspace=? AND p.session=? AND p.kind GLOB 'task:*'
+             AND json_extract(e.data,'$.state') IN ('awaiting_confirmation','completed')
+             AND json_extract(e.data,'$.receipt.evaluation.revision')=?
+             AND EXISTS (SELECT 1 FROM json_each(e.data,'$.receipt.checks') c
+               WHERE json_extract(c.value,'$.command')=? AND json_extract(c.value,'$.revision')=?)`,
+          ).run(seq, this.root, id, check.revision, check.command, check.revision);
+        }
+        if (type !== "tool.result") return;
+        key = "check:" + check.command;
         break;
+      }
       default:
         return;
     }
@@ -542,8 +563,11 @@ export class Knowledge {
     let constraints: string[] = [];
     for (const r of this.db
       .prepare(
-        `SELECT e.session,e.seq,e.time,e.type,e.data FROM project_refs p JOIN events e USING(session,seq)
-       WHERE p.workspace=? ORDER BY e.rowid`,
+        `SELECT e.session,e.seq,e.time,e.type,e.data, v.seq>p.seq AS superseded
+       FROM project_refs p JOIN events e USING(session,seq)
+       LEFT JOIN project_refs v ON v.workspace=p.workspace AND v.session=p.session
+         AND v.kind='veto:'||p.kind
+       WHERE p.workspace=? AND p.kind NOT GLOB 'veto:*' ORDER BY e.rowid`,
       )
       .iterate(this.root)) {
       const d = JSON.parse(String(r.data)),
@@ -588,7 +612,7 @@ export class Knowledge {
           const stale =
             current &&
             (d.state === "completed" || d.state === "awaiting_confirmation") &&
-            !currentReceipt(d.receipt, snapshot());
+            (!!r.superseded || !currentReceipt(d.receipt, snapshot()));
           tasks.push({
             source,
             id: d.id,

@@ -3,6 +3,7 @@ import type { Goal } from "../core/index.js";
 import { revision } from "../evidence.js";
 import { evaluate } from "../obligations.js";
 import type { QueueItem } from "../queue.js";
+import { FailedChecks } from "./failed-checks.js";
 import type { Event, Store } from "./index.js";
 
 export type Completion =
@@ -90,7 +91,12 @@ export function completionEvidence(
       !isDeepStrictEqual(goal.acceptanceChecks, task.acceptanceChecks) ||
       !isDeepStrictEqual(goal.constraints, task.constraints) ||
       !isDeepStrictEqual(goal.doneEvidence, receipt.checks) ||
-      !isDeepStrictEqual(verification, receipt.evaluation)
+      !isDeepStrictEqual(verification, receipt.evaluation) ||
+      FailedChecks.from(scope).after(
+        snapshot.seq,
+        receipt.checks,
+        verification.revision,
+      ).length
     )
       return invalid();
   } else if (
