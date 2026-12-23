@@ -100,9 +100,9 @@
   "F055": [
     "Частично",
     "src/security/process-rules.ts, Broker, Config.processRules",
-    "test/process-rules.test.ts, docs/process-rules.md, test/shell50.test.ts, docs/shell50.md",
-    "В обеих ролях проверены программа, argv, каталог, окружение, лимиты, отзыв и реальный Docker Bash. Отдельно прошли команды вывода в Git Bash, PowerShell и CMD. В Linux-контейнере обе роли передали буквальные аргументы Bash. Изменённый сценарий отклонён. Отсутствующие powershell.exe и cmd.exe дали 127 без повтора на хосте.",
-    "Нет положительного подтверждения изолированного Windows PowerShell и CMD. Для pwsh нужен отдельный образ."
+    "test/process-rules.test.ts, docs/process-rules.md, test/shell50.test.ts, docs/shell50.md, scripts/pwsh56.Dockerfile, docs/shell50.md",
+    "В обеих ролях проверены программа, argv, каталог, окружение, лимиты, отзыв и реальный Docker Bash. Отдельно прошли команды вывода в Git Bash, PowerShell и CMD. В Linux-контейнере обе роли передали буквальные аргументы Bash. Изменённый сценарий отклонён. Отсутствующие powershell.exe и cmd.exe дали 127 без повтора на хосте. Первый запуск PowerShell Core 7.6.9 завершился кодом 139 в обеих ролях. После назначения отдельного tmpfs для HOME прошли 8/8 проверок Bash, pwsh и отказа при отсутствии нативных Windows-интерпретаторов.",
+    "Linux-контейнер с pwsh проверен. Нет положительного подтверждения изолированного Windows PowerShell и CMD."
   ],
   "F056": [
     "Частично",
@@ -127,9 +127,9 @@
   ],
   "F059": [
     "Частично",
-    "src/security/http.ts, src/security/search.ts, src/broker.ts, src/interactive.ts",
-    "test/network.e2e.ts, test/network.test.ts, test/network-tls.ts, docs/network48.md",
-    "В обеих ролях проверены явное разрешение и отказ. Локальный TLS принял один разрешённый GET, после отзыва повтор не поступил.",
+    "src/security/http.ts, src/security/search.ts, src/broker.ts, src/interactive.ts, src/mcp/docker.ts",
+    "test/network.e2e.ts, test/network.test.ts, test/network-tls.ts, docs/network48.md, test/stdio55.e2e.ts",
+    "В обеих ролях проверены явное разрешение и отказ. Локальный TLS принял один разрешённый GET, после отзыва повтор не поступил. У Docker stdio и потомка проверена недоступность приёмника, на хосте ноль соединений.",
     "Ограничения GET не распространяются на независимый хост и stdio. Живой SearXNG не подключён."
   ],
   "F060": [
@@ -141,10 +141,10 @@
   ],
   "F061": [
     "Частично",
-    "src/interactive.ts /mcp guard, src/mcp/index.ts Mcp.check и command",
-    "test/mcp.test.ts, test/mcp-v2.test.ts, test/access.test.ts G02, test/mcp49.test.ts, docs/mcp49.md",
-    "Отказ до старта stdio, отключённый сервер, изменение настроек и недопустимая роль блокируют доступ. Три транспорта. После обнаружения отключения и возврата настроек старый вызов обеих ролей запрещён до RPC.",
-    "В CLI требуется build и ask либо workspace. Произвольный доверенный stdio-процесс получает права пользователя без изоляции ОС"
+    "src/interactive.ts /mcp guard, src/mcp/index.ts Mcp.check и command, src/mcp/docker.ts и src/mcp/stdio.ts",
+    "test/mcp.test.ts, test/mcp-v2.test.ts, test/access.test.ts G02, test/mcp49.test.ts, docs/mcp49.md, test/stdio55.test.ts, test/stdio55.e2e.ts, docs/stdio55.md",
+    "Отказ до старта stdio, отключённый сервер, изменение настроек и недопустимая роль блокируют доступ. Три транспорта. После обнаружения отключения и возврата настроек старый вызов обеих ролей запрещён до RPC. Добавлен отдельный контейнерный stdio без подключённых каталогов хоста и сети. Проверены процесс и потомок, разрешения, отзыв, отключение и повтор запуска.",
+    "Отдельно согласованный обычный stdio сохраняет полномочия хоста. Сбой демона и истечение срока контейнера требуют проверки."
   ],
   "F062": [
     "Полностью",
@@ -155,16 +155,16 @@
   ],
   "F063": [
     "Частично",
-    "src/security/process.ts runProcess и hostRun, src/security/jobs.ts JobSupervisor.start и stop",
-    "test/security.test.ts A20, test/job-tools.test.ts F176–177, test/policy.e2e.ts, test/child49.test.ts, docs/child49.md",
-    "При отмене завершились процесс и потомок. Проверены Docker-задача, журнал, остановка, отзыв и запрет запуска без Docker. У обеих ролей остановлены родительский и дочерний процессы по отмене и отзыву доверия. Исключено повторное действие. Проверены PID, метки, UID, файловая область, окружение и отсутствие маршрута.",
+    "src/security/process.ts runProcess и hostRun, src/security/jobs.ts JobSupervisor.start и stop, src/mcp/docker.ts",
+    "test/security.test.ts A20, test/job-tools.test.ts F176–177, test/policy.e2e.ts, test/child49.test.ts, docs/child49.md, test/stdio55.e2e.ts",
+    "При отмене завершились процесс и потомок. Проверены Docker-задача, журнал, остановка, отзыв и запрет запуска без Docker. У обеих ролей остановлены родительский и дочерний процессы по отмене и отзыву доверия. Исключено повторное действие. Проверены PID, метки, UID, файловая область, окружение и отсутствие маршрута. Проверены ограничения stdio и потомка, удаление контейнера при отмене и отзыве.",
     "Нет явного управления каждым потомком разрешённого процесса. Процессы на хосте сохраняют права пользователя"
   ],
   "F064": [
     "Частично",
-    "src/security/references.ts, src/security/path.ts, src/broker.ts, src/interactive.ts",
-    "test/references.test.ts, test/references.e2e.ts, docs/roots49.md, test/security.test.ts, docs/re-roots49.md",
-    "Согласовано чтение внешнего справочника main и специалистом, исключены сосед, подмена корня, ссылки, скрытые пути и старые разрешения. После /roots remove доступ снят. Исправлены совпадение роли main, позднее согласие после clear, устаревшие инструменты и регистр пути Windows.",
+    "src/security/references.ts, src/security/path.ts, src/broker.ts, src/interactive.ts, src/mcp/docker.ts",
+    "test/references.test.ts, test/references.e2e.ts, docs/roots49.md, test/security.test.ts, docs/re-roots49.md, test/stdio55.e2e.ts",
+    "Согласовано чтение внешнего справочника main и специалистом, исключены сосед, подмена корня, ссылки, скрытые пути и старые разрешения. После /roots remove доступ снят. Исправлены совпадение роли main, позднее согласие после clear, устаревшие инструменты и регистр пути Windows. В Docker stdio отсутствие подключённых директорий подтверждено и из контейнера, и через inspect.",
     "Только текст UTF-8 до 64 КиБ. Произвольный доверенный stdio и отдельно согласованный процесс на хосте требуют собственной изоляции."
   ],
   "F065": [

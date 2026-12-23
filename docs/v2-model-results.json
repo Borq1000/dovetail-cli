@@ -7,11 +7,11 @@
     "Локальный сервер Chat, каналы TTY программные."
   ],
   "F076": [
-    "Частично",
-    "providers/index.registerAdapter",
-    "providers.test A25",
-    "Фабрика plain-test меняет поведение запроса в процессе",
-    "Нет устанавливаемого стороннего адаптера CLI"
+    "Полностью",
+    "providers/index.registerAdapter, src/providers/adapter-install.ts, src/providers/json-adapter.ts, src/cli.ts",
+    "providers.test A25, test/adapter55.test.ts, test/adapter55.e2e.ts, docs/adapter55.md",
+    "Фабрика plain-test меняет поведение запроса в процессе. Декларативное описание полей установлено в CLI. Перезапуск, точный POST, конкурирующая установка и запрет повтора при изменении описания проверены. Учтена одна квитанция после 429.",
+    "Текстовый HTTP JSON без учётных данных, потоков и инструментов. Для установки нужны жёсткие ссылки."
   ],
   "F077": [
     "Полностью",
@@ -105,18 +105,18 @@
     "Проверено на локальном адаптере. Каталоги могут не содержать допустимые диапазоны."
   ],
   "F090": [
-    "Частично",
-    "providers/protocol.generate и transport.frames",
-    "providers.test A05 A06 и providers.audit.test",
-    "Проверены разрывы UTF-8, чередование фрагментов, обрывы и JSON",
-    "Реальный streaming всех поставщиков отложен"
+    "Полностью",
+    "providers/protocol.generate и transport.frames, src/providers/responses.ts, src/providers/transport.ts",
+    "providers.test A05 A06 и providers.audit.test, test/provider54.test.ts, docs/provider54.md",
+    "Проверены разрывы UTF-8, чередование фрагментов, обрывы и JSON. Сверены целый ответ и разбиение по байтам SSE и NDJSON. Противоречивые маркеры завершения и повреждённые вызовы отклонены до исполнения.",
+    "Три встроенных протокола на локальных серверах. Расширения конкретных поставщиков требуют отдельных проверок."
   ],
   "F091": [
-    "Частично",
-    "src/providers/structured.ts и protocol.ts prepare, exec --schema",
-    "test/structured.test.ts и test/gateway.e2e.ts",
-    "Три формата запросов и отказ без положительной поддержки. CLI отклонил ответ с неверным типом поля",
-    "Подмножество JSON Schema с закрытыми объектами. Нет ссылок, регулярных выражений и подтверждения живой моделью"
+    "Полностью",
+    "src/providers/structured.ts и protocol.ts prepare, exec --schema, src/providers/structured.ts и src/providers/protocol.ts",
+    "test/structured.test.ts и test/gateway.e2e.ts, test/provider54.test.ts, docs/provider54.md",
+    "Три формата запросов и отказ без положительной поддержки. CLI отклонил ответ с неверным типом поля. Вызов через runAgent проверен с двумя форматами передачи схемы. Неверный тип, лишние и повторяющиеся ключи отклонены. Для неподдержанного формата запрос блокируется.",
+    "Ограниченный набор JSON Schema с закрытыми объектами, до 16 КиБ, 128 узлов и глубины 8."
   ],
   "F092": [
     "Полностью",
@@ -140,17 +140,17 @@
     "Локальные протоколы. Один или два статических PNG за отдельный вопрос. Живое распознавание отложено."
   ],
   "F095": [
-    "Частично",
-    "protocol.normalize, ledger.price и settlement",
-    "provider-contracts.test G08, provider-consistency.test G08",
-    "Раздельная тарификация попадания и записи, неизвестное значение сохраняется",
-    "Нет управляемой политики записи и проверки реального серверного кэша"
+    "Полностью",
+    "protocol.normalize, ledger.price и settlement, src/providers/protocol.ts prepare и requestContract, src/providers/capabilities.ts, src/runner.ts",
+    "provider-contracts.test G08, provider-consistency.test G08, test/cache57.test.ts, docs/cache57.md",
+    "Раздельная тарификация попадания и записи, неизвестное значение сохраняется. Дважды отправлен общий префикс через Responses. Сверены режимы system и off, отдельные цены записи, чтения и обычного ввода, неполные квитанции и блокировка смены политики.",
+    "Только Responses с явно заявленной поддержкой и точным ID. Проверен протокол на локальном сервере. Реальные списания и попадания не измерены."
   ],
   "F096": [
     "Частично",
-    "capabilityReport, validateControls, prepare и /profile, src/providers/capabilities.ts wirePolicy",
-    "test/provider-switch.test.ts, test/provider-switch.e2e.ts, docs/provider-review39.md, test/model50.e2e.ts, test/model50.test.ts, test/connect.e2e.ts",
-    "Переход rich → plain → rich согласован с каталогом и меню. В ограниченном профиле нет tools, effort и параметров выборки. При ужесточении политики после 429 повтор блокируется. Новые /connect хранят unknown. Проверены текстовый режим без схем и потока, явные флаги, запрет каталога, меню и перезапуск.",
+    "capabilityReport, validateControls, prepare и /profile, src/providers/capabilities.ts wirePolicy, src/providers/capabilities.ts и src/providers/index.ts",
+    "test/provider-switch.test.ts, test/provider-switch.e2e.ts, docs/provider-review39.md, test/model50.e2e.ts, test/model50.test.ts, test/connect.e2e.ts, test/provider54.test.ts, docs/provider54.md",
+    "Переход rich → plain → rich согласован с каталогом и меню. В ограниченном профиле нет tools, effort и параметров выборки. При ужесточении политики после 429 повтор блокируется. Новые /connect хранят unknown. Проверены текстовый режим без схем и потока, явные флаги, запрет каталога, меню и перезапуск. Проверена настройка stop в каталоге, меню и запросе. Явный пустой список и протокол Responses блокируют параметр. В старом профиле учитывается явно сохранённое значение.",
     "Старые v1-профили без транспортных флагов сохраняют исходное поведение. Поле /profile policy.legacyDefaults показывает эти исключения."
   ],
   "F097": [
