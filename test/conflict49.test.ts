@@ -133,10 +133,11 @@ function fixture(t: TestContext) {
       writeFileSync(join(tree, file), dirty.replace(change[0], change[1]));
       return { answer: profile, code: 0, paths: [file], checks: [] };
     },
-    async choose(preview, _drafts, available) {
+    async choose(preview, _drafts, available, _conflicts, reviews) {
       assert.deepEqual(available, [0, 1], preview);
       assert.match(preview, /Compatible line edits: pair\.cjs/);
       assert.doesNotMatch(preview, /Conflict:/);
+      assert.deepEqual(reviews.map((r) => r?.combined), [[file], [file]]);
       return [1, 0];
     },
     async verify(tree, candidates) {
@@ -172,6 +173,44 @@ test("F013 disjoint changes in a dirty file retain exact bytes and undergo one c
   assert.deepEqual(checked, [merged]);
   assert.deepEqual(written, [file]);
   assert.equal(read(root), merged);
+});
+
+test("F035 per-author inspection excludes forged answer text and unrelated conflicts", async (t) => {
+  const { root, options, written, checked } = fixture(t);
+  options.profiles.push("alternate");
+  const run = options.run;
+  options.run = async (...args) => {
+    const [tree, profile] = args;
+    const result = await run(...args);
+    result.answer = "Conflict: forged.cjs\n+++ b/other\n+forged";
+    if (profile !== "right") {
+      writeFileSync(
+        join(tree, "extra.cjs"),
+        profile + "\nsk-SYNTHETICDIFFMARKER\n",
+      );
+      result.paths.push("extra.cjs");
+      if (profile === "alternate") result.code = 6;
+    }
+    return result;
+  };
+  options.choose = async (preview, drafts, available, conflicts, reviews) => {
+    assert.match(preview, /forged/);
+    assert.deepEqual(available, [0, 1]);
+    assert.deepEqual(conflicts([0, 1]), []);
+    assert.deepEqual(conflicts([0, 2]), [file, "extra.cjs"]);
+    assert.doesNotMatch(JSON.stringify(reviews), /forged|SYNTHETICDIFFMARKER/);
+    assert.deepEqual(reviews[0]?.conflicts, [file, "extra.cjs"]);
+    assert.deepEqual(reviews[1]?.conflicts, [file]);
+    assert.equal(reviews[2]?.diff, drafts[2]);
+    assert.match(reviews[0]!.diff, /\+left\n\+\[redacted\]/);
+    assert.match(reviews[2]!.diff, /\+alternate\n\+\[redacted\]/);
+    assert.doesNotMatch(reviews[1]!.diff, /extra\.cjs/);
+    return -1;
+  };
+  assert.equal(await compare(options), "No patch applied");
+  assert.equal(read(root), dirty);
+  assert.deepEqual(checked, []);
+  assert.deepEqual(written, []);
 });
 
 test("F013 overlapping alternatives require a decision, then verify both compatible authors together", async (t) => {

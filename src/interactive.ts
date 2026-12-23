@@ -3843,6 +3843,7 @@ export async function interactive(o: Options) {
     if (!thread)
       show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
     let sequence = 0;
+    const authors: { id: string; attempt: string }[] = [];
     let pending = Promise.resolve();
     // Both the terminal and the parent effect journal are single-writer.
     // Queue approvals and effects together, including the full result review.
@@ -4188,6 +4189,7 @@ export async function interactive(o: Options) {
               identity.attemptId,
             );
             workerSignal = channel.signal;
+            authors[index] = { id: agentId, attempt: channel.member.attempt };
             const attribution = {
               teamId: detail?.job.board ?? thread?.teamId ?? turn,
               taskId: detail?.agent ?? thread?.taskId ?? turn,
@@ -4406,15 +4408,55 @@ export async function interactive(o: Options) {
             }
           }
         },
-        async choose(previews, drafts, available, conflicts) {
+        async choose(previews, drafts, available, conflicts, reviews) {
           phase = "selection";
           preview = c.clean(previews);
           show(preview);
           if (mode !== "build") return -1;
-          const prompt =
-            "Номера совместимых патчей, draft N для сохранения черновика в журнал или Enter для отмены ";
-          let selected = await ui.ask(prompt);
-          authorize();
+          const patches = reviews.map((review, index) => {
+            if (!review) return;
+            const author = authors[index];
+            const status = !available.includes(index)
+              ? "Draft only"
+              : drafts[index]
+                ? "Awaiting confirmation"
+                : "Proposal";
+            const title = [
+              status + " [" + (index + 1) + "]",
+              review.conflicts.length ? "Conflict" : "",
+              author.id,
+              profiles[index],
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            const body = [
+              ...review.conflicts.map((path) => "Conflict: " + path),
+              ...review.combined.map((path) => "Compatible line edits: " + path),
+              review.diff,
+            ].join("\n");
+            team.reviewPatch(author, batch, index + 1, title, body);
+            return title + "\n" + body;
+          });
+          // Inspect the same snapshot as often as needed without selecting
+          // a patch, consuming the retry, or rerunning a worker.
+          const select = async () => {
+            for (;;) {
+              const answer = await ui.ask(
+                tr(
+                  "Номера совместимых патчей • diff N просмотр • draft N сохранить черновик • Enter отмена ",
+                  "Compatible patch numbers • diff N inspect • draft N save draft • Enter cancel ",
+                ),
+              );
+              authorize();
+              if (!/^diff(?:\s|$)/.test(answer)) return answer;
+              const inspect = /^diff\s+(\d+)$/.exec(answer);
+              show(
+                (inspect && patches[Number(inspect[1]) - 1]) ??
+                  tr("Нет патча для просмотра", "Patch unavailable"),
+              );
+            }
+          };
+          let selected = await select();
           // A lost sibling must not force another paid run. Never silently
           // drop a selection. Retain the private trees for an explicit choice.
           const parse = (input: string) =>
@@ -4443,8 +4485,7 @@ export async function interactive(o: Options) {
                 : "Выбран недоступный или повторный патч. Доступны " +
                     numbers.join(", "),
             );
-            selected = await ui.ask(prompt);
-            authorize();
+            selected = await select();
           }
           if (!selected) return -1;
           const draft = /^draft (\d+)$/.exec(selected);

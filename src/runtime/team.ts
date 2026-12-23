@@ -120,6 +120,7 @@ export class Team {
     return [...this.decisions.values()].map((item) => ({ ...item }));
   }
   private activity = new Map<string, import("../tui/dashboard.js").Entry[]>();
+  private previews = new WeakMap<Member, Set<string>>();
   private historyStart = new Map<string, number>();
   private append(
     id: string,
@@ -240,7 +241,7 @@ export class Team {
           data.kind ?? "tool",
           data.label ?? data.type,
           String(data.detail),
-          data.callId ?? data.stepId,
+          data.callId ?? data.stepId ?? data.batch,
         );
     }
     for (const entry of this.members.values())
@@ -759,8 +760,6 @@ export class Team {
       ].includes(type)
     )
       return;
-    const kind =
-      type === "ui.diff" || data.name === "git_diff" ? "diff" : "tool";
     // Internal IDs connect the feed to the journal without copying the
     // provider's native packet or unreviewed arguments.
     const reference = (id: unknown) =>
@@ -769,6 +768,21 @@ export class Team {
         : undefined;
     const callId = reference(data.callId);
     const stepId = reference(data.stepId);
+    // A prepared edit may still be refused or fail a freshness check.
+    // Keep its outcome beside the preview, scoped to this exact attempt.
+    if (type === "ui.diff" && callId) {
+      const active = this.previews.get(member) ?? new Set<string>();
+      active.add(callId);
+      this.previews.set(member, active);
+    }
+    const editResult =
+      (type === "tool.result" || type === "tool.rejected") &&
+      callId &&
+      this.previews.get(member)?.delete(callId);
+    const kind =
+      type === "ui.diff" || editResult || data.name === "git_diff"
+        ? "diff"
+        : "tool";
     const detail = this.displayText(
       typeof data.content === "string"
         ? data.content
@@ -802,7 +816,7 @@ export class Team {
         .filter(Boolean)
         .join(" "),
     );
-    if (member.id === "main" && !type.startsWith("ui.")) {
+    if (member.id === "main" && !type.startsWith("ui.") && !editResult) {
       this.append(member.id, kind, label, detail, id);
       return;
     }
@@ -825,6 +839,33 @@ export class Team {
       entry.detail,
       entry.callId ?? entry.stepId,
     );
+  }
+  // Only the parent knows the composition result, after all authors finish.
+  // Do not reopen a channel or attach an old patch to a replacement attempt.
+  reviewPatch(
+    author: Pick<Member, "id" | "attempt">,
+    batch: string,
+    candidate: number,
+    title: string,
+    body: string,
+  ) {
+    const member = this.members.get(author.id);
+    if (!member?.ended || member.attempt !== author.attempt) return;
+    const detail = this.displayText(body);
+    const truncated = detail.length > 6000;
+    const entry = this.db.appendActivity(this.session, author.attempt, {
+      id: author.id,
+      type: "ui.comparison",
+      kind: "diff",
+      batch,
+      candidate,
+      label: this.displayText(
+        (truncated ? "[truncated] " : "") + title,
+      ).slice(0, 200),
+      truncated: truncated || undefined,
+      detail: truncated ? detail.slice(0, 5984) + "\n[truncated]" : detail,
+    });
+    this.append(author.id, entry.kind, entry.label, entry.detail, entry.batch);
   }
   changed(member: Member) {
     const channel = this.active.get(member.id);

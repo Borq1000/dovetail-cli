@@ -221,7 +221,12 @@ export class Broker {
       },
     );
   }
-  previewDiff?: (diff: string) => void;
+  previewDiff?: (event: {
+    callId: string;
+    name: string;
+    paths: string[];
+    content: string;
+  }) => void;
   commandStarted?: (event: {
     callId: string;
     name: string;
@@ -1032,7 +1037,12 @@ export class Broker {
         });
         return { ...denied, content: error.message };
       }
-      this.previewDiff?.(config.clean(patch.diff));
+      this.previewDiff?.({
+        callId: call.id,
+        name,
+        paths: patch.paths.map((path) => config.clean(path)),
+        content: config.clean(patch.diff),
+      });
       if (
         !(await check(
           patch.protected ? "protected" : "write",

@@ -106,8 +106,7 @@ export async function run(o: Run) {
   const previousCommand = o.broker.commandStarted;
   try {
     if (channel) {
-      o.broker.previewDiff = (diff) =>
-        channel.event("ui.diff", { content: diff });
+      o.broker.previewDiff = (event) => channel.event("ui.diff", event);
       o.broker.commandStarted = (event) => channel.event("ui.command", event);
     }
     // A board assignment may contain model-generated feedback and untrusted

@@ -19,6 +19,12 @@ export interface Candidate {
    * can propose a pending worker for integration. It is not a success. */
   confirmation?: string[];
 }
+export interface PatchReview {
+  /** Prepared from the private tree, separate from the author's answer. */
+  diff: string;
+  conflicts: string[];
+  combined: string[];
+}
 export interface Comparison {
   root: string;
   home: string;
@@ -42,6 +48,8 @@ export interface Comparison {
     available: number[],
     /** Redacted paths requiring a narrower selection. */
     conflicts: (indices: number[]) => string[],
+    /** One redacted review per proposal. Empty or unavailable patches have no review. */
+    reviews: (PatchReview | null)[],
   ) => Promise<number | number[]>;
   /** During the final write only the caller's own merge may be outstanding. */
   authorize?: (operation?: string) => void;
@@ -484,7 +492,7 @@ export async function compare(o: Comparison): Promise<string> {
         });
         return {
           result,
-          draft: result.code !== 0 && diff ? redact(diff) : null,
+          diff: redact(diff),
           changes,
           text:
             (result.code === 0
@@ -519,7 +527,11 @@ export async function compare(o: Comparison): Promise<string> {
     guard();
     const choice = await o.choose(
       output,
-      reports.map((r) => (r.status === "fulfilled" ? r.value.draft : null)),
+      reports.map((r) =>
+        r.status === "fulfilled" && r.value.result.code !== 0 && r.value.diff
+          ? r.value.diff
+          : null,
+      ),
       reports.flatMap((r, i) =>
         r.status === "fulfilled" &&
         (r.value.result.code === 0 ||
@@ -534,6 +546,15 @@ export async function compare(o: Comparison): Promise<string> {
         compose(indices.map((i) => proposals[i])).conflicts.map((path) =>
           redact(path),
         ),
+      reports.map((report) => {
+        if (report.status !== "fulfilled" || !report.value.diff) return null;
+        const touched = new Set(report.value.changes.map((c) => c.path));
+        return {
+          diff: report.value.diff,
+          conflicts: conflicts.filter((path) => touched.has(path)).map(redact),
+          combined: combined.filter((path) => touched.has(path)).map(redact),
+        };
+      }),
     );
     guard();
     if (choice === -1) return "No patch applied";
