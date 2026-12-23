@@ -54,8 +54,13 @@ export function compactTurn(request: ModelRequest, limit: number) {
         ok: raw.ok,
         folded: true,
         source: m.callId,
-        path:
-          typeof c.arguments.path === "string" ? c.arguments.path : undefined,
+        // The native call still describes the proposal. Its path cannot
+        // identify the result of an operator-approved replacement.
+        ...(raw.operatorRevised
+          ? { operatorRevised: true, notice: raw.notice }
+          : typeof c.arguments.path === "string"
+            ? { path: c.arguments.path }
+            : {}),
         digest: createHash("sha256").update(m.content).digest("hex"),
         content: excerpt,
       }),
