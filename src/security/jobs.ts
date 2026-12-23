@@ -196,6 +196,9 @@ export class JobSupervisor {
     beforeStart?: () => void,
     pty = false,
   ) {
+    // Adding an abort listener below cannot observe a past cancellation.
+    signal.throwIfAborted();
+    if (!authorized()) throw Error("Job access revoked");
     if (!sandbox.available) throw Error("Background tasks require Docker");
     if (this.active >= 4 || this.jobs.has(id)) throw Error("Job limit reached");
     while (this.jobs.size >= 20) {

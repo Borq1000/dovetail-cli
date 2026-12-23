@@ -192,6 +192,7 @@ async function hostRun(
   signal: AbortSignal,
   timeout: number,
   max: number,
+  guard?: () => void,
   onStart?: ProcessObserver,
   onOutput?: OutputObserver,
   input?: Supervised["input"],
@@ -279,6 +280,20 @@ async function hostRun(
     terminate();
   };
   signal.addEventListener("abort", cancel, { once: true });
+  // The issuer can revoke a running command from another session without
+  // signalling this process. Use the same termination and verified Docker
+  // cleanup as an explicit cancellation, including for silent commands.
+  const monitor =
+    guard &&
+    setInterval(() => {
+      if (termination) return;
+      try {
+        guard();
+      } catch {
+        cancel();
+      }
+    }, 200);
+  monitor?.unref();
   const timer = setTimeout(() => {
     timedOut = true;
     terminate();
@@ -309,6 +324,7 @@ async function hostRun(
       cancelled,
     };
   } finally {
+    clearInterval(monitor);
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
   }
@@ -653,6 +669,7 @@ export async function runProcess(
       signal,
       timeout,
       max,
+      guard,
       onStart,
     );
   }
@@ -781,6 +798,8 @@ export async function runProcess(
       signal,
       timeout,
       max,
+      // JobSupervisor separately monitors its long-lived grant.
+      supervisor ? undefined : guard,
       onStart ? (pid) => onStart(pid, name) : undefined,
       onOutput,
       supervisor?.input,
