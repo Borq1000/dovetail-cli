@@ -1,4 +1,10 @@
 import { observeFrame } from "./timing.js";
+import {
+  readAdapterResponse,
+  encodeJson,
+  isJsonAdapter,
+  type JsonAdapter,
+} from "./json-adapter.js";
 import { randomUUID, createHash } from "node:crypto";
 import type {
   Call,
@@ -155,8 +161,18 @@ export function inputEstimate(p: Profile, r: ModelRequest, body: unknown) {
   return capacity;
 }
 
-export function prepare(p: Profile, r: ModelRequest) {
+export function prepare(p: Profile, r: ModelRequest, adapter?: JsonAdapter) {
   validateControls(p);
+  if (adapter || isJsonAdapter(p)) {
+    if (!adapter || p.protocol !== adapter.id)
+      throw new ProtocolError("Missing or mismatched JSON adapter");
+    // The operator owns the complete endpoint. Transport removes trailing
+    // slashes from built-in prefixes, so restore those in this exact URL.
+    return {
+      suffix: p.baseURL.match(/\/+$/)?.[0] ?? "",
+      body: encodeJson(adapter, p.model, r, requestedOutput(p, r)),
+    };
+  }
   const cap = capabilities(p);
   const policy = wirePolicy(p, cap);
   if (r.toolChoice === "required" && (!r.tools?.length || !policy.tools))
@@ -320,6 +336,7 @@ export async function* generate(
   r: ModelRequest,
   external: AbortSignal,
   onTransport?: (streaming: boolean) => void,
+  adapter?: JsonAdapter,
 ): AsyncGenerator<ModelEvent> {
   const signal = AbortSignal.any([
     external,
@@ -341,7 +358,7 @@ export async function* generate(
       throw new RequestRefused(
         "Model capabilities changed after reservation. Review /profile and retry.",
       );
-    const { suffix, body } = prepare(p, r);
+    const { suffix, body } = prepare(p, r, adapter);
     const output = requestedOutput(p, r);
     if (inputEstimate(p, r, body) + output > contextLimit(p))
       throw new ProtocolError("Serialized request exceeds context window");
@@ -356,6 +373,7 @@ export async function* generate(
       !r.image,
       () => {
         guard?.check();
+        adapter?.verify();
         // A 429 backoff or a slow ledger write can outlive an observation.
         // Never retry a serialized request under a different model contract.
         if (
@@ -374,6 +392,16 @@ export async function* generate(
             accepted = receipt;
         }),
     );
+    if (adapter) {
+      onTransport?.(false);
+      const result = await readAdapterResponse(adapter, response);
+      signal.throwIfAborted();
+      observeFrame(r);
+      yield { type: "text.delta", text: result.text };
+      yield { type: "usage", usage: result.usage, ...attempts };
+      yield { type: "completed", ...attempts };
+      return;
+    }
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";
     const json =

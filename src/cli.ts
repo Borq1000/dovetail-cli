@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { attachHooks, fireHook } from "./extensions/hooks.js";
 import { Transcript } from "./output.js";
+import { adapterCommand, registerInstalled } from "./providers/adapter-install.js";
 import { rules } from "./extensions/index.js";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -12,7 +13,7 @@ import { type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail adapter install FILE | adapter connect NAME MODEL URL --profile ID\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -151,21 +152,27 @@ async function main() {
       "untrust",
       "doctor",
       "models",
+      "adapter",
     ].includes(cmd)
   )
     fail(usage);
   if (
     v.ephemeral &&
     cmd &&
-    ["trust", "untrust", "resume", "sessions"].includes(cmd)
+    ["trust", "untrust", "resume", "sessions", "adapter"].includes(cmd)
   )
-    fail("Persistent trust or resume cannot use --ephemeral");
+    fail("Persistent trust, adapters or resume cannot use --ephemeral");
   const root = rootOf(v.root),
     persistent = stateDir(root, false),
     home = v.ephemeral ? stateDir(root, true) : persistent;
   if (v.ephemeral) temp = home;
   config = new Config(home, root);
   if (v.ephemeral) config.inheritConfiguration(new Config(persistent, root));
+  if (cmd === "adapter") {
+    console.log(JSON.stringify(adapterCommand(config, args, v.profile)));
+    return;
+  }
+  registerInstalled(persistent, config.profiles);
   if (cmd === "trust" || cmd === "untrust") {
     if (!v.root) fail("Specify --root DIR");
     config.trust(cmd === "trust");

@@ -7,6 +7,7 @@ import type {
   ModelRequest,
 } from "./types.js";
 import { ProtocolError } from "./transport.js";
+import { checkJsonProfile, isJsonAdapter } from "./json-adapter.js";
 
 // The credential digest is an in-memory cache key only. Never include it in a
 // report. A catalogue is per account, its rows always match the exact model.
@@ -223,11 +224,14 @@ export function capabilityReport(p: Profile, live = true) {
     sources.effort.push(reason);
     (restrictedBy.effort ??= []).push(reason);
   }
+  const textOnly = isJsonAdapter(p);
   for (const name of flags) {
     const values: Array<[string, Support | undefined]> = [
       ["profile", asserted?.[name]],
       ["catalog", row?.[name]],
     ];
+    // Thinking is already restricted to specific protocols below.
+    if (textOnly && name !== "thinking") values.push(["protocol", "no"]);
     if (probe && (name === "tools" || name === "streamingTools"))
       values.push(["probe", probe[name]]);
     // Stale observations may continue to restrict a request but never grant access.
@@ -341,6 +345,7 @@ export function validateControls(
 ) {
   // Loading profiles or refreshing a catalog must remain possible when an
   // observation narrows a saved control. Revalidate it at serialization time.
+  if (isJsonAdapter(p)) checkJsonProfile(p);
   const cap = capabilityReport(p, source === "request").effective;
   if (p.thinking !== undefined) {
     if (typeof p.thinking !== "boolean")
