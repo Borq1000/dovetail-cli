@@ -63,7 +63,17 @@ import { type Store, type Session } from "./store/index.js";
 import { Terminal, help, suggest } from "./tui/index.js";
 import { Broker, type ActionEdit } from "./broker.js";
 import { defaultPlan, instruction, type Goal, type Mode } from "./core/index.js";
-import { allowsTools, validateControls } from "./providers/capabilities.js";
+import {
+  allowsTools,
+  catalogStatus,
+  invalidateCatalog,
+  validateControls,
+} from "./providers/capabilities.js";
+import {
+  catalogProfile,
+  registeredModels,
+  selectCatalogModel,
+} from "./providers/catalog.js";
 import { Config, fail, hash, atomic, read } from "./config.js";
 import {
   parseProfiles,
@@ -1346,7 +1356,10 @@ export async function interactive(o: Options) {
           ...(save && p
             ? [
                 fmt({
+                  defaultProfile: id,
+                  protocol: p.protocol,
                   apiKeyEnv: p.apiKeyEnv ?? null,
+                  tariff: p.tariff ?? "unknown",
                   capabilities: p.capabilities,
                   params: p.params,
                   effort: p.effort,
@@ -1416,8 +1429,6 @@ export async function interactive(o: Options) {
       Object.assign(p, options);
     }
     const id = (await ui.ask("Profile [" + key + "] ")) || key;
-    if (c.profiles && Object.hasOwn(c.profiles.profiles, id))
-      fail("Choose a new profile ID");
     // A new connection waits for explicit support. Pass malformed values
     // through untouched so parseProfiles can still reject them.
     if (
@@ -1434,36 +1445,76 @@ export async function interactive(o: Options) {
         ...p.capabilities,
       };
     }
+    await registerProfile(id, p, signal);
+  }
+  async function registerProfile(
+    id: string,
+    p: Profile,
+    signal: AbortSignal,
+    verify?: () => void,
+  ) {
     const prior = c.profiles;
+    if (id === "demo" || (prior && Object.hasOwn(prior.profiles, id)))
+      fail("Choose a new profile ID");
     c.profiles = parseProfiles({
       version: 1,
       defaultProfile: id,
       profiles: { ...prior?.profiles, [id]: p },
     });
     try {
-      await switchProfile(id, signal, () => c.save(id, p));
+      await switchProfile(id, signal, () => {
+        verify?.();
+        c.save(id, p);
+      });
       if (s.profile !== id) c.profiles = prior;
     } catch (e) {
       c.profiles = prior;
       throw e;
     }
   }
-  async function catalog(provider: string, signal: AbortSignal) {
+  async function catalog(provider: string, signal: AbortSignal, refresh = false) {
     const profiles = c.profiles?.profiles || {};
-    const p = provider
-      ? Object.hasOwn(profiles, provider)
-        ? profiles[provider]
-        : Object.values(profiles).find((x) => x.provider === provider)
-      : profile();
-    if (!p) {
+    const id = provider ? catalogProfile(profiles, provider) : s.profile;
+    const p = id ? c.profile(id) : undefined;
+    if (!id || !p) {
       show(["demo", ...Object.keys(profiles)]);
       return;
     }
-    show({ recipient: p.baseURL });
-    bindCredential(c.credentialHome, p);
+    const target = memoryRecipient(id, p);
+    if (refresh) invalidateCatalog(p);
+    const before = catalogStatus(p);
     show({
-      models: await createAdapter(p).listModels(signal, observeHttp(db,s.id,"catalogue",p.model)),
-      time: new Date().toISOString(),
+      recipient: p.baseURL,
+      profile: id,
+      ...(before?.stale ? { previousCatalog: before } : {}),
+    });
+    bindCredential(c.credentialHome, p);
+    const models = await createAdapter(p).listModels(
+      signal,
+      observeHttp(db, s.id, "catalogue", p.model),
+    );
+    signal.throwIfAborted();
+    if (target !== memoryRecipient(id, c.profile(id)))
+      fail("Catalog recipient changed", 3);
+    const status = catalogStatus(p);
+    show({
+      models,
+      source:
+        before && !before.stale && before.time === status?.time
+          ? "cache"
+          : "provider",
+      ...(status ?? { time: new Date().toISOString() }),
+      registered: registeredModels(profiles, p, models),
+      pricing: {
+        source: "profiles.json",
+        unit: "per million tokens",
+        unregistered: "unknown",
+      },
+      select: status && !status.stale
+        ? "/models select " + id + " NEW_PROFILE MODEL_ID"
+        : undefined,
+      use: "/models use PROFILE",
+      refresh: "/models refresh " + id,
     });
   }
   async function doctor(probe: boolean, signal: AbortSignal) {
@@ -2066,7 +2117,22 @@ export async function interactive(o: Options) {
               .filter(([, p]) => p.favorite)
               .map(([id, p]) => ({ id, model: p.model, provider: p.provider })),
           );
-        else await catalog(arg, signal);
+        else if (
+          first === "refresh" &&
+          (rest || !Object.hasOwn(c.profiles?.profiles ?? {}, arg))
+        )
+          await catalog(rest, signal, true);
+        else if (first === "use" && rest)
+          await switchProfile(rest, signal);
+        else if (first === "select" && rest) {
+          const [sourceId, selection] = split(rest);
+          const [newId, model] = split(selection);
+          if (!model) fail("/models select PROFILE NEW_PROFILE MODEL_ID");
+          const source = c.profile(sourceId) || fail("Choose a provider profile");
+          if (c.clean(model) !== model) fail("Cannot confirm a redacted model ID");
+          const choice = selectCatalogModel(source, model);
+          await registerProfile(newId, choice.profile, signal, choice.verify);
+        } else await catalog(arg, signal);
         break;
       case "model":
         await switchProfile(arg, signal);

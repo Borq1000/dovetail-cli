@@ -28,20 +28,48 @@ function fresh(time: number, now: number) {
   return time <= now && now - time < lifetime;
 }
 const defaultLimits = { contextTokens: 32768, maxOutputTokens: 4096 };
-type Catalog = { time: number; models: ModelDescriptor[] };
+type Catalog = { time: number; models: ModelDescriptor[]; invalidated?: true };
 type Observation = { time: number; tools: Support; streamingTools: Support };
 const catalogue = new Map<string, Catalog>();
 const probes = new Map<string, Observation>();
+function current(entry: Catalog, now: number) {
+  return !entry.invalidated && fresh(entry.time, now);
+}
+// Explicit refresh retires the old positive observations immediately. Keep
+// denials and tighter limits even if fetching the replacement fails.
+export function invalidateCatalog(p: Profile) {
+  const entry = catalogue.get(key(p));
+  if (entry) entry.invalidated = true;
+}
+// Report expiry without making stale IDs available for selection.
+export function catalogStatus(p: Profile) {
+  const entry = catalogue.get(key(p));
+  if (entry)
+    return {
+      time: new Date(entry.time).toISOString(),
+      expiresAt: new Date(entry.time + lifetime).toISOString(),
+      stale: !current(entry, Date.now()),
+    };
+}
 export function cachedModels(p: Profile) {
   const entry = catalogue.get(key(p));
-  return entry && fresh(entry.time, Date.now())
+  return entry && current(entry, Date.now())
     ? structuredClone(entry)
     : undefined;
 }
 export function cacheModels(p: Profile, models: ModelDescriptor[]) {
   const ids = new Set<string>();
   for (const m of models) {
-    if (!m.id || ids.has(m.id))
+    // IDs must survive terminal display, command parsing and profile storage
+    // unchanged. Reject ambiguous rows before publishing the replacement.
+    if (
+      typeof m.id !== "string" ||
+      !m.id ||
+      m.id !== m.id.trim() ||
+      m.id.length > 2048 ||
+      /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(m.id) ||
+      ids.has(m.id)
+    )
       throw new ProtocolError("Invalid or ambiguous model ID");
     ids.add(m.id);
     for (const field of ["effort", "parameters"] as const) {
@@ -122,6 +150,7 @@ export function capabilityReport(p: Profile, live = true) {
   const now = Date.now();
   const id = key(p);
   const entry = live ? catalogue.get(id) : undefined;
+  const catalogFresh = entry && current(entry, now);
   const row = entry?.models.find((m) => m.id === p.model)?.capabilities;
   const probe = !live || probing.has(p) ? undefined : probes.get(id + p.model);
   const asserted = p.capabilities;
@@ -199,7 +228,7 @@ export function capabilityReport(p: Profile, live = true) {
         v === "no" ||
         (v === "yes" &&
           (origin === "profile" ||
-            fresh(origin === "probe" ? probe!.time : entry!.time, now))),
+            (origin === "probe" ? fresh(probe!.time, now) : catalogFresh))),
     );
     sources[name] = allowed.map(([origin]) => origin);
     const denied = allowed.filter(([, v]) => v === "no");
@@ -223,7 +252,7 @@ export function capabilityReport(p: Profile, live = true) {
     // An expired large window cannot widen the unconfirmed fallback.
     if (
       entry &&
-      !fresh(entry.time, now) &&
+      !catalogFresh &&
       asserted?.[name] === undefined &&
       (row?.[name] ?? 0) > defaultLimits[name]
     ) {
@@ -264,6 +293,7 @@ export function capabilityReport(p: Profile, live = true) {
     restrictedBy,
     catalogExpiresAt:
       row && entry ? new Date(entry.time + lifetime).toISOString() : undefined,
+    catalogStale: row ? !catalogFresh : undefined,
     probeExpiresAt: probe
       ? new Date(probe.time + lifetime).toISOString()
       : undefined,

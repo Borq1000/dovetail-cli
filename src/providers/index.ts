@@ -71,7 +71,7 @@ async function list(p: Profile, signal: AbortSignal, observe?: HttpObserver) {
   const key = scope(p);
   const cached = cachedModels(p);
   signal.throwIfAborted();
-  if (cached) return structuredClone(cached.models);
+  if (cached) return cached.models;
   const fetchList = async (path: string) =>
     readJson(
       await request(
@@ -107,9 +107,6 @@ async function list(p: Profile, signal: AbortSignal, observe?: HttpObserver) {
       for (const row of data.data ?? data)
         models.push({ id: row.id, capabilities: catalogCapabilities(row) });
     }
-    for (const m of models)
-      if (typeof m.id !== "string" || /[\u0000-\u001f]/.test(m.id))
-        throw Error();
   } catch (e) {
     if (signal.aborted) signal.throwIfAborted();
     if (e instanceof ProtocolError) throw e;

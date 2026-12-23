@@ -25,7 +25,13 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Configure a profile",
   ],
   ["providers", "", "Поставщики и профили", "List providers and profiles"],
-  ["models", "[provider|favorites]", "Каталог моделей", "List models", true],
+  [
+    "models",
+    "[provider|favorites|use profile|select profile new-profile model-id|refresh [profile]]",
+    "Каталог и выбор модели",
+    "List and select models",
+    true,
+  ],
   [
     "model",
     "[profile]",

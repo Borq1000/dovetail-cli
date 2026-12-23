@@ -10,7 +10,7 @@
 `/exit` | Сохранить сессию и выйти | Save and exit | —
 `/connect [provider] [--options]` | Подключить профиль | Configure a profile | —
 `/providers` | Поставщики и профили | List providers and profiles | —
-`/models [provider\|favorites]` | Каталог моделей | List models | →
+`/models [provider\|favorites\|use profile\|select profile new-profile model-id\|refresh [profile]]` | Каталог и выбор модели | List and select models | →
 `/model [profile]` | Выбор профиля и перенос данных | Switch profile and review handoff | —
 `/effort [level\|--clear]` | Глубина рассуждения | Set reasoning effort | —
 `/profile [favorite on\|off]` | Параметры модели | Show model settings | —
