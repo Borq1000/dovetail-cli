@@ -649,6 +649,7 @@ export async function interactive(o: Options) {
     scope?: string,
     request?: GrantRequest,
     edit?: ActionEdit,
+    denyProject?: () => string,
     owner = "main",
     category?: string,
     queued = false,
@@ -712,7 +713,7 @@ export async function interactive(o: Options) {
       show(
         "По умолчанию фиксируются все входы. Для изменения кода между тестами укажите существующие файлы через запятую, например session src/app.ts. Их код сможет выполняться в изолированной копии.",
       );
-    const answer = await ask(
+    const choice =
       request
         ? tr(
             "y один раз • task до конца запуска • session до смены сеанса • project для проекта • до 20 повторов и 24 ч • N отказ ",
@@ -723,9 +724,22 @@ export async function interactive(o: Options) {
               : "")
         : (edit
             ? tr("edit изменить параметры • ", "edit change arguments • ")
-            : "") + tr("Разрешить один раз? [y/N] ", "Allow once? [y/N] "),
+            : "") + tr("Разрешить один раз? [y/N] ", "Allow once? [y/N] ");
+    const answer = await ask(
+      choice +
+        (denyProject
+          ? tr(
+              "• deny-project запретить этот вызов всем агентам проекта ",
+              "• deny-project block this exact call for all project agents ",
+            )
+          : ""),
     );
     recheck();
+    if (denyProject && answer.trim() === "deny-project") {
+      const rule = denyProject();
+      show(tr("Запрет сохранён", "Denial saved") + " • /approvals unblock " + rule);
+      return false;
+    }
     const [lifetime, rest] = split(answer.trim());
     if (
       request &&
@@ -1955,6 +1969,8 @@ export async function interactive(o: Options) {
                       approved: data.approved,
                       decision: data.decision,
                       attempt: data.attempt,
+                      reason: data.reason,
+                      rule: data.rule,
                       risk: data.risk,
                       request: data.request,
                     },
@@ -1962,18 +1978,25 @@ export async function interactive(o: Options) {
           );
           break;
         }
-        if (first === "revoke") {
+        if (first === "unblock") {
+          trusted();
+          writer();
+          if (!rest || rest === "all") fail("Use /approvals unblock <id>");
+          show({ unblocked: c.denials.unblock(rest) });
+        } else if (first === "revoke") {
           writer();
           show({ revoked: grants.revoke(rest) });
           if (rest === "all") approvals.clear();
         } else if (!arg || first === "list") {
           show({
             rules: grants.list(c.trustVersion),
+            denials: c.trusted ? c.denials.list() : [],
+            unblock: "/approvals unblock <id>",
             once: "Однократные решения не переиспользуются",
             history: "/approvals history",
             revoke: "/approvals revoke <id|all>",
           });
-        } else fail("Use /approvals list or /approvals revoke <id|all>");
+        } else fail("Use /approvals list, revoke <id|all> or unblock <id>");
         break;
       case "permissions":
         if (arg) {
@@ -3469,6 +3492,7 @@ export async function interactive(o: Options) {
         undefined,
         undefined,
         undefined,
+        undefined,
         thread?.id ?? parentId ?? "main",
         thread ? "agent follow-up" : "delegation",
       ))
@@ -3566,6 +3590,7 @@ export async function interactive(o: Options) {
       owner: string,
       action: WorkerApproval | "File edit" | "Process" | "Git operation",
       operation?: string,
+      denyProject?: () => string,
     ) {
       const ask = async () => {
         authorize(operation);
@@ -3586,6 +3611,7 @@ export async function interactive(o: Options) {
           undefined,
           undefined,
           undefined,
+          denyProject,
           owner,
           action,
           true,
@@ -3779,9 +3805,11 @@ export async function interactive(o: Options) {
               async () => false,
               mode === "build" ? "workspace" : "read-only",
             );
+            worker.onProjectDenial = (receipt) =>
+              record("permission.decision", { ...receipt, batch, agent: agentId });
             if (mode === "build" && child.gitPolicy()) {
-              worker.approveGit = (message) =>
-                prompts(message, agentId, "Git operation");
+              worker.approveGit = (message, _s, _r, _e, deny) =>
+                prompts(message, agentId, "Git operation", undefined, deny);
               worker.publishGit = (publish) =>
                 exclusive(async () => {
                   authorize();
@@ -3789,11 +3817,11 @@ export async function interactive(o: Options) {
                 });
             }
             if (mode === "build" && child.fileRules?.length)
-              worker.approveFile = (message) =>
-                prompts(message, agentId, "File edit");
+              worker.approveFile = (message, _s, _r, _e, deny) =>
+                prompts(message, agentId, "File edit", undefined, deny);
             if (mode === "build" && child.processRules?.length)
-              worker.approveProcess = (message) =>
-                prompts(message, agentId, "Process");
+              worker.approveProcess = (message, _s, _r, _e, deny) =>
+                prompts(message, agentId, "Process", undefined, deny);
             if (!thread && spec?.mcp?.length) {
               if (mode !== "build")
                 fail(
@@ -3808,8 +3836,8 @@ export async function interactive(o: Options) {
                 spec,
                 agentId,
                 signal,
-                (msg, action, operation) =>
-                  prompts(msg, agentId, action, operation),
+                (msg, action, operation, deny) =>
+                  prompts(msg, agentId, action, operation, deny),
                 verifyWorker,
                 exclusive,
               );
@@ -4101,8 +4129,8 @@ export async function interactive(o: Options) {
             async () => false,
             "workspace",
           );
-          integration.approveProcess = (message) =>
-            approve(message, undefined, undefined, undefined, "main", "Integration check");
+          integration.approveProcess = (message, _s, _r, _e, deny) =>
+            approve(message, undefined, undefined, undefined, deny, "main", "Integration check");
           record("worker.verifying", {
             batch,
             tests: selectedTests,
@@ -4166,8 +4194,8 @@ export async function interactive(o: Options) {
       if (transferred) {
         phase = "checkout";
         const final = new Broker(c, db, s.id, async () => false, "workspace");
-        final.approveProcess = (message) =>
-          approve(message, undefined, undefined, undefined, "main", "Checkout check");
+        final.approveProcess = (message, _s, _r, _e, deny) =>
+          approve(message, undefined, undefined, undefined, deny, "main", "Checkout check");
         await replay(
           final,
           selectedTests,

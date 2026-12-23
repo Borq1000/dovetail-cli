@@ -59,6 +59,7 @@ export interface Result {
   paths?: string[];
   check?: Check;
   denied?: boolean;
+  projectDenial?: string;
   /** Executor assertion. Command ran in a disposable copy and the source revision still matches. */
   isolatedUnchanged?: boolean;
 }
@@ -886,7 +887,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             "Repeated read without new evidence. Supply a new lead or revise the scope before /continue.",
           );
         if (result.denied)
-          return finish(3, "blocked", "Permission required: " + call.name);
+          return finish(3, "blocked", result.projectDenial
+            ? result.content
+            : "Permission required: " + call.name);
         if (count >= 3)
           return finish(
             6,

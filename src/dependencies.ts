@@ -326,7 +326,7 @@ export async function dependencyTest(
       child,
       b.db,
       b.id,
-      (msg) => b.approve(msg),
+      (msg, _s, _r, _e, deny) => b.approve(msg, undefined, undefined, undefined, deny),
       permission,
     );
     const result = await scoped.execute(

@@ -17,6 +17,7 @@ export async function attachServers(
     msg: string,
     action: WorkerApproval,
     operation?: string,
+    denyProject?: () => string,
   ) => Promise<boolean>,
   guard: () => void,
   exclusive: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
@@ -44,12 +45,13 @@ export async function attachServers(
       throw Error("Delegation revoked");
   };
   let operation: string | undefined;
-  const ask = async (msg: string, invocation = false) => {
+  const ask = async (msg: string, invocation = false, denyProject?: () => string) => {
     check();
     const yes = await approve(
       parent.config.clean(agent + " (" + role.name + ") • " + msg),
       invocation ? "MCP call" : operation ? "MCP result" : "MCP setup",
       invocation ? undefined : operation,
+      denyProject,
     );
     check();
     return yes;
@@ -71,7 +73,7 @@ export async function attachServers(
   try {
     for (const id of role.mcp) await client.command("connect " + id, signal);
     check();
-    child.approveExtension = (msg) => ask(msg, true);
+    child.approveExtension = (msg, _s, _r, _e, deny) => ask(msg, true, deny);
     child.extension = {
       get tools() {
         return client.tools.filter(

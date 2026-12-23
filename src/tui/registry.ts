@@ -42,9 +42,9 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "approvals",
-    "[list|history|revoke ID|all]",
+    "[list|history|revoke ID|all|unblock ID]",
     "Просмотр и отзыв правил",
-    "Inspect and revoke grants",
+    "Manage grants and project denials",
   ],
   ["trust", "[on|off]", "Доверие к папке", "Manage directory trust"],
   ["sandbox", "", "Границы изоляции", "Show isolation limits"],

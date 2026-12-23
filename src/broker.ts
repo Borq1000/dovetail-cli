@@ -1,4 +1,5 @@
 import { assessRisk } from "./security/risk.js";
+import { denialKey } from "./security/denials.js";
 import { FileDenied, fileToolAllowed } from "./security/file-rules.js";
 import {
   directGit,
@@ -87,6 +88,7 @@ export type Approval = (
   scope?: string,
   request?: GrantRequest,
   edit?: ActionEdit,
+  denyProject?: () => string,
 ) => Promise<boolean>;
 export type Registration = {
   tool: Tool;
@@ -136,6 +138,9 @@ export class Broker {
   approveFile?: Approval;
   approveProcess?: Approval;
   approveGit?: Approval;
+  // A private worker journal is discarded with the checkout. Forward only
+  // the decision receipt to the issuing project, never the arguments.
+  onProjectDenial?: (receipt: Record<string, unknown>) => void;
   // A worker's private journal disappears with its checkout. Publication
   // survives it, so serialize that write through the parent's durable store.
   publishGit?: (
@@ -371,7 +376,7 @@ export class Broker {
     call = structuredClone(call);
     const { name, arguments: a } = call,
       { config, permission, files } = this;
-    const denied = {
+    const denied: Result = {
       ok: false,
       content: "Permission required: " + name,
       denied: true,
@@ -386,6 +391,31 @@ export class Broker {
     const rulesAtStart = writing ? config.fileRules : undefined;
     const ruleSnapshot = JSON.stringify(rulesAtStart);
     const launching = launchesProcess(name);
+    const operation = denialKey(
+      call,
+      config.root,
+      action ? "file" : launching ? "process" : "other",
+    );
+    const blocked = () => {
+      if (denied.projectDenial) return true;
+      const rule = config.denials.find(operation);
+      if (!rule) return false;
+      denied.projectDenial = rule;
+      denied.content = "Denied by project rule " + rule + " • " + name;
+      const receipt = {
+        name,
+        effect: effectOf(name),
+        decision: "deny",
+        approved: false,
+        reason: "project-deny",
+        rule,
+        attempt,
+        request: operation,
+      };
+      this.db.append(this.id, "permission.decision", receipt);
+      this.onProjectDenial?.(receipt);
+      return true;
+    };
     const commands = launching ? config.processRules : undefined;
     const processSnapshot = JSON.stringify(commands);
     const spec = a as unknown as ProcessSpec;
@@ -417,6 +447,7 @@ export class Broker {
     const guard = () => {
       signal.throwIfAborted();
       if (!current()) fail("Permission changed or trust revoked", 3);
+      if (blocked()) fail(denied.content, 3);
     };
     const policy = (effect: Effect, sandbox = false) => ({
       mode,
@@ -530,7 +561,12 @@ export class Broker {
         scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
         request,
         edit,
+        () => {
+          guard();
+          return config.denials.save(name, operation);
+        },
       );
+      if (blocked()) return false;
       const update = edit?.update;
       const eligible = current() && !signal.aborted;
       this.db.append(this.id, "permission.decision", {
@@ -566,6 +602,7 @@ export class Broker {
     };
     signal.throwIfAborted();
     const effect = effectOf(name);
+    if (grant && blocked()) return denied;
     if (
       gitWrite &&
       (!gitAllowed(gitPolicy, name) ||
@@ -934,6 +971,7 @@ export class Broker {
           const content = await extension!.call(call, signal, () => {
             signal.throwIfAborted();
             if (!authorized()) fail("Permission changed or trust revoked", 3);
+            if (blocked()) fail(denied.content, 3);
             if (stillRequested && !stillRequested())
               throw new McpSuperseded("MCP request superseded");
           });

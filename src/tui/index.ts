@@ -443,6 +443,7 @@ export class Terminal {
       } else if (
         /y один|y once|\[y\/N\]/i.test(p.label) &&
         command &&
+        !(p.label.includes("deny-project ") && command === "deny-project") &&
         !(p.label.includes("edit ") && /^edit \{.*\}$/u.test(command)) &&
         !/^(?:y|yes|да|нет|no|n|workspace|edit|(?:task|session|project)(?: .*)?)$/i.test(
           command,

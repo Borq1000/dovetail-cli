@@ -1,4 +1,5 @@
 import { workspaceIdentity, legacyOwner } from "./security/workspace.js";
+import { ProjectDenials } from "./security/denials.js";
 import type { FileRules } from "./security/file-rules.js";
 import type { GitPolicy } from "./tools/git-operations.js";
 import fs from "node:fs";
@@ -158,6 +159,12 @@ export class Config {
     }
   }
   private parent?: Config;
+  private projectDenials?: ProjectDenials;
+  get denials(): ProjectDenials {
+    const issuer = this.lease?.issuer ?? this.parent;
+    if (issuer) return issuer.denials;
+    return this.projectDenials ??= new ProjectDenials(this.home, this.openedIdentity);
+  }
   // A worker's checkout is a copy. Neither publishing into the original
   // checkout nor selecting a Git executable from it is authorized.
   get gitBoundaries(): string[] {
