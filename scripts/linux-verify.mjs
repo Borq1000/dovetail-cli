@@ -131,7 +131,9 @@ try {
     hashes.add(hex);
     writeFileSync(join(input, hex + ".tgz"), data);
   }
-  // Only this named harness is sourced from the checkout, to allow testing a prior commit.
+  // Keep the harness independent of the selected application revision.
+  for (const name of ["offline-cli.mjs", "offline-guard.c"])
+    writeFileSync(join(stage, name), readFileSync(join(root, "test", name)));
   writeFileSync(
     join(stage, "verify.sh"),
     readFileSync(join(root, "scripts/linux-verify.sh"), "utf8").replaceAll(
@@ -140,7 +142,17 @@ try {
     ),
   );
   const tar = join(stage, "bundle.tar");
-  run("tar", ["-cf", tar, "-C", stage, "code.tar", "artifacts", "verify.sh"]);
+  run("tar", [
+    "-cf",
+    tar,
+    "-C",
+    stage,
+    "code.tar",
+    "artifacts",
+    "verify.sh",
+    "offline-cli.mjs",
+    "offline-guard.c",
+  ]);
   console.log(JSON.stringify({ commit, image, artifacts: hashes.size }));
   const fd = openSync(tar, "r");
   try {
@@ -170,7 +182,8 @@ try {
         "PATH=/usr/local/bin:/usr/bin:/bin",
         "LANG=C.UTF-8",
         "HOME=/tmp/user",
-        "OFFLINE_CLI_ONLY=" + (process.argv.includes("--offline-cli-only") ? "1" : "0"),
+        "OFFLINE_CLI_ONLY=" +
+          (process.argv.includes("--offline-cli-only") ? "1" : "0"),
         "/bin/sh",
         "-eu",
         "-c",

@@ -1,7 +1,7 @@
 import { spawnSync, execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
 // Called by linux-verify.sh in a private --network=none namespace after npm ci.
 // No host credentials, Git checkout, inherited environment or listening mock.
@@ -9,7 +9,7 @@ assert.deepEqual(readdirSync("/sys/class/net"), ["lo"]);
 const counters = () => readFileSync("/proc/net/dev", "utf8");
 const root = "/tmp/offline";
 const launcher = root + "/guard";
-const cli = fileURLToPath(new URL("../dist/src/cli.js", import.meta.url));
+const cli = resolve("dist/src/cli.js");
 mkdirSync(root);
 mkdirSync(root + "/project");
 execFileSync("gcc", [
@@ -17,7 +17,7 @@ execFileSync("gcc", [
   "-Werror",
   "-o",
   launcher,
-  "test/offline-guard.c",
+  "/tmp/offline-guard.c",
 ]);
 const env = {
   HOME: root,
