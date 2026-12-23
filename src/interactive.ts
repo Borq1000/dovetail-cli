@@ -1390,11 +1390,12 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     goal?: Partial<Goal>,
     mode = s.mode as Mode,
-    { extra = "", reviewScope, hypothesis, checks }: {
+    { extra = "", reviewScope, hypothesis, checks, suggest = false }: {
       extra?: string;
       reviewScope?: string;
       hypothesis?: string;
       checks?: ExtensionChecks;
+      suggest?: boolean;
     } = {},
   ) {
     writer();
@@ -1402,10 +1403,37 @@ export async function interactive(o: Options) {
     assertPrompt(db, s.id, text);
     if (goal) assertGoal(db, s.id, goal);
     const p = profile();
+    // /continue restores the task's mode. An approval of its previous
+    // answer must not leave the session in build while planning again.
+    if (mode === "plan" && s.mode !== "plan")
+      s = db.update(s.id, { mode: "plan" });
     const publishPlan =
-      mode === "plan" && s.mode === "plan" && canRead()
+      mode === "plan" && canRead()
         ? beginPlan(planOptions(signal), text)
         : undefined;
+    // The attempt must already be durable if the skill prompt is interrupted.
+    if (suggest && tty && canRead() && p) {
+      checks = [];
+      extra = await suggestSkill(
+        home,
+        root,
+        text,
+        (detail) =>
+          approve(
+            tr(
+              "Добавить навык к этой задаче? При отказе продолжим без него.",
+              "Include this skill for this task? Decline to continue without it.",
+            ) + "\n" + detail,
+          ),
+        (review) => record("extension.review", review),
+        checks,
+      );
+      signal.throwIfAborted();
+      if (extra) {
+        trusted();
+        assertPrompt(db, s.id, extra);
+      }
+    }
     const generation = c.trustVersion;
     const authorize = () => canRead() && c.trustVersion === generation;
     let status = "";
@@ -1754,35 +1782,7 @@ export async function interactive(o: Options) {
     } else show(result.text);
   }
   async function promptTask(text: string, signal: AbortSignal) {
-    writer();
-    let skill = "";
-    const checks: ExtensionChecks = [];
-    if (tty && canRead() && profile()) {
-      assertPrompt(db, s.id, text);
-      skill = await suggestSkill(
-        home,
-        root,
-        text,
-        (detail) =>
-          approve(
-            tr(
-              "Добавить навык к этой задаче? При отказе продолжим без него.",
-              "Include this skill for this task? Decline to continue without it.",
-            ) + "\n" + detail,
-          ),
-        (review) => record("extension.review", review),
-        checks,
-      );
-      signal.throwIfAborted();
-      if (skill) {
-        trusted();
-        assertPrompt(db, s.id, skill);
-      }
-    }
-    await task(text, signal, undefined, s.mode as Mode, {
-      extra: skill,
-      checks,
-    });
+    await task(text, signal, undefined, s.mode as Mode, { suggest: true });
   }
   async function dispatch(line: string, signal: AbortSignal) {
     turn = randomUUID();
@@ -3430,6 +3430,12 @@ export async function interactive(o: Options) {
     if (s.mode === "ask" || broker.permission === "custom")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
+    // Supersede the old version before any skill or delegation prompt.
+    // A refusal or interruption cannot reinstate the previous answer.
+    const publishPlan =
+      s.mode === "plan" && kind === "delegate" && role === "plan"
+        ? beginPlan(planOptions(signal), text)
+        : undefined;
     const readPaths = profiles.map((_, i) =>
       (details?.[i]?.spec ?? thread?.spec)?.readPaths,
     );
@@ -3570,10 +3576,6 @@ export async function interactive(o: Options) {
     authorize();
     for (const checks of skillChecks)
       for (const verify of checks) verify();
-    const publishPlan =
-      s.mode === "plan" && kind === "delegate" && role === "plan"
-        ? beginPlan(planOptions(signal), text)
-        : undefined;
     let workerPlan: Proposal | undefined;
     const { compare } = await import("./parallel/index.js");
     const { replays, replay } = await import("./parallel/verification.js");

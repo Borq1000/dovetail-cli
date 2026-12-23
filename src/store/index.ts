@@ -444,9 +444,11 @@ export class Store {
           ? this.db
               .prepare(
                 sessionSnapshot +
-                  // Early project-only sessions predate the meaningful flag for
-                  // notes and issues. Keep them resumable without replaying logs.
+                  // Early project notes and interrupted plans could be the
+                  // only meaningful event, without setting the session flag.
                   " WHERE workspace=? AND archived=0 AND (meaningful=1 OR EXISTS (" +
+                  " SELECT 1 FROM events e WHERE e.session=sessions.id AND e.type='plan.started'" +
+                  " ) OR EXISTS (" +
                   " SELECT 1 FROM project_refs p WHERE p.workspace=sessions.workspace" +
                   " AND p.session=sessions.id AND (p.kind GLOB 'note:*'" +
                   " OR p.kind GLOB 'issue:*' OR p.kind GLOB 'resolved:*')" +
@@ -679,7 +681,7 @@ export class Store {
     const meaningful =
       type === "project.note" ||
       type === "project.issue" ||
-      /^(worker\.|runtime\.|message\.|goal\.|tool\.|operation\.|task\.|user$|prompt$)/.test(
+      /^(worker\.|runtime\.|message\.|goal\.|plan\.|tool\.|operation\.|task\.|user$|prompt$)/.test(
         type,
       ) ||
       (type === "context.reset" && !!JSON.parse(json)?.content);

@@ -7,6 +7,7 @@ import { Broker } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import { beginPlan, reviewPlan } from "../src/runtime/plan.js";
+import { gitBytes } from "../src/tools/git.js";
 
 function fixture(t: TestContext) {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "plan44-")));
@@ -138,4 +139,83 @@ test("F042 consent cannot cross attempts, a trust change, or a stale workspace",
   assert.equal(db.resume(id).mode, "plan");
   assert.equal(db.pendingPlan(id), undefined);
   assert.equal((await reviewPlan(opts, yes, "build"))?.mode, "build");
+});
+
+test("F042 --last recovers an interrupted plan before the first model event", async (t) => {
+  const { db, id: older, config } = fixture(t)("main");
+  db.update(older, { mode: "build" });
+  db.append(older, "message.user", { content: "previous work" });
+  const { id } = db.create("demo", "plan");
+  const options = {
+    db,
+    id,
+    turn: "interrupted",
+    trust: () => config.trustVersion,
+    signal: AbortSignal.timeout(20000),
+    show: () => {},
+  };
+  beginPlan(options, "unfinished");
+  db.release(id);
+  const restored = db.resume();
+  assert.equal(restored.id, id);
+  assert.equal(restored.mode, "plan");
+  assert.equal(db.pendingPlan(id)?.data.objective, "unfinished");
+  await assert.rejects(
+    reviewPlan(
+      options,
+      async () => assert.fail("Cannot approve a partial plan"),
+      "build",
+    ),
+    /Incomplete plan/,
+  );
+});
+
+test("F042 Git index flags alone invalidate a proposal before or during approval", async (t) => {
+  const { db, id, root, config } = fixture(t)("main");
+  const git = (...args: string[]) => gitBytes(root, args).toString();
+  git("init", "--template=", "-q");
+  git("add", "--", "marker");
+  const index = git("ls-files", "--stage");
+  const options = {
+    db,
+    id,
+    turn: "staged",
+    trust: () => config.trustVersion,
+    signal: AbortSignal.timeout(20000),
+    show: () => {},
+  };
+  beginPlan(
+    options,
+    "Inspect marker",
+  )({
+    agent: "main",
+    profile: "demo",
+    answer: "Check staged changes",
+  });
+  git("update-index", "--skip-worktree", "--", "marker");
+  assert.equal(git("ls-files", "--stage"), index);
+  await assert.rejects(
+    reviewPlan(
+      options,
+      async () => assert.fail("Do not prompt on a stale plan"),
+      "build",
+    ),
+    /Stale plan/,
+  );
+  git("update-index", "--no-skip-worktree", "--", "marker");
+  await assert.rejects(
+    reviewPlan(
+      options,
+      async () => {
+        git("update-index", "--assume-unchanged", "--", "marker");
+        assert.equal(git("ls-files", "--stage"), index);
+        return true;
+      },
+      "build",
+    ),
+    /Stale plan/,
+  );
+  assert.equal(db.resume(id).mode, "plan");
+  assert.equal(db.pendingPlan(id)?.type, "plan.proposed");
+  assert.ok(!db.events(id).some((e) => e.type === "plan.approved"));
 });

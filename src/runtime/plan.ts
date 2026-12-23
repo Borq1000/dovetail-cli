@@ -18,7 +18,9 @@ function planRevision(root: string) {
       tree,
       git("rev-parse", "--revs-only", "HEAD"),
       git("branch", "--show-current"),
-      git("ls-files", "--stage", "-z", "--", "."),
+      // Include skip-worktree and assume-unchanged. Both can hide local
+      // edits from the planner's Git status without changing staged bytes.
+      git("ls-files", "--stage", "-v", "-z", "--", "."),
     ]),
   );
 }

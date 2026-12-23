@@ -47,7 +47,11 @@ test("F042 versioned planning, isolated worker and current consent after restart
       for await (const chunk of req) raw += chunk;
       const { messages, tools } = JSON.parse(raw);
       const names = tools.map((x: any) => x.function.name);
-      assert.ok(names.includes("read_file"));
+      const last = messages.at(-1);
+      const continuing =
+        last.role === "user" &&
+        last.content.includes("Continue after rechecking");
+      if (!continuing) assert.ok(names.includes("read_file"));
       for (const name of [
         "create_file",
         "edit_file",
@@ -56,17 +60,21 @@ test("F042 versioned planning, isolated worker and current consent after restart
         "start_process",
       ])
         assert.ok(!names.includes(name), name);
-      const last = messages.at(-1);
-      const child = raw.includes("CHILD_42");
+      const child = !continuing && raw.includes("CHILD_42");
       if (child) assert.doesNotMatch(raw, /PARENT_42/);
       const reading = last.role === "tool";
       if (reading) assert.match(last.content, /source-42/);
-      seen.push((child ? "child" : "parent") + (reading ? ":answer" : ":read"));
-      const message = reading
+      seen.push(
+        continuing
+          ? "parent:continued"
+          : (child ? "child" : "parent") + (reading ? ":answer" : ":read"),
+      );
+      const done = reading || continuing;
+      const message = done
         ? {
             role: "assistant",
             content:
-              (child ? "Worker" : "Main") +
+              (continuing ? "Revised" : child ? "Worker" : "Main") +
               " steps\n1. Update marker.\n2. Recheck.",
           }
         : {
@@ -87,7 +95,7 @@ test("F042 versioned planning, isolated worker and current consent after restart
       res.end(
         JSON.stringify({
           choices: [
-            { message, finish_reason: reading ? "stop" : "tool_calls" },
+            { message, finish_reason: done ? "stop" : "tool_calls" },
           ],
           usage: { prompt_tokens: 100, completion_tokens: 10 },
         }),
@@ -252,4 +260,65 @@ test("F042 versioned planning, isolated worker and current consent after restart
   assert.equal(seen.length, 4);
   assert.deepEqual(fs.readdirSync(root).sort(), [".git", "marker.txt"]);
   assert.equal(fs.readFileSync(file, "utf8"), "source-42");
+
+  // Continue the previous main planner after approval. Its fresh response
+  // must be reviewed independently, even across a CLI restart.
+  const continued = await visit([["/continue"], ["/plan --show"]]);
+  const replanned = load();
+  assert.equal(replanned.session.id, session.id);
+  assert.equal(replanned.versions.length, 3, continued.slice(-1200));
+  assert.equal(replanned.session.mode, "plan");
+  assert.match(replanned.versions[2].data.answer, /Revised steps/);
+  assert.deepEqual(seen.slice(4), ["parent:continued"]);
+  fs.writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({
+      custom: { read: "deny", write: "allow", process: "allow" },
+    }),
+  );
+  const guarded = await visit([
+    ["/permissions custom"],
+    ["/plan --approve " + replanned.versions[2].seq],
+    ["/permissions workspace"],
+    ["/tasks next"],
+    ["/goal resume"],
+    ["/delegate build CHANGE_MARKER"],
+    ["/build", "no"],
+  ]);
+  assert.match(guarded, /Read blocked by custom policy/);
+  assert.equal(guarded.match(/PROMPT_42/g)?.length, 1);
+  assert.equal(
+    guarded.match(/\/build required/g)?.length,
+    2,
+    guarded.slice(-1200),
+  );
+  assert.match(guarded, /\/build \+ \/permissions workspace required/);
+  assert.ok(guarded.includes("Plan #" + replanned.versions[2].seq + " •"));
+  assert.match(guarded, /Revised steps/);
+  assert.equal(load().session.mode, "plan");
+  assert.equal(seen.length, 5);
+  assert.equal(fs.readFileSync(file, "utf8"), "source-42");
+
+  const cancelled = await visit([
+    ["/delegate plan REPLACE_42", "no"],
+    ["/build"],
+  ]);
+  assert.match(cancelled, /Incomplete plan/);
+  assert.equal(load().session.mode, "plan");
+  assert.equal(seen.length, 5);
+
+  const skill = join(home, "skills", "opal");
+  fs.mkdirSync(skill, { recursive: true });
+  fs.writeFileSync(
+    join(skill, "SKILL.md"),
+    "---\nname: opal\ndescription: validate csv\n---\nGuide: {{args}}",
+  );
+  const aborted = await visit([
+    ["/plan validate csv", "abort"],
+    ["/plan --show"],
+  ]);
+  assert.match(aborted, /user:opal/);
+  const attempt = load().events.findLast((e) => e.type === "plan.started");
+  assert.equal(attempt?.data.objective, "validate csv");
+  assert.equal(seen.length, 5);
 });
