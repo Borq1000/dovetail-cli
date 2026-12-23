@@ -4,7 +4,7 @@ import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { memoryRecipient, type MemorySnapshot } from "./store/memory.js";
 import { observeHttp } from "./store/attempts.js";
 import { beforeDispatch } from "./providers/protocol.js";
-import { fireHook } from "./extensions/hooks.js";
+import { assertGoal, assertPrompt, fireHook } from "./extensions/hooks.js";
 import { bindCredential } from "./providers/binding.js";
 import { revision } from "./evidence.js";
 import { type Goal, type Mode, runAgent, demoAdapter } from "./core/index.js";
@@ -82,7 +82,14 @@ export async function run(o: Run) {
     if (channel)
       o.broker.previewDiff = (diff) =>
         channel.event("ui.diff", { content: diff });
-    fireHook(o.broker.db, o.broker.id, "UserPromptSubmit", { prompt: o.task });
+    // A board assignment may contain model-generated feedback and untrusted
+    // dependencies. Only direct user tasks are prompt submissions.
+    if (channel?.taskSource !== "coordinator") {
+      const { db, id } = o.broker;
+      if (o.goal) assertGoal(db, id, o.goal);
+      if (o.outputSchema) assertPrompt(db, id, JSON.stringify(o.outputSchema));
+      fireHook(db, id, "UserPromptSubmit", { prompt: o.task });
+    }
     const result = await runInner(
       channel
         ? {
@@ -261,8 +268,10 @@ async function runInner(o: Run) {
     steer: () => {
       const packet = o.steer?.();
       const prompt = typeof packet === "string" ? packet : packet?.user;
-      if (prompt)
-        fireHook(broker.db, broker.id, "UserPromptSubmit", { prompt });
+      if (prompt) {
+        if (o.channel) assertPrompt(broker.db, broker.id, prompt);
+        else fireHook(broker.db, broker.id, "UserPromptSubmit", { prompt });
+      }
       return packet;
     },
     messages: o.context

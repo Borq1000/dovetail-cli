@@ -1,6 +1,7 @@
 import { workspaceKey } from "../security/workspace.js";
 import type { Store } from "../store/index.js";
 import type { Broker } from "../broker.js";
+import type { Goal } from "../core/index.js";
 import { Config, atomic, hash } from "../config.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -51,11 +52,8 @@ const before = new Set<Event>([
   "SubagentStart",
 ]);
 const installed = new WeakMap<Store, Map<string, Policy>>();
-const policyPath = (c: Config) =>
-  join(
-    c.home,
-    "approved-hooks-" + hash(workspaceKey(c.home, c.root)) + ".json",
-  );
+const policyPath = (c: Config, home = c.home) =>
+  join(home, "approved-hooks-" + hash(workspaceKey(home, c.root)) + ".json");
 function parse(text: string): Policy {
   const data = JSON.parse(text);
   if (
@@ -100,7 +98,11 @@ function install(db: Store, id: string, policy: Policy) {
   map.set(id, policy);
 }
 export function attachHooks(c: Config, db: Store, id: string) {
-  const path = policyPath(c);
+  // Ephemeral runs inherit approved settings but changes, including /hooks off,
+  // stay local to the temporary home.
+  let path = policyPath(c);
+  if (c.inheritedHome && !lstatSync(path, { throwIfNoEntry: false }))
+    path = policyPath(c, c.inheritedHome);
   if (lstatSync(path, { throwIfNoEntry: false }))
     install(db, id, parse(readChecked(path, 65536).toString()));
 }
@@ -232,17 +234,28 @@ export function forgetHooks(c: Config, db: Store) {
     atomic(policyPath(c), { version: 1, rules: [] });
   installed.delete(db);
 }
+// Early checks may run several times before a submission. Only record a
+// refusal here. Accepted prompts get a single event at the submission site.
 export function assertPrompt(db: Store, id: string, prompt: string) {
+  const rules = installed.get(db)?.get(id)?.rules;
   if (
-    installed
-      .get(db)
-      ?.get(id)
-      ?.rules.some(
-        (r) =>
-          r.event === "UserPromptSubmit" &&
-          r.action === "deny" &&
-          (!r.contains || prompt.includes(r.contains)),
-      )
+    rules?.some(
+      (r) =>
+        r.event === "UserPromptSubmit" &&
+        r.action === "deny" &&
+        (!r.contains || prompt.includes(r.contains)),
+    )
   )
-    throw Object.assign(Error("UserPromptSubmit hook denied"), { code: 3 });
+    fireHook(db, id, "UserPromptSubmit", { prompt });
+}
+
+export function assertGoal(
+  db: Store,
+  id: string,
+  goal: Partial<Pick<Goal, "objective" | "constraints" | "acceptanceChecks">>,
+) {
+  if (goal.objective) assertPrompt(db, id, goal.objective);
+  for (const constraint of goal.constraints ?? [])
+    assertPrompt(db, id, constraint);
+  for (const check of goal.acceptanceChecks ?? []) assertPrompt(db, id, check);
 }

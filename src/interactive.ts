@@ -72,6 +72,7 @@ import {
   hookCommand,
   fireHook,
   inheritHooks,
+  assertGoal,
   assertPrompt,
 } from "./extensions/hooks.js";
 import { author, skillScript } from "./extensions/manage.js";
@@ -312,7 +313,6 @@ export async function interactive(o: Options) {
       case "tell":
         writer();
         trusted();
-        assertPrompt(db, s.id, action);
         team.send(who, action);
         return true;
       case "trust":
@@ -340,10 +340,7 @@ export async function interactive(o: Options) {
         else {
           writer();
           if (who === "cancel") team.cancel(action);
-          else {
-            assertPrompt(db, s.id, action);
-            team.send(who, action);
-          }
+          else team.send(who, action);
         }
         return true;
       case "agent": {
@@ -391,11 +388,18 @@ export async function interactive(o: Options) {
   }
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   let runningGoal: { id: string; signal: AbortSignal } | undefined;
+  function checkInput(line: string, busy = false) {
+    // Keep run controls (especially /stop and trust revocation) available.
+    if (busy && /^\s*\/(?!\/|(?:tell|mail)\s)/.test(line)) return;
+    if (!/^\/\s*(?:hooks|exit)(?:\s|$)/.test(line))
+      assertPrompt(db, s.id, line);
+  }
   const ui: Terminal = new Terminal({
     plain: o.plain,
     lang: c.settings.lang,
     bindings: c.settings.bindings,
     clean: (t) => c.clean(t),
+    beforeSubmit: checkInput,
     control,
     goalTarget: (signal) =>
       runningGoal?.signal === signal ? runningGoal.id : undefined,
@@ -415,7 +419,6 @@ export async function interactive(o: Options) {
       writer();
       if (!team.active.size)
         fail(tr("Сейчас нет активного получателя", "No active recipient"));
-      assertPrompt(db, s.id, t);
       team.send(team.focus, t);
     },
     complete: (q) =>
@@ -815,9 +818,10 @@ export async function interactive(o: Options) {
         "empty | edit | summary | select 1,2 | cancel ",
       );
       const [method, ids] = split(choice);
-      if (method === "edit")
+      if (method === "edit") {
         text = await ui.editor(db.handoff(s.id)?.text || original);
-      else if (method === "summary") {
+        if (text) assertPrompt(db, s.id, text);
+      } else if (method === "summary") {
         const summary = db.handoff(s.id) || fail("Use /compact or edit");
         text = summary.text;
         const goal = latest("goal.updated");
@@ -1001,6 +1005,7 @@ export async function interactive(o: Options) {
     writer();
     if (!text.trim()) fail("Task required");
     assertPrompt(db, s.id, text);
+    if (goal) assertGoal(db, s.id, goal);
     const p = profile();
     const generation = c.trustVersion;
     const authorize = () => canRead() && c.trustVersion === generation;
@@ -1230,6 +1235,7 @@ export async function interactive(o: Options) {
     trusted();
     if (item.state === "cancelled" || item.state === "completed")
       fail("Task already closed");
+    assertGoal(db, s.id, item);
     if (prior?.queueId !== item.id) prior = queue.previous(item.id);
     if (
       prior?.objective !== item.objective ||
@@ -1301,8 +1307,7 @@ export async function interactive(o: Options) {
     const [name, arg] = split(line.slice(1).trim());
     const [first, rest] = split(arg);
     const id = s.id;
-    if (!["hooks", "exit"].includes(name) || !line.startsWith("/"))
-      assertPrompt(db, id, line);
+    checkInput(line);
     if (selectedThread !== undefined) {
       if (!line.startsWith("/") || line.startsWith("//")) {
         const question = line.startsWith("//") ? line.slice(1) : line;
@@ -2335,6 +2340,7 @@ export async function interactive(o: Options) {
               constraints: change(constraints, target.constraints),
               acceptanceChecks: change(checks, target.acceptanceChecks),
             };
+            assertGoal(db, id, edited);
             if (
               (text || constraints || checks) &&
               (await approve(fmt({ ...edited, criteria: criteria(edited) })))
@@ -2369,6 +2375,7 @@ export async function interactive(o: Options) {
             .map((x) => x.trim())
             .filter(Boolean),
         };
+        assertGoal(db, id, goal);
         const proposed = criteria(goal);
         const item = queue.add(
           goal.objective,
@@ -2432,6 +2439,7 @@ export async function interactive(o: Options) {
             "Проверенный результат для истории (пусто — оставить неизвестным) ",
           );
           if (!reconciliation.trim()) return;
+          assertPrompt(db, id, reconciliation);
           db.finish(id, op.operationId, {
             reconciled: "manual; do not retry",
             reconciliation,
@@ -2733,6 +2741,7 @@ export async function interactive(o: Options) {
     trusted();
     writer();
     if (!text) fail("Worker task required");
+    if (!jobs) assertPrompt(db, s.id, text);
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
     const { boardFailure, dependencies, reportInstructions, WorkerReport } =
@@ -3152,6 +3161,7 @@ export async function interactive(o: Options) {
               signal,
               parentId,
               spec ? hash(JSON.stringify([spec, revisionAtStart])) : undefined,
+              detail ? "coordinator" : "user",
             );
             const attribution = {
               teamId: detail?.job.board ?? thread?.teamId ?? turn,

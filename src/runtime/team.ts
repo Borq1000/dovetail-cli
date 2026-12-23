@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { assertPrompt, fireHook } from "../extensions/hooks.js";
 import type { Store } from "../store/index.js";
 
 type Receipt = "queued" | "delivered" | "dispatched" | "accepted" | "cancelled";
+type TaskSource = "user" | "coordinator";
 type Envelope = {
   id: string;
   from: string;
@@ -221,6 +223,7 @@ export class Team {
     parent: AbortSignal,
     parentId?: string,
     policy?: string,
+    taskSource: TaskSource = "user",
   ) {
     parent.throwIfAborted();
     if (!id || id === "all" || id === "user" || !profile || !role)
@@ -248,6 +251,7 @@ export class Team {
       throw Error(
         "Mailbox recipient changed. Inspect /mail and cancel undelivered instructions before reassigning.",
       );
+    if (taskSource === "user") assertPrompt(this.db, this.session, task);
     const attempt = randomUUID();
     const member = this.db.append(
       this.session,
@@ -267,7 +271,14 @@ export class Team {
     ).data as Member;
     this.replace(member);
     this.observed.delete(id);
-    const channel = new Channel(this, member, parent, recipient, policy);
+    const channel = new Channel(
+      this,
+      member,
+      parent,
+      recipient,
+      policy,
+      taskSource,
+    );
     this.active.set(id, channel);
     return channel;
   }
@@ -330,6 +341,8 @@ export class Team {
       });
     }
     if (!items.length) return;
+    if (from === "user")
+      fireHook(this.db, this.session, "UserPromptSubmit", { prompt: text });
     const saved: Envelope[] = this.db.append(
       this.session,
       "runtime.mail",
@@ -362,6 +375,12 @@ export class Team {
   }
   receipt(batch: Envelope[], state: Receipt, channel?: Channel) {
     if (!batch.length) return;
+    // A resumed session may have a stricter policy than the original writer.
+    // Check the user packet before changing any receipt, excluding peer text.
+    if (state === "delivered") {
+      const prompt = userText(batch);
+      if (prompt) assertPrompt(this.db, this.session, prompt);
+    }
     const ids = batch.map((x) => x.id);
     for (const id of ids) {
       const mail = this.messages.get(id);
@@ -586,6 +605,12 @@ export class Team {
     }
   }
 }
+function userText(batch: Envelope[]) {
+  return batch
+    .filter((m) => m.from === "user")
+    .map((m) => m.text)
+    .join("\n");
+}
 export class Channel {
   private abort = new AbortController();
   readonly signal: AbortSignal;
@@ -597,6 +622,7 @@ export class Channel {
     parent: AbortSignal,
     readonly recipient?: string,
     readonly policy?: string,
+    readonly taskSource: TaskSource = "user",
   ) {
     this.signal = AbortSignal.any([parent, this.abort.signal]);
   }
@@ -682,10 +708,7 @@ export class Channel {
   takeStructured(): { user?: string; peers?: string } | undefined {
     const fresh = this.takeBatch();
     if (!fresh) return;
-    const user = fresh
-      .filter((m) => m.from === "user")
-      .map((m) => m.text)
-      .join("\n");
+    const user = userText(fresh);
     const peers = fresh
       .filter((m) => m.from !== "user")
       .map(({ from, text }) => ({ from, text }));

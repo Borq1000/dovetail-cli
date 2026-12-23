@@ -128,6 +128,9 @@ export class Config {
     }
   }
   private parent?: Config;
+  get inheritedHome() {
+    return this.parent?.home;
+  }
   inheritConfiguration(parent: Config) {
     this.parent = parent;
     this.profiles = parent.profiles;

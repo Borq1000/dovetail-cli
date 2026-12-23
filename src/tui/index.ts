@@ -32,6 +32,7 @@ export interface Options {
   lang?: "ru" | "en";
   complete?: (query: string) => Promise<string[]>;
   steer?: (text: string) => void;
+  beforeSubmit?: (text: string, busy: boolean) => void;
   goalTarget?: (signal: AbortSignal) => string | undefined;
   control?: (text: string) => boolean;
   unavailable?: (name: string) => string | undefined;
@@ -871,6 +872,13 @@ export class Terminal {
     if (text.trim() === "/follow" && this.dashboard) {
       this.dashboard.follow();
       this.refresh();
+      return;
+    }
+    try {
+      this.options.beforeSubmit?.(text, !!this.active);
+    } catch (error) {
+      // Do not echo a rejected submission into the log or recall history.
+      this.write(this.tr("Не отправлено · ", "Not sent · ") + String(error));
       return;
     }
     if (

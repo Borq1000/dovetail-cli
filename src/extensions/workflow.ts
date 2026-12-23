@@ -6,7 +6,7 @@ import { revision } from "../evidence.js";
 import { criteria, evaluate } from "../obligations.js";
 import type { Broker } from "../broker.js";
 import type { GoalQueue, QueueItem } from "../queue.js";
-import { assertPrompt } from "./hooks.js";
+import { assertGoal } from "./hooks.js";
 type Stage = {
   id: string;
   after: string[];
@@ -103,7 +103,11 @@ export async function workflowCommand(
       ).toString();
     const text = read();
     const stages = plan(text, args);
-    for (const stage of stages) assertPrompt(db, id, stage.objective);
+    for (const stage of stages)
+      assertGoal(db, id, {
+        objective: stage.objective,
+        acceptanceChecks: stage.checks,
+      });
     const item: Workflow = {
       workflowId: randomUUID().slice(0, 12),
       digest: hash(text),
@@ -214,7 +218,10 @@ export async function workflowCommand(
       )
   )
     throw Error("Dependency changed");
-  assertPrompt(db, id, stage.objective);
+  assertGoal(db, id, {
+    objective: stage.objective,
+    acceptanceChecks: stage.checks,
+  });
   const task: QueueItem =
     next.task ??
     db.append(id, "task.queue", {
