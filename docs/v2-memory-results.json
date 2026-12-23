@@ -1,0 +1,422 @@
+{
+  "F133": [
+    "Полностью",
+    "src/extensions/manage.ts author, Broker.effect и журнал файлов",
+    "test/extensions-v2.test.ts F133, F133–140",
+    "Исправлено на 7cd4e84 + ff56c2e. Обе области созданы и изменены. Отказ, конкурентная запись, запрет hook и отзыв прав блокируют замену.",
+    "Поддерживается ограниченный Markdown до 64 КиБ. Проверка редактора через функцию обратного вызова."
+  ],
+  "F134": [
+    "Частично",
+    "src/extensions/index.ts catalog, entries и запуск interactive",
+    "test/extensions-v2.test.ts F133–138, test/extensions.test.ts",
+    "Каталог находит audit по описанию CSV. Ветка запуска выводит имена доступных расширений.",
+    "Подбор моделью и автоматическое применение не проверены."
+  ],
+  "F135": [
+    "Полностью",
+    "src/interactive.ts dispatch и src/extensions/index.ts template",
+    "test/extensions.test.ts, test/extensions-v2.test.ts F133–138",
+    "При совпадении имён нужно указать источник. Подмена ссылки в момент подтверждения отклонена.",
+    "Содержимое передаётся как данные после разрешения, поддерживается ограниченный синтаксис."
+  ],
+  "F136": [
+    "Полностью",
+    "src/extensions/index.ts entries, assignedSkills и author",
+    "test/extensions.test.ts и test/extensions-v2.test.ts F133–140",
+    "Два одноимённых Skill из user и project читаются раздельно, переход по junction отклонён.",
+    "Общее имя при конфликте требует квалификатора области."
+  ],
+  "F137": [
+    "Частично",
+    "src/extensions/index.ts metadata и snapshot, src/extensions/manage.ts skillScript",
+    "test/extensions-v2.test.ts F133–138, F137",
+    "Включён файл references. Подтверждённый Python-скрипт реально выполнен в Docker python:3.11-slim.",
+    "Ограниченный front matter и набор ссылок. Скрипты JS и Python, в этом прогоне проверен Python."
+  ],
+  "F138": [
+    "Частично",
+    "src/interactive.ts dispatch, assignedSkills в workers",
+    "test/extensions-v2.test.ts F133–138",
+    "Собран текст разрешённых Skill со ссылкой, отказ подтверждения блокирует выдачу.",
+    "Назначения /skills assign живут в процессе. Выдача двум реальным ролям не проверена."
+  ],
+  "F139": [
+    "Частично",
+    "src/interactive.ts dispatch и template для commands",
+    "test/extensions.test.ts, test/extensions-v2.test.ts F133–140",
+    "Проверены манифесты, стабильность содержимого, параметры и резервирование /exit.",
+    "Прямой ввод нового имени в живом терминале не проверен."
+  ],
+  "F140": [
+    "Полностью",
+    "src/extensions/index.ts template и snapshot",
+    "test/extensions.test.ts, test/extensions-v2.test.ts F143",
+    "Параметры подставлены в согласованный шаблон, повреждённый манифест отклонён.",
+    "Текстовая подстановка. Нет вычисляемых выражений."
+  ],
+  "F141": [
+    "Частично",
+    "src/interactive.ts dispatch для /instructions, src/runner.ts run",
+    "test/extensions-v2.test.ts проверяет смежную защиту prompt",
+    "Ручная проверка исходников подтверждает передачу инструкций в цикл.",
+    "Нет отдельного контрактного теста системного сообщения при смене модели."
+  ],
+  "F142": [
+    "Частично",
+    "src/runtime/registry.ts AgentRegistry.command, get, members, list",
+    "test/registry-v2.test.ts F142",
+    "Три теста прошли. Проверены роли, команды, перенос JSON, хранение между запусками, отзыв доступа и изоляция проектов.",
+    "Срез 7cd4e84 подтверждает реестр, полный запуск пользовательской команды агентов требует проверки."
+  ],
+  "F143": [
+    "Частично",
+    "src/extensions/workflow.ts plan и workflowCommand, GoalQueue",
+    "test/extensions-v2.test.ts F143 и F143 F154",
+    "Две стадии выполнены через очередь. Ошибка проверки останавливает цепочку, изменение артефакта отзывает результат.",
+    "Стадии запускаются последовательно по /workflow next. Нет проверки параллельной команды."
+  ],
+  "F144": [
+    "Частично",
+    "src/extensions/hooks.ts hookCommand, attachHooks, fireHook",
+    "test/extensions-v2.test.ts F144–155 и F144",
+    "Разрешённая политика пережила подмену исходного файла и отказ обновить её. В журнале нет сырого prompt.",
+    "Разрешены log, deny, enqueue. Очередь требует отдельного запуска."
+  ],
+  "F145": [
+    "Полностью",
+    "src/cli.ts и src/interactive.ts вызывают fireHook SessionStart",
+    "test/extensions-v2.test.ts F145–155",
+    "Новый процесс прочитал сохранённое правило и зарегистрировал начало сессии.",
+    "Отдельно не измерялась смена профиля в интерактивном режиме."
+  ],
+  "F146": [
+    "Полностью",
+    "src/cli.ts и src/interactive.ts вызывают fireHook SessionEnd",
+    "test/extensions-v2.test.ts F145–155",
+    "Завершение headless-сессии зарегистрировано в журнале после отказа в запросе.",
+    "Принудительное завершение процесса не гарантирует доставку."
+  ],
+  "F147": [
+    "Полностью",
+    "src/broker.ts Broker.execute и src/extensions/manage.ts author вызывают fireHook PreToolUse",
+    "test/extensions-v2.test.ts F144–155, F133",
+    "Запрет create_file и replace_text предотвращает запись. Наследование правила проверено в дочернем Store.",
+    "Область действия ограничена инструментами. Служебные операции Broker.effect не всегда являются инструментами."
+  ],
+  "F148": [
+    "Частично",
+    "src/broker.ts Broker.execute и author вызывают fireHook PostToolUse в finally",
+    "test/extensions-v2.test.ts F144–155",
+    "Диспетчер зарегистрировал PostToolUse. Код передаёт длительность и статус без сырого результата.",
+    "Не покрыты отдельными проверками все статусы реального инструмента."
+  ],
+  "F149": [
+    "Частично",
+    "src/runner.ts run, src/extensions/hooks.ts assertPrompt и fireHook",
+    "test/extensions-v2.test.ts F144–155 и F145–155",
+    "Отказ до записи запроса в новой headless-сессии, контрольная строка не попала в экспорт.",
+    "Ранний запрет для живого steer и mailbox требует отдельной проверки."
+  ],
+  "F150": [
+    "Частично",
+    "src/interactive.ts workers вызывает fireHook SubagentStart, inheritHooks",
+    "test/extensions-v2.test.ts F144–155",
+    "Подтверждены регистрация события и наследование запрета дочерним хранилищем.",
+    "Нет отдельного сквозного теста отказа до фактического старта работника."
+  ],
+  "F151": [
+    "Частично",
+    "src/interactive.ts workers вызывает fireHook SubagentStop",
+    "test/extensions-v2.test.ts F144–155",
+    "Прямой вызов события наблюдаем в журнале.",
+    "Не проверена доставка при аварии и параллельной остановке исполнителей."
+  ],
+  "F152": [
+    "Полностью",
+    "src/store/index.ts Store.compact и src/core/index.ts runAgent через onCompact",
+    "test/extensions-v2.test.ts F144, test/continuity.test.ts G06",
+    "До фиксации сводки наблюдается PreCompact. Попытка подменить политику при согласовании отклонена.",
+    "Тесты порядка событий ориентированы на Store.compact."
+  ],
+  "F153": [
+    "Полностью",
+    "Store.compact и runAgent через onCompact и fireHook",
+    "test/extensions-v2.test.ts F144, test/continuity.test.ts G06",
+    "Подтверждена пара событий до и после записи сводки.",
+    "При аварийном завершении процесса между записью и отправкой доставка не гарантируется."
+  ],
+  "F154": [
+    "Частично",
+    "src/queue.ts GoalQueue.persist вызывает fireHook TaskCompleted",
+    "test/extensions-v2.test.ts F143 F154",
+    "Проверены события после двух стадий и пересмотр статуса при изменениях в первой.",
+    "Доставка привязана к очереди. Обычный ответ агента не создаёт такое событие."
+  ],
+  "F155": [
+    "Полностью",
+    "src/runner.ts run вызывает fireHook Stop в finally",
+    "test/extensions-v2.test.ts F145–155",
+    "После отклонённого запроса зарегистрирован Stop, задание добавлено в очередь без автоматического выполнения.",
+    "Принудительное уничтожение процесса исключает finally."
+  ],
+  "F192": [
+    "Полностью",
+    "src/store/memory.ts Knowledge.add, list, pin, context",
+    "test/continuity.test.ts R04 eight memory scopes",
+    "Глобальная запись доступна между проектами. После изменения текста разрешение на передачу сброшено.",
+    "Автоматической отправки провайдерам нет. Требуется явное закрепление для адресата."
+  ],
+  "F193": [
+    "Полностью",
+    "Knowledge.add, edit и memorySchema в src/store/memory.ts",
+    "test/continuity.test.ts R04 v3 и eight memory scopes",
+    "Миграция переносит запись один раз, без выдачи адресатам. Проверены разделение проектов и удаление.",
+    "Привязка к корню рабочей копии."
+  ],
+  "F194": [
+    "Полностью",
+    "Knowledge.list, context, Store.context",
+    "test/continuity.test.ts R04 и test/store.test.ts A16",
+    "Записи ограничены сессией, история не попадает в новую сессию после очистки.",
+    "Смена сессии не переносит автоматически разрешения памяти."
+  ],
+  "F195": [
+    "Частично",
+    "Knowledge.context проверяет идентификатор agent:ID",
+    "test/continuity.test.ts R04 eight memory scopes",
+    "Проверена выдача только указанному исполнителю на уровне хранилища.",
+    "В 7cd4e84 нет доказательства включения в запрос реального дочернего исполнителя."
+  ],
+  "F196": [
+    "Частично",
+    "Knowledge.context и область team:ID",
+    "test/continuity.test.ts R04 eight memory scopes",
+    "Фильтр аудитории отделяет общий факт от данных других адресатов.",
+    "Согласование конкурирующих правок участниками через рабочий интерфейс не проверено."
+  ],
+  "F197": [
+    "Частично",
+    "Knowledge.add, edit, withdraw, pin и active",
+    "test/continuity.test.ts R04 confirmed commands и eight memory scopes",
+    "Проверены срок действия, устаревшие правки, снятие разрешения и повторное чтение.",
+    "Нет автоматического извлечения и сверки фактов с проектом."
+  ],
+  "F198": [
+    "Частично",
+    "Knowledge.add, withdraw, status, document для decision",
+    "test/continuity.test.ts R04 и G06 N05",
+    "Причина и отвергнутый вариант сохранены. Шесть решений и альтернатив остались в контексте после шести перезапусков.",
+    "Версия защищает от конфликта записи, полной истории редактирования факта нет."
+  ],
+  "F199": [
+    "Полностью",
+    "src/store/index.ts Store.fit, trimLogs и Store.compact",
+    "test/continuity.test.ts G06, test/store.test.ts fit, docs/audit/memory-probe.mjs",
+    "Свыше порога 80 процентов выполнено сокращение 10246 до 351 байта. Переполнение возвращается явно.",
+    "Порог по входным байтам истории, размер окна в токенах зависит от профиля."
+  ],
+  "F200": [
+    "Частично",
+    "src/core/context.ts compactTurn и src/core/index.ts runAgent",
+    "test/tools.test.ts runner permits line replacement, test/core.test.ts",
+    "Сокращение учитывает видимость прочитанного диапазона перед исправлением. В наборе core и tools прошли 40 проверок.",
+    "При нехватке места для обязательных данных запрос останавливается. Длинные серии в одном вызове не измерены."
+  ],
+  "F201": [
+    "Полностью",
+    "src/interactive.ts dispatch и Store.compact",
+    "test/store.test.ts A15, test/continuity.test.ts G06",
+    "При неудачной попытке сохранена предыдущая версия. После перезапуска доступна сводка.",
+    "Требуется цель и фактическое уменьшение объёма."
+  ],
+  "F202": [
+    "Частично",
+    "src/store/context.ts summarize и highlights",
+    "test/continuity.test.ts G06, docs/audit/memory-probe.mjs",
+    "После шести циклов сохранены 6 из 6 маркеров FOCUS.",
+    "Поиск подстроки даёт акценты. Выбор фрагментов по смыслу и ручное исключение источников не реализованы."
+  ],
+  "F203": [
+    "Полностью",
+    "src/store/context.ts summarize, validateCoverage и initialObjective",
+    "test/continuity.test.ts G06, test/handoff.e2e.ts A03",
+    "Сохранены исходная цель и пользовательские ограничения. При изменении цели старое ограничение перестаёт быть активным.",
+    "Требуется фиксация новой цели событием goal.updated."
+  ],
+  "F204": [
+    "Частично",
+    "src/queue.ts GoalQueue.list, Store.currentGoal и summarize",
+    "test/queue.test.ts, docs/audit/memory-probe.mjs",
+    "После перезапуска сохранены приоритет и состояние. Одно невыбранное задание осталось в очереди вне контекста.",
+    "Нет автоматической передачи всей очереди модели, требуется выбор задания."
+  ],
+  "F205": [
+    "Полностью",
+    "src/store/context.ts summarize, projectChecks и experiments",
+    "test/continuity.test.ts G06, docs/audit/memory-probe.mjs",
+    "Сохранены 6 успешных и 6 неудачных контрольных результатов. Предыдущие результаты отмечены устаревшими.",
+    "Хранятся структурированные проверки, полный технический вывод остаётся в журнале."
+  ],
+  "F206": [
+    "Частично",
+    "src/store/context.ts trimLogs, summarize и render",
+    "test/store.test.ts fit, docs/audit/memory-probe.mjs",
+    "Повторные чтения сведены к последней версии. Маркеры FILE_ сохранились в журнале 6 из 6, в сводке 0 из 6.",
+    "Содержимое файлов нужно читать повторно. Нет семантического объединения перефразировок."
+  ],
+  "F207": [
+    "Полностью",
+    "Store.compact и validateCoverage проверяют ссылки на события и сериализованные факты",
+    "test/continuity.test.ts G06 N05, docs/audit/memory-probe.mjs",
+    "Шесть циклов с открытием базы заново. Сохранены все шесть решений, альтернатив, причин, шагов и экспериментов каждого вида.",
+    "Сводка выросла с 877 до 3212 байт. При невозможности сокращения сохраняется предыдущая версия."
+  ],
+  "F208": [
+    "Частично",
+    "src/interactive.ts dispatch для /context, Store.fit",
+    "test/project.e2e.ts R04, test/tui.test.ts A23",
+    "Команда возвращает compactIn, узкая строка статуса проверена на уровне рендерера.",
+    "В срезе 7cd4e84 данные в байтах. Не подтверждено обновление доли окна на каждом ответе провайдера."
+  ],
+  "F209": [
+    "Полностью",
+    "src/interactive.ts status, Store.unknown и outstanding",
+    "test/commands.e2e.ts A16 и A18",
+    "После отклонённого восстановления /status показывает действующую сессию и ограничения.",
+    "Снимок текущей сессии. История проекта доступна отдельно."
+  ],
+  "F210": [
+    "Полностью",
+    "src/store/commands.ts knowledgeCommand, Knowledge.toggle, observe и status",
+    "test/project.e2e.ts R04, test/continuity.test.ts R04",
+    "Проверены начальное выключенное состояние, включение и отключение после перезапуска. Рабочая папка осталась пустой.",
+    "Наблюдение работает по зарегистрированным событиям."
+  ],
+  "F211": [
+    "Частично",
+    "Knowledge.observe и status, /project set для project.note",
+    "test/project.e2e.ts R04, test/continuity.test.ts R04",
+    "Архитектурная заметка и следующий шаг восстановлены в новом процессе.",
+    "Описание, стадия и известные дефекты требуют ввода или события. Актуальность не выводится из произвольного кода."
+  ],
+  "F212": [
+    "Частично",
+    "Knowledge.status собирает goal.updated, task.queue, state.changed и tool.result",
+    "test/continuity.test.ts R04 и test/project.e2e.ts",
+    "Проверено повторное открытие сохранённой проекции, включая следующий шаг.",
+    "Исторические результаты не подтверждают текущее состояние файлов. Полнота зависит от записанных событий."
+  ],
+  "F213": [
+    "Частично",
+    "Knowledge.document и knowledgeCommand используют явный экспорт и Broker.effect",
+    "test/continuity.test.ts R04 confirmed commands, test/project.e2e.ts",
+    "Экспорт PROJECT.md проверен. Ручная правка защищена от замещения, автоматической записи в проект не произошло.",
+    "Реализованы пять имён документов. Для всех пяти не выполнен отдельный полный цикл обновления."
+  ],
+  "F214": [
+    "Частично",
+    "src/interactive.ts reset, Store.resume и Knowledge.status",
+    "test/project.e2e.ts и test/handoff.e2e.ts",
+    "После перезапуска доступны сохранённая проекция и отдельное продолжение цели.",
+    "Единый автоматический обзор конфликтов, ближайших задач и свежести доказательств не подтверждён."
+  ],
+  "F215": [
+    "Частично",
+    "src/cli.ts, src/interactive.ts reset и Store.resume",
+    "docs/audit/memory-probe.mjs, test/sessions-v2.test.ts, test/commands.e2e.ts",
+    "Обе формы resume вернули код 0. ID открывает архив, при ошибке переключения прежняя сессия сохраняется.",
+    "/resume без ID открывает последнюю доступную сессию. Интерактивный выбор вынесен в /sessions."
+  ],
+  "F216": [
+    "Полностью",
+    "src/store/index.ts Store.search и Store.resume",
+    "test/sessions-v2.test.ts archive и message content search",
+    "Архивная сессия найдена по содержимому сообщения и открыта по ID.",
+    "Линейный поиск по сообщениям, решениям и метаданным текущего проекта."
+  ],
+  "F217": [
+    "Полностью",
+    "src/cli.ts, Store.resume и Store.list",
+    "docs/audit/memory-probe.mjs, test/sessions-v2.test.ts",
+    "CLI --continue и sessions вернули код 0. Последняя доступная сессия выбирается с учётом архива.",
+    "Продолжение диалога не запускает автоматически неизвестные эффекты."
+  ],
+  "F218": [
+    "Частично",
+    "src/interactive.ts dispatch и Store.rewind",
+    "test/sessions-v2.test.ts rewind, test/store.test.ts A16",
+    "Ветка содержит сообщения до выбранной позиции, сохраняет расходы и не повторяет побочных эффектов.",
+    "История ограничена последними 100 совпадениями. Изменения файлов восстанавливаются отдельно. Совместное использование трёх команд в TTY не проверено."
+  ],
+  "F219": [
+    "Полностью",
+    "src/interactive.ts dispatch и Store.update",
+    "test/commands.e2e.ts A16/A18 rejected /resume",
+    "После /rename Active и неудачного перехода сохранено имя активной сессии.",
+    "Имя не заменяет идентификатор при выборе сессии."
+  ],
+  "F220": [
+    "Полностью",
+    "src/store/index.ts Store.archive, list, resume и dispatch /archive",
+    "test/sessions-v2.test.ts archive",
+    "Архив исключён из --last и доступен по ID и содержимому.",
+    "Архивирование не удаляет историю и данные расходов."
+  ],
+  "F221": [
+    "Частично",
+    "Store.previewForget, forget и forgetProject",
+    "test/store.test.ts A16 и A18, test/tui.test.ts volatile transcript",
+    "При удалении родительской сессии сохранён лимит и доступ к снимкам ветки. Удалённый ввод не возвращён из volatile history.",
+    "В 7cd4e84 очистка approved-hooks и реестра специалистов требует дополнительной интеграции."
+  ],
+  "F222": [
+    "Полностью",
+    "Store.fork и forkPatches",
+    "test/store.test.ts A16 и A18 forks",
+    "Ветка пережила удаление родителя, разделяет лимит и снимки, не наследует стек отмены. Повреждение прерывает создание.",
+    "Рабочая директория общая. Создание ветки диалога не создаёт независимый worktree."
+  ],
+  "F223": [
+    "Полностью",
+    "Store.clearSession и src/interactive.ts reset",
+    "test/store.test.ts A16/A18 clear, test/commands.e2e.ts A16",
+    "В новую сессию не перенесён диалог и не возвращены расходы. Память проекта сохранена.",
+    "Очистка экрана и диалога не удаляет предыдущую историю с диска."
+  ],
+  "F224": [
+    "Полностью",
+    "Store.compact, Store.summary и Store.context",
+    "test/store.test.ts A15, test/continuity.test.ts G06",
+    "После перезапуска версия сводки доступна, неудачный compact её не заменил.",
+    "Сводка не заменяет контрольную точку файлов."
+  ],
+  "F225": [
+    "Частично",
+    "Store.unknown, assertResolved, refreshEvidence и /continue",
+    "test/store.test.ts A14, test/stale.test.ts A15/A16, test/handoff.e2e.ts A03",
+    "После аварии неизвестный результат блокирует повтор. После изменения файлов проверка утрачивает актуальность.",
+    "Неизвестный внешний эффект требует сверки человеком. Нет прозрачного продолжения процесса с произвольной инструкции."
+  ],
+  "F226": [
+    "Полностью",
+    "src/tools/index.ts checkpoint и checkpoints, dispatch /checkpoint",
+    "test/tools.test.ts A17, test/commands.e2e.ts A16",
+    "После перезапуска восстановление прошло одной обратимой транзакцией. Старая ветка и вмешательство извне отклонены.",
+    "Доступны изменения в локальном журнале инструментов, не внешние процессы."
+  ],
+  "F227": [
+    "Полностью",
+    "src/tools/index.ts undo, redo и previewHistory",
+    "test/tools.test.ts A13, A17, search create rename delete",
+    "Подтверждена отмена и повтор после восстановления, сбоя финализации и смены регистра пути. Внешняя правка блокирует отмену.",
+    "Операции применяются к файлам в журнале. Изменения сторонних программ не откатываются."
+  ],
+  "F228": [
+    "Частично",
+    "Store.export и src/interactive.ts dispatch с safePath и исключительным созданием файла",
+    "test/extensions-v2.test.ts F144–155, F145–155",
+    "Маркер отклонённого запроса отсутствовал в экспорте из БД.",
+    "Отдельный сквозной тест файлового экспорта с отказом, коллизией пути и гонкой записи не проводился."
+  ]
+}
