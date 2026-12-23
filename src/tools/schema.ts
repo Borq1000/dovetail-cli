@@ -58,11 +58,61 @@ function write(
 }
 const edit = { path, hash, old: { ...content, minLength: 1 }, new: content };
 const required = ["path", "old", "new"];
+const pagination = {
+  offset: { type: "integer", minimum: 0 },
+  limit: { type: "integer", minimum: 1, maximum: 100 },
+};
+const position = { line: start, column: start };
+export const projectQueries = {
+  code_search: "search",
+  semantic_search: "semantic",
+  definition: "definition",
+  read_document: "document",
+  symbols: "symbol",
+  references: "references",
+} as const;
 export const fileTools: FileTool[] = [
   read(
     "read_file",
-    "Read UTF-8 lines (1-based inclusive) and obtain version before editing",
+    "Read UTF-8 lines (1-based inclusive) before editing. Files over 1 MiB need start and end, read-only up to 16 MiB.",
     { path, start, end: start },
+    ["path"],
+  ),
+  read(
+    "list_directory",
+    "List names and types of direct safe children, including empty directories. Use offset to continue.",
+    { path: directory, ...pagination },
+  ),
+  read(
+    "grep",
+    "Search regular expression with context lines, bounded worker.",
+    {
+      path: directory,
+      query,
+      context: { type: "integer", minimum: 0, maximum: 5 },
+      ignoreCase: { type: "boolean" },
+    },
+    ["query"],
+  ),
+  read("code_search", "Search indexed code", { path: directory, query }, [
+    "query",
+  ]),
+  read(
+    "semantic_search",
+    "Rank source matches by relevance",
+    { path: directory, query },
+    ["query"],
+  ),
+  read(
+    "definition",
+    "Resolve symbol at line and column, one based.",
+    { path, query, ...position },
+    ["path", "line", "column"],
+  ),
+  read(
+    "read_document",
+    "Extract selected document text",
+    { path, query, line: start },
     ["path"],
   ),
   read(
@@ -88,16 +138,19 @@ export const fileTools: FileTool[] = [
   }),
   read(
     "references",
-    "Find lexical identifier occurrences including declarations",
-    { path: directory, query },
+    "Find identifier references. For precise results include path, line and column (one based).",
+    { path: directory, query, ...position },
     ["query"],
   ),
+  read("git_status", "Show changes under workspace. No parameters. Use {}."),
   read(
-    "git_status",
-    "Show changed files under workspace. No parameters. Use {}.",
+    "git_diff",
+    "Show worktree changes relative to HEAD including new text files",
+    { path, ...pagination },
   ),
-  read("git_diff", "Show worktree changes relative to HEAD", { path }),
   read("git_log", "Recent commits under workspace"),
+  read("git_log_page", "Page through commits under workspace", pagination),
+  read("git_status_page", "Page through changes under workspace", pagination),
   read(
     "git_show",
     "Commit details and changed paths",
@@ -128,6 +181,28 @@ export const fileTools: FileTool[] = [
       },
     },
     ["changes"],
+  ),
+  write("create_directory", "Create an unused directory", { path }, ["path"]),
+  write("remove_directory", "Remove an empty directory only", { path }, [
+    "path",
+  ]),
+  write(
+    "copy_file",
+    "Copy a fully read file to an unused path",
+    { path, to: path, hash },
+    ["path", "to"],
+  ),
+  write(
+    "write_file",
+    "Rewrite a fully read UTF-8 file. Exact bytes including BOM and newlines.",
+    { path, content, hash },
+    ["path", "content"],
+  ),
+  write(
+    "apply_unified_diff",
+    "Apply exact unified hunks to fully read files, no creates, rename or deletion.",
+    { patch: content },
+    ["patch"],
   ),
   write("create_file", "Create new UTF-8 file", { path, content }, [
     "path",

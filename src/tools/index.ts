@@ -1,12 +1,20 @@
+import fs from "node:fs";
+import { parsePatch, applyPatch, type StructuredPatch } from "diff";
 import { basename, dirname } from "node:path";
 import { Worker } from "node:worker_threads";
 import { setTimeout as delay } from "node:timers/promises";
 import { scan } from "./scan.js";
 import { Ajv } from "ajv";
-import { redact } from "../security/path.js";
-import { fileTools, type Args, type Prepared } from "./schema.js";
+import { redact, safePath, readChecked } from "../security/path.js";
+import {
+  fileTools,
+  projectQueries,
+  type Args,
+  type Prepared,
+} from "./schema.js";
 import {
   normalize,
+  directoryVersion,
   current,
   Journal,
   sha,
@@ -118,6 +126,49 @@ export class FileTools {
     if (name.startsWith("git_")) return cap(git(this.root, name, args));
     const path = normalize(this.root, String(args.path || "."));
     if (name === "read_file") {
+      const absolute = safePath(this.root, path);
+      const size = fs.lstatSync(absolute, { throwIfNoEntry: false })?.size;
+      if (
+        size &&
+        size > MAX &&
+        args.start !== undefined &&
+        args.end !== undefined
+      ) {
+        // Large inputs are read-only and never issue an edit witness.
+        const start = Number(args.start),
+          end = Number(args.end);
+        if (end < start || end - start > 2000)
+          throw Error("Read up to 2001 consecutive lines");
+        const buffer = readChecked(absolute, 16 * MAX);
+        if (buffer.includes(0)) throw Error("Binary file");
+        const text = new TextDecoder("utf8", { fatal: true }).decode(buffer);
+        let cursor = 0;
+        for (let i = 1; i < start; i++) {
+          const lf = text.indexOf("\n", cursor);
+          if (lf < 0) throw Error("Invalid range");
+          cursor = lf + 1;
+        }
+        let stop = cursor;
+        let last = start;
+        for (last = start; last <= end; last++) {
+          const lf = text.indexOf("\n", stop);
+          stop = lf < 0 ? text.length : lf + 1;
+          if (lf < 0 || stop - cursor > limit || stop === text.length) break;
+        }
+        const filter = model?.clean ?? redact;
+        const content = filter(text.slice(cursor, stop));
+        return filter(
+          JSON.stringify({
+            path,
+            start,
+            end: Math.min(last, end),
+            content: cap(content),
+            truncated: content.length > limit || stop - cursor > limit,
+            readOnly: true,
+            bytes: buffer.length,
+          }),
+        );
+      }
       const { text, version } = current(this.root, path);
       if (!version) throw Error("File not found");
       this.versions.set(key(path), version);
@@ -166,6 +217,16 @@ export class FileTools {
       }
       return filtered;
     }
+    if (
+      name === "grep" ||
+      [
+        "definition",
+        "code_search",
+        "semantic_search",
+        "read_document",
+      ].includes(name)
+    )
+      throw Error("Use asynchronous search");
     return scan(this.root, name, args);
   }
   // The core can clip an encoded result or fold it to a short excerpt. Only
@@ -198,11 +259,32 @@ export class FileTools {
       this.spans.delete(path);
     }
   }
-  search(name: string, args: Args, signal: AbortSignal) {
+  search(
+    name: string,
+    args: Args,
+    signal: AbortSignal,
+    authorize: () => boolean = () => !signal.aborted,
+  ): Promise<string> {
     if (name !== "complete") check(name, args, "read");
+    if (Object.hasOwn(projectQueries, name)) {
+      const kind = projectQueries[name as keyof typeof projectQueries];
+      const entry = "../intelligence/index.js";
+      return import(entry).then(({ queryProject }) => {
+        signal.throwIfAborted();
+        if (!authorize()) throw Error("Read revoked");
+        return queryProject(this.root, kind, String(args.query ?? ""), {
+          path: args.path,
+          line: args.line,
+          column: args.column,
+          signal,
+          authorize,
+        });
+      });
+    }
     if (
       ![
         "list_files",
+        "grep",
         "glob",
         "symbols",
         "search_text",
@@ -267,10 +349,47 @@ export class FileTools {
       blobs.set(hash, text);
       return { hash, mode };
     };
-    for (const arg of name === "apply_patch"
-      ? (args.changes as Args[])
-      : [args]) {
+    let source: { path: string; version: Version } | undefined;
+    const edits: Args[] =
+      name === "apply_patch"
+        ? (args.changes as Args[])
+        : name === "apply_unified_diff"
+          ? parsePatch(String(args.patch)).map((patch) => {
+              const path = patch.oldFileName?.replace(/^a\//, "");
+              if (
+                !path ||
+                path !== patch.newFileName?.replace(/^b\//, "") ||
+                path === "/dev/null" ||
+                !patch.hunks.length
+              )
+                throw Error(
+                  "Only modifications of existing files with identical paths are supported",
+                );
+              return { path, patch };
+            })
+          : [args];
+    if (!edits.length || edits.length > 50) throw Error("Expected 1–50 edits");
+    for (const arg of edits) {
       const path = normalize(this.root, String(arg.path), true);
+      if (name === "create_directory" || name === "remove_directory") {
+        const dir = safePath(this.root, path, true);
+        const info = fs.lstatSync(dir, { throwIfNoEntry: false });
+        const creating = name === "create_directory";
+        if (
+          creating
+            ? !!info
+            : !info?.isDirectory() || fs.readdirSync(dir).length !== 0
+        )
+          throw Error(
+            "Expected an unused path to create or an empty directory to remove",
+          );
+        changes.set(key(path), {
+          path,
+          before: creating ? null : directoryVersion,
+          after: creating ? directoryVersion : null,
+        });
+        continue;
+      }
       const { text, version } = current(this.root, path);
       const id = key(path);
       const prior = changes.get(id);
@@ -310,11 +429,27 @@ export class FileTools {
             "Read a smaller, complete unredacted range in a previous turn before editing",
           );
       };
-      if (name === "move_file" || name === "delete_file")
+      if (
+        [
+          "move_file",
+          "copy_file",
+          "delete_file",
+          "write_file",
+          "apply_unified_diff",
+        ].includes(name)
+      )
         requireVisible(
           ranges.some((r) => r.first === 1 && r.to === text.length),
         );
       blobs.set(version.hash, text);
+      if (name === "copy_file") {
+        const to = normalize(this.root, String(arg.to), true);
+        if (key(to) === id || current(this.root, to).version)
+          throw Error("Destination exists");
+        source = { path, version };
+        changes.set(key(to), { path: to, before: null, after: version });
+        continue;
+      }
       if (name === "move_file") {
         const to = normalize(this.root, String(arg.to), true);
         if (process.platform === "win32" && to === path) {
@@ -338,7 +473,32 @@ export class FileTools {
         changes.set(key(to), { path: to, before: null, after: version });
       }
       let after: Version = null;
-      if (name === "replace_lines") {
+      if (name === "write_file") {
+        after = remember(String(arg.content), version.mode);
+      } else if (name === "apply_unified_diff") {
+        if (prior) throw Error("Duplicate file patch");
+        const patch = arg.patch as StructuredPatch;
+        const lines = text.split(/\r?\n/);
+        let last = 0;
+        for (const h of patch.hunks) {
+          const from = h.oldStart - 1;
+          if (from < last || from > lines.length) throw Error("Unordered hunk");
+          const before = h.lines
+            .filter((l) => l[0] === " " || l[0] === "-")
+            .map((l) => l.slice(1).replace(/\r$/, ""));
+          if (
+            before.length !== h.oldLines ||
+            before.some((line, i) => line !== lines[from + i])
+          )
+            throw Error(
+              "Conflict: expected exact unified hunk position and content",
+            );
+          last = from + before.length;
+        }
+        const updated = applyPatch(text, patch, { fuzzFactor: 0 });
+        if (updated === false) throw Error("Unified diff rejected");
+        after = remember(updated, version.mode);
+      } else if (name === "replace_lines") {
         const start = Number(arg.start),
           end = Number(arg.end);
         requireVisible(
@@ -383,7 +543,7 @@ export class FileTools {
       }
       changes.set(id, { path, before: version, after });
     }
-    return this.prepared(
+    const planned = this.prepared(
       name,
       changes,
       blobs,
@@ -395,6 +555,20 @@ export class FileTools {
               this.local.get(key(c.path))?.hash === c.before.hash),
         ),
     );
+    if (!source) return planned;
+    const checked = source;
+    return {
+      ...planned,
+      apply: () => {
+        const now = current(this.root, checked.path).version;
+        if (
+          now?.hash !== checked.version?.hash ||
+          now?.mode !== checked.version?.mode
+        )
+          throw Error("Conflict: copy source changed");
+        return planned.apply();
+      },
+    };
   }
   gitSummary() {
     return git(this.root, "summary", {});
@@ -451,13 +625,15 @@ export class FileTools {
     );
     const diff = patch
       .map((c) =>
-        c.rename
-          ? "Rename " + c.path + " → " + c.rename
-          : preview(
-              c.path,
-              c.before ? blobs.get(c.before.hash)! : null,
-              c.after ? blobs.get(c.after.hash)! : null,
-            ),
+        c.before?.directory || c.after?.directory
+          ? (c.after ? "Create directory " : "Remove empty directory ") + c.path
+          : c.rename
+            ? "Rename " + c.path + " → " + c.rename
+            : preview(
+                c.path,
+                c.before ? blobs.get(c.before.hash)! : null,
+                c.after ? blobs.get(c.after.hash)! : null,
+              ),
       )
       .join("");
     if (diff.length > 120000) throw Error("Split oversized diff for review");
@@ -467,7 +643,9 @@ export class FileTools {
       paths,
       protected:
         name === "merge" ||
-        name === "delete_file" ||
+        ["delete_file", "write_file", "remove_directory", "copy_file"].includes(
+          name,
+        ) ||
         name === "move_file" ||
         patch.length > 1 ||
         diff.split("\n").length > 250,
@@ -477,7 +655,7 @@ export class FileTools {
           const id = key(c.path);
           this.versions.set(id, c.after);
           this.spans.delete(id);
-          if (local && c.after)
+          if (local && c.after && !c.after.directory)
             this.local.set(id, {
               hash: c.after.hash,
               full: true,

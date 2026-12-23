@@ -2,7 +2,7 @@ import { isAbsolute, join, delimiter, relative, sep } from "node:path";
 import { existsSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { safePath, redact } from "../security/path.js";
-import { normalize } from "./files.js";
+import { normalize, current, preview } from "./files.js";
 import type { Args } from "./schema.js";
 
 function run(root: string, ...args: string[]) {
@@ -70,8 +70,19 @@ export function git(root: string, name: string, a: Args) {
       return false;
     }
   };
-  if (name === "git_log")
-    return redact(run(root, "log", "--format=%h %s", "-20", "--", "."));
+  const offset = Number(a.offset ?? 0);
+  if (name === "git_log" || name === "git_log_page")
+    return redact(
+      run(
+        root,
+        "log",
+        "--format=%h %s",
+        "--skip=" + offset,
+        "-" + Number(a.limit ?? 20),
+        "--",
+        ".",
+      ),
+    );
   if (name === "git_show") {
     const commit = String(a.commit);
     if (!/^(HEAD|[0-9a-f]{4,64})$/i.test(commit))
@@ -96,7 +107,11 @@ export function git(root: string, name: string, a: Args) {
   // Git status and diff can invoke clean filters even without external diff.
   if (/^filter\..+\.(clean|process)=/im.test(run(root, "config", "--list")))
     throw Error("Unsafe Git filter configured");
-  if (name === "git_status" || name === "summary") {
+  if (
+    name === "git_status" ||
+    name === "git_status_page" ||
+    name === "summary"
+  ) {
     const prefix = existsSync(join(root, ".git"))
       ? ""
       : run(root, "rev-parse", "--show-prefix").trimEnd();
@@ -116,11 +131,13 @@ export function git(root: string, name: string, a: Args) {
       .map((row) => row.slice(0, 3) + row.slice(3 + prefix.length));
     const summary = name === "summary";
     const shown = rows
-      .slice(0, summary ? 8 : 1000)
-      .filter((row) => allowed(row.slice(3)));
+      .filter((row) => allowed(row.slice(3)))
+      .slice(offset, offset + (summary ? 8 : Number(a.limit ?? 1000)));
     const title = summary ? "Git • " + rows.length + " changes\n" : "";
     return redact(
-      title + shown.join("\n") + (rows.length > shown.length ? "\n…" : ""),
+      title +
+        shown.join("\n") +
+        (rows.length > shown.length + offset ? "\n…" : ""),
     );
   }
   if (name !== "git_diff") throw Error("Unknown Git tool");
@@ -132,20 +149,44 @@ export function git(root: string, name: string, a: Args) {
     "--no-renames",
     "--ignore-submodules=all",
   ];
-  const paths = run(
+  const scope = a.path ? normalize(root, String(a.path)) : ".";
+  const fresh = run(
     root,
-    ...args,
-    "--name-only",
+    "ls-files",
+    "--others",
+    "--exclude-standard",
     "-z",
-    "HEAD",
     "--",
-    a.path ? normalize(root, String(a.path)) : ".",
+    scope,
   )
     .split("\0")
-    .filter(allowed);
-  if (!paths.length) return "";
+    .filter((p) => p && allowed(p));
+  const history = run(root, "rev-parse", "--revs-only", "HEAD").trim();
+  const base = history === "HEAD" || !history ? ["--cached"] : ["HEAD"];
+  const paths = run(root, ...args, "--name-only", "-z", ...base, "--", scope)
+    .split("\0")
+    .filter((path) => path && allowed(path));
+  const limit = Number(a.limit ?? 100);
+  const selected = paths.slice(offset, offset + limit);
+  let result = selected.length
+    ? run(root, ...args, ...base, "--", ...selected)
+    : "";
+  for (const path of fresh.slice(
+    Math.max(0, offset - paths.length),
+    Math.max(0, offset + limit - paths.length),
+  )) {
+    if (result.length >= 32000) break;
+    try {
+      const data = current(root, path);
+      if (data.version) result += preview(path, null, data.text);
+    } catch {
+      result += "[skipped binary, oversized or inaccessible file]\n";
+    }
+  }
   return (
-    redact(run(root, ...args, "HEAD", "--", ...paths.slice(0, 100))) +
-    (paths.length > 100 ? "\n… truncated" : "")
+    redact(result) +
+    (paths.length + fresh.length > offset + limit
+      ? "\n… next offset " + (offset + limit)
+      : "")
   );
 }

@@ -48,7 +48,16 @@ export type Extension = {
   call: (call: Call, signal: AbortSignal) => Promise<string>;
 };
 function effectOf(name: string): Effect {
-  if (name === "move_file" || name === "delete_file") return "protected";
+  if (
+    [
+      "move_file",
+      "delete_file",
+      "copy_file",
+      "write_file",
+      "remove_directory",
+    ].includes(name)
+  )
+    return "protected";
   if (name === demoTool.name) return "read";
   if (name === httpTool.name) return "network";
   if (processToolNames.some((n) => n === name)) return "process";
@@ -327,12 +336,22 @@ export class Broker {
       }
       const content = [
         "list_files",
+        "grep",
+        "code_search",
+        "semantic_search",
+        "read_document",
+        "definition",
         "glob",
         "symbols",
         "search_text",
         "references",
       ].includes(name)
-        ? await files.search(name, a, signal)
+        ? await files.search(
+            name,
+            a,
+            signal,
+            () => current() && !signal.aborted,
+          )
         : files.read(name, a);
       guard();
       return { ok: true, content: config.clean(content) };

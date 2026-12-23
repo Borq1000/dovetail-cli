@@ -9,7 +9,25 @@ import { isDeepStrictEqual } from "node:util";
 export const sha = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
 export const MAX = 1048576;
-export type Version = { hash: string; mode: number } | null;
+export type Version = { hash: string; mode: number; directory?: true } | null;
+export const directoryVersion = {
+  hash: sha("Dovetail directory"),
+  mode: 0o700,
+  directory: true,
+} as const;
+type Parent = { path: string; identity: string };
+function identity(path: string) {
+  const s = fs.lstatSync(path, { bigint: true });
+  if (!s.isDirectory()) throw Error("Not directory");
+  return [s.dev, s.ino, s.birthtimeNs].join(":");
+}
+function objectAt(root: string, path: string) {
+  const absolute = safePath(root, path);
+  if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isDirectory())
+    return { version: directoryVersion, text: "[directory]" };
+  return current(root, path);
+}
+
 export interface Change {
   path: string;
   rename?: string;
@@ -19,6 +37,7 @@ export interface Change {
 interface Transaction {
   id: string;
   changes: Change[];
+  parents?: Parent[];
 }
 interface History {
   inherited?: Transaction[];
@@ -36,7 +55,7 @@ export type Recovery = {
   })[];
 };
 const same = (a: Version, b: Version) =>
-  a?.hash === b?.hash && a?.mode === b?.mode;
+  a?.hash === b?.hash && a?.mode === b?.mode && a?.directory === b?.directory;
 const reverse = (changes: Change[]) =>
   changes.toReversed().map(({ path, rename, before, after }) => ({
     path: rename ?? path,
@@ -161,12 +180,13 @@ export class Journal {
   }
   private content(v: Version) {
     if (!v) return null;
+    if (v.directory) return "[directory]";
     const text = fs.readFileSync(join(this.folder, v.hash), "utf8");
     if (sha(text) !== v.hash) throw Error("Invalid snapshot");
     return text;
   }
   private check(path: string, expected: Version) {
-    const now = current(this.root, path);
+    const now = objectAt(this.root, path);
     if (!same(now.version, expected))
       throw Error(
         "Conflict: " + path + " changed; inspect /diff before retrying",
@@ -176,7 +196,7 @@ export class Journal {
       throw Error("Conflict: path case changed");
     return dest;
   }
-  private write({ path, rename, before, after }: Change) {
+  private write({ path, rename, before, after }: Change, parents?: Parent[]) {
     const dest = this.check(path, before);
     if (rename) {
       if (
@@ -189,11 +209,33 @@ export class Journal {
       return;
     }
     if (!after) {
-      fs.unlinkSync(dest);
+      if (before?.directory) fs.rmdirSync(dest);
+      else fs.unlinkSync(dest);
     } else {
+      const made = fs.mkdirSync(dirname(dest), {
+        recursive: true,
+        mode: 0o700,
+      });
+      if (made && parents) {
+        let dir = dirname(dest);
+        while (dir !== this.root && dir !== dirname(dir)) {
+          const rel = relative(this.root, dir).replaceAll("\\", "/");
+          parents.push({
+            path: rel,
+            identity: identity(safePath(this.root, rel, true)),
+          });
+          if (dir === made) break;
+          dir = dirname(dir);
+        }
+      }
+      if (after.directory) {
+        this.check(path, before);
+        fs.mkdirSync(dest, { mode: 0o700 });
+        this.check(path, after);
+        return;
+      }
       const bytes = this.content(after)!;
       const tmp = join(dirname(dest), ".dovetail-" + randomUUID() + ".tmp");
-      fs.mkdirSync(dirname(dest), { recursive: true });
       this.check(path, before);
       const fd = fs.openSync(tmp, "wx", 0o600);
       try {
@@ -220,6 +262,16 @@ export class Journal {
   private finalize(h: History) {
     const { tx, kind } = h.pending!;
     if (kind === "undo") {
+      for (const parent of [...(tx.parents ?? [])].sort(
+        (a, b) => b.path.length - a.path.length,
+      )) {
+        try {
+          const dir = safePath(this.root, parent.path, true);
+          if (identity(dir) === parent.identity) fs.rmdirSync(dir);
+        } catch {
+          // A user-added file, changed identity or narrower policy wins.
+        }
+      }
       h.done.pop();
       h.redo.push(tx);
     } else {
@@ -237,7 +289,7 @@ export class Journal {
     const paths = changes.map((change): Recovery["paths"][number] => {
       const { path, rename, before, after } = change;
       try {
-        const { version } = current(this.root, path);
+        const { version } = objectAt(this.root, path);
         return {
           ...change,
           current: version,
@@ -301,12 +353,26 @@ export class Journal {
           !isDeepStrictEqual(patch, this.inverseSince(h, restore.id)))
       )
         throw Error("Conflict: checkpoint history changed after approval");
-      const tx = patch
+      const tx: Transaction | undefined = patch
         ? { id: randomUUID(), changes: patch }
         : (kind === "undo" ? h.done : h.redo).at(-1);
       if (!tx) throw Error("Nothing to " + kind);
       const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
-      for (const c of changes) this.check(c.path, c.before);
+      for (const c of changes) {
+        const path = this.check(c.path, c.before);
+        if (
+          c.before?.directory &&
+          !c.after &&
+          fs.readdirSync(path).length &&
+          fs
+            .readdirSync(path)
+            .some(
+              (n) =>
+                !changes.some((d) => d.path === c.path + "/" + n && !d.after),
+            )
+        )
+          throw Error("Directory no longer empty");
+      }
       for (const [hash, text] of blobs ?? [])
         save(join(this.folder, hash), text);
       for (const c of changes) {
@@ -315,7 +381,9 @@ export class Journal {
       }
       h.pending = { kind, tx };
       this.persist(h);
-      for (const c of changes) this.write(c);
+      if (kind !== "undo") tx.parents = [];
+      for (const c of changes)
+        this.write(c, kind === "undo" ? undefined : tx.parents);
       this.finalize(h);
       return JSON.stringify({
         id: tx.id,
@@ -467,7 +535,7 @@ export class Journal {
       }
     }
     for (const [name, v] of last) {
-      const now = current(this.root, name);
+      const now = objectAt(this.root, name);
       if (!same(now.version, v))
         result +=
           "External\n" +
