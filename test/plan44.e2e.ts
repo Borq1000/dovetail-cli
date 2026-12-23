@@ -308,7 +308,7 @@ test("F042 versioned planning, isolated worker and current consent after restart
     guarded.slice(-1200),
   );
   assert.equal(
-    guarded.match(/\/build \+ \/permissions ask or workspace required/g)?.length,
+    guarded.match(/\/build and a writable permission mode required/g)?.length,
     2,
     guarded.slice(-1200),
   );

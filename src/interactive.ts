@@ -94,7 +94,7 @@ import {
   type Limits,
   type Budget,
 } from "./runner.js";
-import { sandboxStatus, type Permission } from "./security/index.js";
+import { promptsForWorker, sandboxStatus, type Permission } from "./security/index.js";
 import {
   forgetHooks,
   attachHooks,
@@ -1673,7 +1673,9 @@ export async function interactive(o: Options) {
           policy === "review"
             ? x.mode === "review"
             : x.mode !== "build" ||
-              (mode === "build" && ["ask", "workspace"].includes(broker.permission)),
+              (mode === "build" &&
+                (broker.permission === "workspace" || promptsForWorker(broker.permission)) &&
+                (!x.mcp?.length || ["ask","workspace"].includes(broker.permission))),
         );
       };
       const resources = {
@@ -3735,9 +3737,13 @@ export async function interactive(o: Options) {
     checkCustom();
     if (
       mode === "build" &&
-      (s.mode !== "build" || !["workspace", "ask","custom"].includes(parentPermission))
+      (s.mode !== "build" ||
+        !(parentPermission === "workspace" || custom || promptsForWorker(parentPermission)))
     )
-      fail("/build + /permissions ask or workspace required", 3);
+      fail("/build and a writable permission mode required", 3);
+    if (mode === "build" && !["ask","workspace"].includes(parentPermission) &&
+        specs?.some(spec=>spec.mcp?.length))
+      fail("MCP access requires /build and ask or workspace", 3);
     if (s.mode === "ask")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
@@ -4199,12 +4205,12 @@ export async function interactive(o: Options) {
                     return publish(broker, agentId);
                   });
             }
-            // The private checkout must never upgrade ask to workspace, even
+            // A private checkout must preserve its parent’s prompts, even
             // when no file or process rule has been installed by the parent.
-            if (mode === "build" && (child.fileRules?.length || workerPermission === "ask"))
+            if (mode === "build" && (child.fileRules?.length || promptsForWorker(workerPermission)))
               worker.approveFile = (message, _s, _r, _e, deny) =>
                 prompts(message, identity, "File edit", undefined, deny);
-            if (mode === "build" && (child.processRules?.length || workerPermission === "ask"))
+            if (mode === "build" && (child.processRules?.length || promptsForWorker(workerPermission)))
               worker.approveProcess = (message, _s, _r, _e, deny) =>
                 prompts(message, identity, "Process", undefined, deny);
             if (tty && mode === "build" && spec?.mode === "build" &&

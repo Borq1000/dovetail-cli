@@ -25,7 +25,12 @@ const cases = {
 for (const scenario of Object.keys(cases) as (keyof typeof cases)[])
   test(cases[scenario], (t) => checkDeletion(t, scenario));
 
-function checkDeletion(t: TestContext, scenario: keyof typeof cases) {
+for (const policy of ["auto", "accept-edits"] as const)
+  for(const scenario of ["allow","refuse","revoke"] as const)
+    test((policy === "auto" ? "F045" : "F044") + " protected worker deletion " + scenario + " under " + policy,
+      t=>checkDeletion(t,scenario,policy));
+
+function checkDeletion(t: TestContext, scenario: keyof typeof cases, policy="ask") {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dt-worker-delete-")),
   );
@@ -143,7 +148,9 @@ function checkDeletion(t: TestContext, scenario: keyof typeof cases) {
         assert.notEqual(scenario,"pipe")
         if (options?.preview?.includes("delete_file")) {
           prompts++
-          workerPath = join(options.preview.split("\\n")[0], "fixture.txt")
+          const lines = options.preview.split("\\n")
+          if ("${policy}" === "auto") assert.match(lines[0], /Auto.*high/)
+          workerPath = join(lines["${policy}" === "auto" ? 1 : 0], "fixture.txt")
           assert.notEqual(workerPath, join(process.cwd(), "fixture.txt"))
           assert.ok(existsSync(workerPath))
           if (scenario === "refuse") return "n"
@@ -156,7 +163,7 @@ function checkDeletion(t: TestContext, scenario: keyof typeof cases) {
         return label.includes("draft N") ? "" : "yes"
       }
       const trust = scenario === "pipe" ? [] : ["/trust on"]
-      for (const line of [...trust, "/build", "/permissions ${scenario === "workspace" ? "workspace" : "ask"}", "/delegate build remove fixture"]) {
+      for (const line of [...trust, "/build", "/permissions ${scenario === "workspace" ? "workspace" : policy}", "/delegate build remove fixture"]) {
         try {
           await dispatch(line, new AbortController().signal)
         } catch (error) {

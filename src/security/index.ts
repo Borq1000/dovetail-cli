@@ -2,6 +2,11 @@
 export * from "./process.js";
 export type Permission =
   "read-only" | "ask" | "workspace" | "custom" | "accept-edits" | "auto";
+// These policies route a worker’s questions to the operator even if no
+// project-specific file or process rule has been installed.
+export function promptsForWorker(permission: Permission) {
+  return permission === "ask" || permission === "auto" || permission === "accept-edits";
+}
 export type Effect =
   "read" | "write" | "protected" | "process" | "network" | "external";
 export type Decision = "allow" | "ask" | "deny";

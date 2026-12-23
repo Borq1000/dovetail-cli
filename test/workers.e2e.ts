@@ -162,12 +162,17 @@ test(
   { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
   (t) => runComparison(t, true, true, true, "cancel"),
 );
+for(const permission of ["auto","accept-edits"] as const)
+  test((permission==="auto"?"F045":"F044")+" two authors, integration and root replay under "+permission,
+    {skip:!process.env.DOVETAIL_WORKER_TEST_IMAGE},
+    t=>runComparison(t,true,true,true,"apply",permission));
 async function runComparison(
   t: TestContext,
   isolated: boolean,
   promptTests = false,
   ask = false,
   choice: "apply" | "cancel" = "apply",
+  permission = ask ? "ask" : "workspace",
 ) {
   // The chosen author runs the same suite through two registered tools.
   // Both need approval in a private tree. Only test needs it in the checkout.
@@ -399,12 +404,12 @@ async function runComparison(
   const steps = [
     ["/trust on", "yes"],
     ["/build"],
-    [ask ? "/permissions ask" : "/permissions workspace"],
+    ["/permissions " + permission],
     ["/budget 2 EUR"],
     [
       "/compare first,second writer-private fix arithmetic",
       "yes",
-      ...(ask ? ["yes", "yes"] : []),
+      ...(ask && permission !== "accept-edits" ? ["yes", "yes"] : []),
       ...(promptTests ? ["yes", "yes"] : []),
       ...(mixed ? ["yes"] : []),
       ...(promptTests ? ["1,2"] : []),
@@ -502,11 +507,21 @@ async function runComparison(
     const events = db.events(id);
     if (ask) {
       const decisions = events.filter((e) => e.type === "runtime.approval" && e.data.approved);
-      assert.equal(decisions.length, 4);
+      const editPrompts = permission !== "accept-edits";
+      assert.equal(decisions.length, editPrompts ? 4 : 2);
+      const receipts = events.filter(e=>e.type==="permission.worker" && e.data.permission===permission && e.data.approved);
+      const writes = receipts.filter(e=>e.data.name==="replace_text");
+      assert.equal(writes.length,2,JSON.stringify(receipts));
+      assert(writes.every(e=>e.data.source===(editPrompts?"prompt":"policy")));
+      if (permission==="auto"){
+        assert(writes.every(e=>e.data.risk.level==="medium"));
+        assert(receipts.some(e=>e.data.effect==="read" && e.data.risk.level==="low" && e.data.source==="policy"));
+        assert.equal(receipts.filter(e=>e.data.effect==="process" && e.data.risk).length,2);
+      }
       const authors = new Set(decisions.map(e => e.data.agent));
       assert.equal(authors.size, 2);
       for (const id of authors)
-        assert.deepEqual(decisions.filter(e => e.data.agent === id).map(e => e.data.effect), ["write", "process"]);
+        assert.deepEqual(decisions.filter(e => e.data.agent === id).map(e => e.data.effect), editPrompts ? ["write", "process"] : ["process"]);
     }
     if (promptTests) {
       const prompts = events.filter((e) =>

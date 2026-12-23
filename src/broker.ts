@@ -31,6 +31,7 @@ import {
   httpTarget,
   authorize,
   decide,
+  promptsForWorker,
   sandboxStatus,
   sandboxInputs,
   type SandboxInputs,
@@ -765,7 +766,7 @@ export class Broker {
               ? this.approveProcess
             : writing &&
                 (effect === "write" || effect === "protected") &&
-                (rulesAtStart || (permission === "ask" && config.delegated)) &&
+                (rulesAtStart || (promptsForWorker(permission) && config.delegated)) &&
                 this.approveFile
               ? this.approveFile
               : effect === "network" && network
