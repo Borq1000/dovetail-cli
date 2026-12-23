@@ -1,5 +1,10 @@
 import type { Usage, Tariff } from "../providers/types.js";
 export type { Usage, Tariff };
+export type AncestorQuota = {
+  agentId: string;
+  maxTokens?: number;
+  maxCost?: number;
+};
 export interface Attribution {
   strategyRun?: string;
   attemptId?: string;

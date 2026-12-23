@@ -268,7 +268,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "team",
-    "[single|auto|review|team] [roster]",
+    "[single|auto|review|team] [roster] [--depth 1|2|3]",
     "Стратегия делегирования",
     "Delegation strategy",
   ],

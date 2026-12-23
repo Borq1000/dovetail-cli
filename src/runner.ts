@@ -29,6 +29,7 @@ export type Run = {
   control?: ControlTools;
   only?: string[];
   quota?: { maxTokens?: number; maxCost?: number };
+  ancestors?: import("./store/ledger.js").AncestorQuota[];
 
   channel?: import("./runtime/team.js").Channel;
   verifyScope?: () => void;
@@ -369,7 +370,7 @@ async function runInner(o: Run) {
         p.tariff,
         o.budget,
         { ...accounting, stepId },
-        { quota: o.quota, completion },
+        { quota: o.quota, ancestors: o.ancestors, completion },
       );
       beforeDispatch(clean, () => {
         verifyInput(clean);
@@ -434,7 +435,11 @@ async function runInner(o: Run) {
         if (control?.tools.some((t) => t.name === call.name)) {
           db.assertResolved();
           signal.throwIfAborted();
-          if (call.name === "team_run" && p && (o.budget || db.budget(id))) {
+          if (
+            (call.name === "team_run" || call.name === "team_consult") &&
+            p &&
+            (o.budget || db.budget(id))
+          ) {
             const key = completion?.key ?? randomUUID();
             // The parent can need both an evidence check and a final reply.
             // No call has been sent yet. Other account holders may only

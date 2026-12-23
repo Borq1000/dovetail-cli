@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MAX_DEPTH } from "./hierarchy.js";
 import type { Store } from "../store/index.js";
 import type { Tool } from "../core/index.js";
 import type { Call } from "../providers/index.js";
@@ -19,6 +20,10 @@ export type Report = {
   truncated?: boolean;
 };
 export type Job = Assignment & {
+  // Consultations are leases owned by a live attempt. They can never be
+  // claimed, retried or scheduled as independent assignments.
+  parent?: { key: string; attempt: string };
+  consultations?: Job[];
   board: string;
   attempt: string;
   tries: number;
@@ -114,7 +119,11 @@ function validate(entries: Assignment[]) {
       !/^[a-z][a-z0-9_-]{0,62}$/.test(e.agent)
     )
       throw Error("Invalid objective or specialist");
-    const key = e.objective.replace(/\s+/g, " ").trim().toLowerCase();
+    const key = e.objective
+      .normalize("NFKC")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
     if (seen.has(key)) throw Error("Duplicated objective");
     if (!Array.isArray(e.after) || new Set(e.after).size !== e.after.length)
       throw Error("Invalid or duplicate dependency");
@@ -155,6 +164,8 @@ export class Board {
       this.version = snapshot.seq;
       this.jobs = snapshot.data.jobs;
       for (const job of this.jobs) {
+        for (const child of job.consultations ?? [])
+          if (child.state === "running") child.state = "interrupted";
         if (job.state === "running") job.state = "interrupted";
         if (job.state === "waiting" && job.tries >= 3) {
           job.state = "blocked";
@@ -231,6 +242,108 @@ export class Board {
       .filter((x) => x.state === "running")
       .map((x) => structuredClone(x));
   }
+  consult(
+    lease: Job,
+    agent: string,
+    objective: string,
+    profile: string,
+    depth: number,
+  ) {
+    if (!Number.isInteger(depth) || depth < 2 || depth > MAX_DEPTH)
+      throw Error("Consultation depth exceeded");
+    const jobs = this.list();
+    const all = jobs.flatMap((job) => [job, ...(job.consultations ?? [])]);
+    const active = all.filter((x) => x.state === "running");
+    let node = active.find(
+      (x) =>
+        x.key === lease.key &&
+        x.attempt === lease.attempt &&
+        x.board === lease.board &&
+        x.agent === lease.agent &&
+        x.profile === lease.profile,
+    );
+    if (!node) throw Error("Stale consultation attempt");
+    const lineage = new Set<string>();
+    while (true) {
+      if (lineage.size + 1 >= depth) throw Error("Consultation depth exceeded");
+      if (node.agent === agent || lineage.has(node.agent))
+        throw Error("Repeated consultation ancestor");
+      if (node.profile && node.profile !== profile)
+        throw Error("Consultation profile changed");
+      lineage.add(node.agent);
+      const parent: Job["parent"] = node.parent;
+      if (!parent) break;
+      node = active.find(
+        (x) =>
+          x.key === parent.key &&
+          x.attempt === parent.attempt &&
+          x.board === lease.board,
+      );
+      if (!node) throw Error("Missing consultation ancestor");
+    }
+    if (!jobs.includes(node) || active.length !== lineage.size)
+      throw Error("Another active assignment");
+    if (all.filter((x) => x.parent?.attempt === lease.attempt).length >= 2)
+      throw Error("Consultation limit reached");
+    const child: Job = {
+      board: node.board,
+      key: "help-" + randomUUID(),
+      attempt: randomUUID(),
+      parent: { key: lease.key, attempt: lease.attempt },
+      agent,
+      objective,
+      profile,
+      after: [],
+      paths: [],
+      tries: 1,
+      started: Date.now(),
+      state: "running",
+    };
+    // Historical consultations consume slots across failed attempts. Neither
+    // cancellation nor retry resets the board's overall work limit.
+    validate([...all, child]);
+    (node.consultations ??= []).push(child);
+    this.db.assertResolved();
+    this.save(jobs);
+    return structuredClone(child);
+  }
+  finishConsultation(lease: Job, report: Report) {
+    const jobs = this.list();
+    const children = jobs.flatMap((j) => j.consultations ?? []);
+    const child = children.find(
+      (x) =>
+        x.key === lease.key &&
+        x.attempt === lease.attempt &&
+        x.board === lease.board &&
+        x.agent === lease.agent &&
+        x.profile === lease.profile &&
+        x.state === "running",
+    );
+    if (!child) throw Error("Stale consultation attempt");
+    if (
+      report.paths.length ||
+      !report.summary.trim() ||
+      typeof report.ok !== "boolean"
+    )
+      throw Error("Invalid read-only consultation report");
+    const ok = this.consultationsPassed(children, child) && report.ok;
+    child.report = {
+      ok,
+      summary: report.summary.slice(0, 1600),
+      checks: [],
+      paths: [],
+    };
+    child.state = ok ? "reported" : "blocked";
+    child.ended = Date.now();
+    this.save(jobs);
+    return structuredClone(child.report);
+  }
+  private consultationsPassed(children: Job[], parent: Job) {
+    const own = children.filter((x) => x.parent?.attempt === parent.attempt);
+    if (own.some((x) => x.state === "running"))
+      throw Error("Active consultation");
+    return own.every((x) => x.state === "reported");
+  }
   report(lease: Job, report: Report) {
     const jobs = this.list();
     const job = jobs.find(
@@ -243,6 +356,8 @@ export class Board {
         j.state === "running",
     );
     if (!job) throw Error("Stale attempt");
+    if (!this.consultationsPassed(job.consultations ?? [], job))
+      report = { ...report, ok: false, risk: "Incomplete consultation" };
     if (
       typeof report.ok !== "boolean" ||
       !report.summary.trim() ||

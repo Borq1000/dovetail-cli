@@ -34,6 +34,7 @@ import {
   validCeilingExpiry,
   settlement,
   type Attribution,
+  type AncestorQuota,
   price,
   cap,
   type Usage,
@@ -1090,6 +1091,7 @@ export class Store {
     attribution?: Attribution,
     options?: {
       quota?: { maxTokens?: number; maxCost?: number };
+      ancestors?: AncestorQuota[];
       completion?: { key: string; start?: boolean };
     },
   ) {
@@ -1180,25 +1182,42 @@ export class Store {
         throw new BudgetError(
           "Reconcile pending estimates before activating strict budget",
         );
-      const quota = options?.quota;
+      const ancestors = options?.ancestors ?? [];
       if (
-        quota &&
-        (quota.maxTokens !== undefined || quota.maxCost !== undefined)
-      ) {
+        ancestors.length &&
+        (!attribution?.agentId ||
+          !attribution.teamId ||
+          ancestors.some(
+            (a) => !a.agentId || a.agentId === attribution.agentId,
+          ) ||
+          new Set(ancestors.map((a) => a.agentId)).size !== ancestors.length)
+      )
+        throw new BudgetError("Invalid worker lineage");
+      for (const quota of [
+        ...ancestors,
+        { ...options?.quota, agentId: attribution?.agentId },
+      ]) {
+        if (quota.maxTokens === undefined && quota.maxCost === undefined)
+          continue;
         if (!attribution?.agentId) throw new BudgetError("Missing worker ID");
         let micros = 0,
           tokens = 0;
         // Attempts keep distinct receipts, including failed attempts. A
         // restarted member must not receive the entire allowance again.
-        const identity = JSON.parse(this.encode(attribution));
+        // Consultations consume every ancestor's allowance, even after a
+        // retry or reassignment. Count each charge once within each scope.
+        const identity = JSON.parse(
+          this.encode({ agentId: quota.agentId, teamId: attribution.teamId }),
+        );
         for (const row of this.db
           .prepare(
-            "SELECT id,currency,reserved,cost,finished,estimate,actual FROM ledger JOIN budget_members USING(session) WHERE account=? AND json_extract(meta,'$.agentId')=? AND json_extract(meta,'$.teamId') IS ?",
+            "SELECT id,currency,reserved,cost,finished,estimate,actual FROM ledger JOIN budget_members USING(session) WHERE account=? AND json_extract(meta,'$.teamId') IS ? AND (json_extract(meta,'$.agentId')=? OR EXISTS (SELECT 1 FROM json_each(meta,'$.ancestorIds') WHERE value=?))",
           )
           .iterate(
             this.account(id),
-            identity.agentId,
             identity.teamId ?? null,
+            identity.agentId,
+            identity.agentId,
           )) {
           const open = row.finished === null;
           if (open && !this.inFlight.has(String(row.id)))
@@ -1275,6 +1294,9 @@ export class Store {
           attribution
             ? this.encode({
                 ...attribution,
+                ancestorIds: ancestors.length
+                  ? ancestors.map((a) => a.agentId)
+                  : undefined,
                 accountId: this.account(id),
                 projectId: sha(this.workspace),
                 sessionId: id,
