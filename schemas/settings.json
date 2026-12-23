@@ -23,6 +23,44 @@
         "maxLength": 64
       }
     },
+    "processRules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tool", "executable", "argv", "decision"],
+        "properties": {
+          "tool": {
+            "enum": ["run_process", "test", "lint", "typecheck", "build", "start_process", "start_pty"]
+          },
+          "executable": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^(?:/(?:[A-Za-z0-9_+-][A-Za-z0-9_.+-]*/)*)?[A-Za-z0-9_][A-Za-z0-9_.+-]*$"
+          },
+          "argv": {
+            "type": "array",
+            "items": { "type": "string", "maxLength": 32768, "pattern": "^[^\\u0000]*$" },
+            "maxItems": 256
+          },
+          "cwd": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^(?:\\.|(?!.*[ .](?:/|$))[^/\\\\:\\u0000-\\u001f]+(?:/[^/\\\\:\\u0000-\\u001f]+)*)$"
+          },
+          "env": {
+            "type": "object",
+            "propertyNames": { "enum": ["CI", "LANG", "TZ", "NO_COLOR", "PYTHONDONTWRITEBYTECODE", "NODE_ENV"] },
+            "additionalProperties": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" }
+          },
+          "timeout": { "type": "integer", "minimum": 1, "maximum": 600000 },
+          "maxOutput": { "type": "integer", "minimum": 1, "maximum": 1048576 },
+          "decision": { "enum": ["allow", "ask", "deny"] },
+          "worker": { "enum": ["ask", "deny"] }
+        }
+      }
+    },
     "fileRules": {
       "type": "array",
       "maxItems": 256,

@@ -1,6 +1,12 @@
 import { assessRisk } from "./security/risk.js";
 import { FileDenied, fileToolAllowed } from "./security/file-rules.js";
 import {
+  directGit,
+  launchesProcess,
+  processDecision,
+  processToolAllowed,
+} from "./security/process-rules.js";
+import {
   McpNotDispatched,
   McpSuperseded,
   supersededResult,
@@ -126,6 +132,7 @@ export class Broker {
   extension?: Extension;
   approveExtension?: Approval;
   approveFile?: Approval;
+  approveProcess?: Approval;
   jobs?: JobSupervisor;
   enableJobs() {
     this.jobs ??= new JobSupervisor(
@@ -161,6 +168,7 @@ export class Broker {
     if (!this.config.trusted || mode === "ask") return [];
     const write = mode === "build" && this.permission !== "read-only";
     const fileRules = this.config.fileRules;
+    const processRules = this.config.processRules;
     const tools: Tool[] = fileTools.filter(
       (t) =>
         t.effect === "read" || (write && fileToolAllowed(fileRules, t.name)),
@@ -183,6 +191,7 @@ export class Broker {
     }
     return tools.filter(
       (tool) =>
+        processToolAllowed(processRules, this.config.delegated, tool.name) &&
         authorize({
           mode,
           permission: this.permission,
@@ -339,6 +348,18 @@ export class Broker {
     const writing = action?.effect === "write";
     const rulesAtStart = writing ? config.fileRules : undefined;
     const ruleSnapshot = JSON.stringify(rulesAtStart);
+    const launching = launchesProcess(name);
+    const commands = launching ? config.processRules : undefined;
+    const processSnapshot = JSON.stringify(commands);
+    const spec = a as unknown as ProcessSpec;
+    const gitBlocked =
+      launching &&
+      (commands || config.directGitReserved) &&
+      typeof spec.executable === "string" &&
+      directGit(spec.executable);
+    const commandDecision = launching
+      ? processDecision(commands, config.delegated, name, spec)
+      : "allow";
     const grant = config.trustVersion;
     const custom = JSON.stringify(config.settings.custom);
     const extension = this.extension;
@@ -348,6 +369,7 @@ export class Broker {
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
       (!writing || ruleSnapshot === JSON.stringify(config.fileRules)) &&
+      (!launching || processSnapshot === JSON.stringify(config.processRules)) &&
       extension === this.extension;
     const current = () => (!stillRequested || stillRequested()) && authorized();
     const guard = () => {
@@ -412,6 +434,9 @@ export class Broker {
           grant,
           custom,
           ...(ruleSnapshot ? [ruleSnapshot] : []),
+          ...(launching
+            ? ["processRules", config.delegated, config.processVersion]
+            : []),
           mode,
         ]),
       );
@@ -438,6 +463,7 @@ export class Broker {
         effect === "read" ||
         requireIsolation ||
         !!this.approveFile ||
+        !!this.approveProcess ||
         !!this.approveExtension ||
         attempt >= 3;
       const edit: ActionEdit | undefined = fixed
@@ -446,12 +472,14 @@ export class Broker {
       const approval =
         effect === "external" && this.approveExtension
           ? this.approveExtension
-          : writing &&
-              (effect === "write" || effect === "protected") &&
-              rulesAtStart &&
-              this.approveFile
-            ? this.approveFile
-            : this.approve;
+          : effect === "process" && this.approveProcess
+            ? this.approveProcess
+            : writing &&
+                (effect === "write" || effect === "protected") &&
+                rulesAtStart &&
+                this.approveFile
+              ? this.approveFile
+              : this.approve;
       const approved = await approval(
         recommendation + preview,
         scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
@@ -494,8 +522,13 @@ export class Broker {
     signal.throwIfAborted();
     const effect = effectOf(name);
     const fileBlocked = writing && !fileToolAllowed(rulesAtStart, name);
-    if (authorize(policy(effect, true)) === "deny" || fileBlocked) {
-      if (permission === "auto" || fileBlocked)
+    const commandBlocked = gitBlocked || commandDecision === "deny";
+    if (
+      authorize(policy(effect, true)) === "deny" ||
+      fileBlocked ||
+      commandBlocked
+    ) {
+      if (permission === "auto" || fileBlocked || commandBlocked)
         this.db.append(this.id, "permission.decision", {
           name,
           effect,
@@ -505,8 +538,21 @@ export class Broker {
           request: hash(JSON.stringify([name, a])),
           risk:
             permission === "auto" ? assessRisk(call, effect, false) : undefined,
-          reason: fileBlocked ? "fileRules" : undefined,
+          reason: fileBlocked
+            ? "fileRules"
+            : gitBlocked
+              ? "gitOperations"
+              : commandBlocked
+                ? "processRules"
+                : undefined,
         });
+      if (commandBlocked)
+        return {
+          ...denied,
+          content: gitBlocked
+            ? "Use the dedicated Git tools"
+            : "Command denied by processRules",
+        };
       return fileBlocked
         ? { ...denied, content: new FileDenied().message }
         : denied;
@@ -646,12 +692,14 @@ export class Broker {
       });
     }
     const background = name === "start_process" || name === "start_pty";
-    if (background || processToolNames.some((n) => n === name)) {
+    if (launching) {
       if (background && !this.jobs) return denied;
-      const spec = a as unknown as ProcessSpec;
       const sandbox = await sandboxStatus(signal);
       guard();
-      if (!sandbox.available && (permission === "custom" || background))
+      if (
+        !sandbox.available &&
+        (commands || config.delegated || permission === "custom" || background)
+      )
         return {
           ...denied,
           content:
@@ -666,7 +714,9 @@ export class Broker {
       const before = revision(config.root);
       const inputs =
         sandbox.available &&
-        (name === "start_pty" || authorize(policy("process", true)) === "ask")
+        (commands ||
+          name === "start_pty" ||
+          authorize(policy("process", true)) === "ask")
           ? await sandboxInputs(config.root, signal, guard)
           : undefined;
       if (
@@ -681,6 +731,7 @@ export class Broker {
           sandbox.available,
           before,
           inputs,
+          commandDecision === "ask",
         ))
       )
         return denied;

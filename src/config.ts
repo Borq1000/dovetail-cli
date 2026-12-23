@@ -14,6 +14,23 @@ import {
   type Profile,
 } from "./providers/index.js";
 import { redact } from "./security/index.js";
+import type { ProcessRules } from "./security/process-rules.js";
+// Bind grants to one edition of the settings file. Replacing it with
+// identical rules must not resurrect approvals from the previous edition.
+function processPolicyVersion(home: string, settings: unknown) {
+  const file = fs.statSync(join(home, "settings.json"), {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  return hash(
+    JSON.stringify([
+      settings,
+      file?.ino.toString(),
+      file?.ctimeNs.toString(),
+      file?.mtimeNs.toString(),
+    ]),
+  );
+}
 export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export function fail(message: string, code = 2): never {
   throw Object.assign(new Error(message), { code });
@@ -110,6 +127,7 @@ export class Config {
     bindings?: Record<string, string>;
     custom?: Record<string, "allow" | "deny" | "ask">;
     lang?: "ru" | "en";
+    processRules?: ProcessRules;
   };
   constructor(
     public home: string,
@@ -125,6 +143,7 @@ export class Config {
         "Invalid settings.json at " +
           (validateSettings.errors?.[0]?.instancePath || "/"),
       );
+    this.initialProcessPolicy = processPolicyVersion(this.home, this.settings);
     this.initialFilePolicy = JSON.stringify([
       this.settings.fileRules,
       this.settings.custom,
@@ -137,6 +156,44 @@ export class Config {
   private parent?: Config;
   get inheritedHome() {
     return this.parent?.home;
+  }
+  get delegated() {
+    return !!this.lease;
+  }
+  private readonly initialProcessPolicy: string;
+  private processRevoked = false;
+  get processVersion(): string {
+    const issuer = this.lease?.issuer ?? this.parent;
+    return issuer ? issuer.processVersion : this.initialProcessPolicy;
+  }
+  get directGitReserved(): boolean {
+    const issuer = this.lease?.issuer ?? this.parent;
+    return issuer
+      ? issuer.directGitReserved
+      : Object.hasOwn(this.settings, "gitOperations");
+  }
+  // Only the issuer's settings can authorize a launch. Once a change is
+  // observed, fail closed for this Config even if the old file is restored.
+  get processRules(): ProcessRules {
+    const issuer = this.lease?.issuer ?? this.parent;
+    if (issuer) return issuer.processRules;
+    if (this.processRevoked) return [];
+    try {
+      const disk = read<Config["settings"]>(
+        join(this.home, "settings.json"),
+        {},
+      );
+      if (
+        processPolicyVersion(this.home, disk) === this.initialProcessPolicy &&
+        JSON.stringify(this.settings.processRules) ===
+          JSON.stringify(disk.processRules)
+      )
+        return this.settings.processRules;
+    } catch {
+      // Missing authority is a denial, never a request to run on the host.
+    }
+    this.processRevoked = true;
+    return [];
   }
   // A changed settings file invalidates writes until the user reloads it.
   // A delegated checkout must never select policy from its private home.

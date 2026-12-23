@@ -1569,6 +1569,7 @@ export async function interactive(o: Options) {
         }
         status();
         if (c.fileRules) show({ fileRules: c.fileRules });
+        if (c.processRules) show({ processRules: c.processRules });
         break;
       case "sandbox": {
         const info = await sandboxStatus();
@@ -3026,12 +3027,12 @@ export async function interactive(o: Options) {
     function prompts(
       msg: string,
       owner: string,
-      action: WorkerApproval | "File edit",
+      action: WorkerApproval | "File edit" | "Process",
       operation?: string,
     ) {
       const ask = async () => {
         authorize(operation);
-        if (action === "MCP call" || action === "File edit") {
+        if (action === "MCP call" || action === "File edit" || action === "Process") {
           const worker = team.active.get(owner);
           if (!worker || worker.signal.aborted || worker.pending())
             fail(
@@ -3054,7 +3055,7 @@ export async function interactive(o: Options) {
           batch,
           agent: owner,
           name: action,
-          effect: action === "File edit" ? "write" : "external",
+          effect: action === "File edit" ? "write" : action === "Process" ? "process" : "external",
           operation,
           request: hash(msg),
           decision: approved ? "approved" : "refused",
@@ -3199,6 +3200,9 @@ export async function interactive(o: Options) {
             if (mode === "build" && child.fileRules?.length)
               worker.approveFile = (message) =>
                 prompts(message, agentId, "File edit");
+            if (mode === "build" && child.processRules?.length)
+              worker.approveProcess = (message) =>
+                prompts(message, agentId, "Process");
             if (!thread && spec?.mcp?.length) {
               if (mode !== "build")
                 fail(
@@ -3510,6 +3514,8 @@ export async function interactive(o: Options) {
             async () => false,
             "workspace",
           );
+          integration.approveProcess = (message) =>
+            approve(message, undefined, undefined, undefined, "main", "Integration check");
           record("worker.verifying", {
             batch,
             tests: selectedTests,
@@ -3571,6 +3577,8 @@ export async function interactive(o: Options) {
       if (transferred) {
         phase = "checkout";
         const final = new Broker(c, db, s.id, async () => false, "workspace");
+        final.approveProcess = (message) =>
+          approve(message, undefined, undefined, undefined, "main", "Checkout check");
         await replay(
           final,
           selectedTests,

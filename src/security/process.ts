@@ -47,7 +47,7 @@ export const processToolNames = [
   "lint",
   "typecheck",
   "build",
-];
+] as const;
 export const processSchema = {
   type: "object",
   additionalProperties: false,

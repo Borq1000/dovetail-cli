@@ -1,0 +1,379 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
+import { Config } from "../src/config.js";
+import { Broker, type Approval } from "../src/broker.js";
+import { Store } from "../src/store/index.js";
+import {
+  processDecision,
+  type ProcessRule,
+} from "../src/security/process-rules.js";
+import { ApprovalBook } from "../src/security/approvals.js";
+import type { ProcessSpec } from "../src/security/process.js";
+
+const shells: ProcessSpec[] = [
+  {
+    executable: "bash",
+    argv: [
+      "--noprofile",
+      "--norc",
+      "-c",
+      'echo "$PWD|$CI|$1"',
+      "--",
+      "literal space",
+    ],
+    cwd: "sub",
+    env: { CI: "yes" },
+  },
+  {
+    executable: "powershell.exe",
+    argv: ["-NoProfile", "-NonInteractive", "-Command", "echo fixture"],
+  },
+  { executable: "cmd.exe", argv: ["/d", "/c", "echo fixture"] },
+];
+const rule = (
+  spec: ProcessSpec,
+  decision: ProcessRule["decision"] = "allow",
+  tool: ProcessRule["tool"] = "run_process",
+): ProcessRule => ({ ...spec, decision, tool });
+const suite = { executable: "node", argv: ["--test", "check.cjs"] };
+const image = process.env.DOVETAIL_WORKER_TEST_IMAGE;
+const docker = {
+  skip: image ? false : "Needs a trusted local Linux Node image with Bash",
+};
+
+function fixture(
+  t: TestContext,
+  worker: boolean,
+  processRules: ProcessRule[],
+  isolated = false,
+) {
+  const tmp = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "dt-process-rules-")),
+  );
+  const old = process.env.DOVETAIL_SANDBOX_IMAGE;
+  const runtime = process.env.DOVETAIL_SANDBOX_RUNTIME;
+  delete process.env.DOVETAIL_SANDBOX_RUNTIME;
+  if (isolated && image) process.env.DOVETAIL_SANDBOX_IMAGE = image;
+  else delete process.env.DOVETAIL_SANDBOX_IMAGE;
+  t.after(() => {
+    if (old) process.env.DOVETAIL_SANDBOX_IMAGE = old;
+    else delete process.env.DOVETAIL_SANDBOX_IMAGE;
+    if (runtime) process.env.DOVETAIL_SANDBOX_RUNTIME = runtime;
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 4 });
+  });
+  const dir = (name: string) => {
+    const path = join(tmp, name);
+    mkdirSync(path, { mode: 0o700 });
+    return path;
+  };
+  const home = dir("home"),
+    settings = join(home, "settings.json");
+  writeFileSync(settings, JSON.stringify({ processRules }));
+  const issuer = new Config(home, dir("parent"));
+  issuer.trust(true);
+  const config = worker ? new Config(dir("private"), dir("worker")) : issuer;
+  if (worker) {
+    config.settings.processRules = [rule(shells[2])];
+    issuer.bindChild(config);
+  }
+  const root = config.root;
+  mkdirSync(join(root, "sub"));
+  const db = new Store(root, ":memory:");
+  t.after(() => db.close());
+  const id = db.create("demo", "build").id;
+  const prompts: string[] = [];
+  let answer: Approval = async () => true;
+  const approve: Approval = async (detail, ...rest) => {
+    prompts.push(detail);
+    return answer(detail, ...rest);
+  };
+  const broker = new Broker(
+    config,
+    db,
+    id,
+    worker ? async () => false : approve,
+    "workspace",
+  );
+  if (worker) broker.approveProcess = approve;
+  const run = (name: string, spec: ProcessSpec) =>
+    broker.execute(
+      { name, arguments: { ...spec }, id: "fixture" },
+      "build",
+      AbortSignal.timeout(60000),
+    );
+  return {
+    config,
+    root,
+    home,
+    settings,
+    issuer,
+    broker,
+    prompts,
+    run,
+    started: () =>
+      db.events(id).filter((e) => e.type === "operation.process").length,
+    answer: (fn: Approval) => (answer = fn),
+  };
+}
+
+test("F055 strict settings reject incomplete rules and attempts to elevate workers", (t) => {
+  const f = fixture(t, false, []);
+  for (const extra of [
+    { argv: undefined },
+    { argv: ["\x00"] },
+    { executable: "./bash" },
+    { tool: "other" },
+    { env: { PATH: "." } },
+    { cwd: "../other" },
+    { worker: "allow" },
+    { prefix: true },
+  ]) {
+    writeFileSync(
+      f.settings,
+      JSON.stringify({ processRules: [{ ...rule(shells[0]), ...extra }] }),
+    );
+    assert.throws(() => new Config(f.home, f.root), /Invalid settings/);
+  }
+});
+
+for (const worker of [false, true]) {
+  const who = worker ? "worker" : "main";
+  test(
+    "F055 " +
+      who +
+      " binds each shell, argv boundaries, cwd, environment and limits, blocks host fallback",
+    async (t) => {
+      const f = fixture(
+        t,
+        worker,
+        shells.map((s) => rule(s)),
+      );
+      f.broker.enableJobs();
+      const names = f.broker.tools("build", false).map((t) => t.name);
+      assert(
+        names.includes("run_process") &&
+          !names.includes("test") &&
+          !names.includes("start_process"),
+      );
+      for (const spec of shells) {
+        const decide = (...rules: ProcessRule[]) =>
+          processDecision(rules, worker, "run_process", spec);
+        assert.equal(decide(rule(spec)), "allow");
+        assert.equal(decide(rule(spec, "ask"), rule(spec)), "ask");
+        assert.equal(
+          decide(rule(spec, "ask"), rule(spec, "deny"), rule(spec)),
+          "deny",
+        );
+        assert.equal(
+          decide({ ...rule(spec), worker: "deny" }),
+          worker ? "deny" : "allow",
+        );
+        assert.equal(
+          decide({ ...rule(spec), worker: "ask" }),
+          worker ? "ask" : "allow",
+        );
+        const denied = await f.run("run_process", spec);
+        assert(denied.denied && denied.content.includes("verified isolation"));
+        for (const patch of [
+          { executable: "/bin/" + spec.executable },
+          { argv: [spec.argv.join(" ")] },
+          { argv: [...spec.argv, "extra"] },
+          { cwd: "other" },
+          { env: { CI: "no" } },
+          { timeout: 1000 },
+          { maxOutput: 500 },
+        ])
+          assert.match(
+            (await f.run("run_process", { ...spec, ...patch })).content,
+            /processRules/,
+          );
+        for (const name of [
+          "test",
+          "build",
+          "typecheck",
+          "lint",
+          "start_process",
+          "start_pty",
+        ])
+          assert.match((await f.run(name, spec)).content, /processRules/);
+      }
+      for (const executable of ["git", "/usr/bin/git", "GIT.EXE", "git-push"]) {
+        const spec = { executable, argv: ["status"] };
+        assert.equal(
+          processDecision([rule(spec)], worker, "run_process", spec),
+          "deny",
+        );
+        assert.match((await f.run("run_process", spec)).content, /Git tools/);
+      }
+      f.broker.permission = "custom";
+      f.config.settings.custom = { read: "deny", process: "allow" };
+      assert.equal(f.broker.registry("build", false).length, 0);
+      assert((await f.run("run_process", shells[0])).denied);
+      assert.equal(f.started(), 0);
+      assert.equal(f.prompts.length, 0);
+    },
+  );
+
+  test(
+    "F055 " +
+      who +
+      " disposable Bash confirms consent, cwd, env and literal argv, revocation wins",
+    docker,
+    async (t) => {
+      const spec = shells[0];
+      const f = fixture(t, worker, [rule(spec, "ask")], true);
+      f.answer(async (detail, scope, request) => {
+        assert.equal(scope, undefined);
+        assert.equal(request, undefined);
+        assert(
+          detail.includes(JSON.stringify(spec)) &&
+            detail.includes("no network"),
+        );
+        return true;
+      });
+      const result = await f.run("run_process", spec);
+      assert(result.ok && result.isolatedUnchanged, result.content);
+      assert.equal(
+        JSON.parse(result.content).stdout.trim(),
+        "/work/sub|yes|literal space",
+      );
+      f.answer(async () => false);
+      assert((await f.run("run_process", spec)).denied);
+      f.answer(async () => {
+        writeFileSync(f.settings, '{"processRules":[]}');
+        return true;
+      });
+      assert((await f.run("run_process", spec)).denied);
+      writeFileSync(
+        f.settings,
+        JSON.stringify({ processRules: [rule(spec, "ask")] }),
+      );
+      assert((await f.run("run_process", spec)).denied);
+      assert.equal(f.started(), 1);
+      assert.equal(f.prompts.length, 3);
+    },
+  );
+
+  test(
+    "F057 " +
+      who +
+      " isolated test, build, syntax lint and typecheck enforce distinct exact commands",
+    docker,
+    async (t) => {
+      const build = {
+        executable: "node",
+        argv: ["tsc.js", "--lib", "es5", "app.ts"],
+      };
+      const lint = { executable: "node", argv: ["--check", "check.cjs"] };
+      const typecheck = {
+        executable: "node",
+        argv: [...build.argv, "--noEmit"],
+      };
+      const rules = [
+        rule(suite, "allow", "test"),
+        rule(build, "allow", "build"),
+        rule(lint, "ask", "lint"),
+        rule(typecheck, "allow", "typecheck"),
+      ];
+      const f = fixture(t, worker, rules, true);
+      const lib = dirname(createRequire(import.meta.url).resolve("typescript"));
+      for (const file of [
+        "tsc.js",
+        "_tsc.js",
+        "lib.es5.d.ts",
+        "lib.decorators.d.ts",
+        "lib.decorators.legacy.d.ts",
+      ])
+        copyFileSync(join(lib, file), join(f.root, file));
+      writeFileSync(join(f.root, "app.ts"), "const value: number = 1;");
+      writeFileSync(
+        join(f.root, "check.cjs"),
+        'require("node:test")("ok",()=>{});',
+      );
+      for (const { tool, executable, argv } of rules) {
+        for (const other of rules.filter((r) => r.tool !== tool))
+          assert((await f.run(other.tool, { executable, argv })).denied);
+        const r = await f.run(tool, { executable, argv });
+        assert(r.ok && r.isolatedUnchanged, r.content);
+        assert.equal(JSON.parse(r.content).code, 0);
+        assert.equal(!!r.check, tool === "test");
+      }
+      assert(!existsSync(join(f.root, "app.js")));
+      assert.equal(f.prompts.length, 1);
+      writeFileSync(join(f.root, "app.ts"), 'const value: number = "wrong";');
+      const error = await f.run("typecheck", typecheck);
+      assert(!error.ok && !error.check);
+      assert.equal(JSON.parse(error.content).code, 2);
+      assert.match(error.content, /TS2322/);
+      assert.equal(f.started(), 5);
+      f.answer(async () => {
+        writeFileSync(
+          join(f.root, "check.cjs"),
+          "throw Error('changed during approval')",
+        );
+        return true;
+      });
+      await assert.rejects(
+        f.run("lint", lint),
+        /Project changed after approval/,
+      );
+      assert.equal(f.started(), 5);
+    },
+  );
+}
+
+test(
+  "F057 project approval cannot follow a changed script, rule set or trust generation",
+  docker,
+  async (t) => {
+    const command = rule(suite, "allow", "test");
+    const f = fixture(t, false, [command], true);
+    const script = join(f.root, "check.cjs");
+    const original = 'require("node:test")("one",()=>{});';
+    writeFileSync(script, original);
+    const book = new ApprovalBook(f.home, f.root);
+    f.broker.permission = "ask";
+    let first = true;
+    f.answer(async (_detail, _scope, request) => {
+      assert(request?.inputs);
+      const generation = f.broker.config.trustVersion;
+      if (first) {
+        book.save("project", generation, request, []);
+        first = false;
+        return true;
+      }
+      return !!book.consume(generation, request);
+    });
+    assert((await f.run("test", suite)).ok);
+    assert((await f.run("test", suite)).ok);
+    writeFileSync(script, original + "\n// changed");
+    assert((await f.run("test", suite)).denied);
+    writeFileSync(script, original);
+    writeFileSync(
+      f.settings,
+      JSON.stringify({ processRules: [command, rule(shells[0])] }),
+    );
+    f.broker.config = new Config(f.home, f.root);
+    assert((await f.run("test", suite)).denied);
+    writeFileSync(f.settings, JSON.stringify({ processRules: [command] }));
+    f.broker.config = new Config(f.home, f.root);
+    assert((await f.run("test", suite)).denied);
+    f.issuer.trust(false);
+    f.issuer.trust(true);
+    f.broker.config = new Config(f.home, f.root);
+    assert((await f.run("test", suite)).denied);
+    assert.equal(f.started(), 2);
+  },
+);

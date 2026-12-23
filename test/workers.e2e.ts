@@ -147,7 +147,12 @@ for (const isolated of [false, true])
     },
     (t) => runComparison(t, isolated),
   );
-async function runComparison(t: TestContext, isolated: boolean) {
+test(
+  "F057 /compare asks the parent for both worker tests, integration and checkout",
+  { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
+  (t) => runComparison(t, true, true),
+);
+async function runComparison(t: TestContext, isolated: boolean, promptTests = false) {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dovetail authors ")),
   );
@@ -360,6 +365,15 @@ async function runComparison(t: TestContext, isolated: boolean) {
     join(home, "profiles.json"),
     JSON.stringify({ version: 1, defaultProfile: "first", profiles }),
   );
+  if (promptTests)
+    writeFileSync(join(home, "settings.json"), JSON.stringify({
+      processRules: [{
+        tool: "test",
+        executable: "node",
+        argv: ["--test", "sum.test.cjs"],
+        decision: "ask",
+      }],
+    }));
   const steps = [
     ["/trust on", "yes"],
     ["/build"],
@@ -368,8 +382,11 @@ async function runComparison(t: TestContext, isolated: boolean) {
     [
       "/compare first,second writer-private fix arithmetic",
       "yes",
+      ...(promptTests ? ["yes", "yes"] : []),
       "2",
+      ...(promptTests ? ["yes"] : []),
       ...(isolated ? ["yes"] : []),
+      ...(promptTests ? ["yes"] : []),
     ],
     ["/route review reviewer"],
     ["/delegate review Inspect chosen patch", "yes"],
@@ -406,7 +423,7 @@ async function runComparison(t: TestContext, isolated: boolean) {
   const { stdout } = await promisify(execFile)(
     process.execPath,
     ["--import", pathToFileURL(shim).href, cli, "--plain", "--root", root],
-    { cwd: root, env, timeout: 60000 },
+    { cwd: root, env, timeout: promptTests ? 180000 : 60000 },
   ).catch((e) => {
     throw Error(JSON.stringify(errors) + "\n" + e.stdout + "\n" + e.stderr);
   });
@@ -428,6 +445,14 @@ async function runComparison(t: TestContext, isolated: boolean) {
   try {
     const { id } = db.resume();
     const events = db.events(id);
+    if (promptTests) {
+      const prompts = events.filter((e) =>
+        e.type === "runtime.approval" && e.data.effect === "process" && e.data.approved
+      );
+      assert.equal(new Set(prompts.map((entry) => entry.data.agent)).size, 2);
+      assert.equal(events.filter((e) => e.type === "permission.decision" &&
+        e.data.effect === "process" && e.data.approved).length, 2);
+    }
     const workers = events.filter((e) => e.type === "worker.result");
     assert.equal(workers.length, 3);
     assert.match(workers[0].data.preview, /Conflict: sum\.cjs/);
