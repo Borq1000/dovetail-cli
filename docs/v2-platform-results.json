@@ -36,10 +36,10 @@
   ],
   "F297": [
     "Частично",
-    "src/providers/vision.ts askImage, src/tui/clipboard.ts",
-    "test/vision.test.ts, test/vision_conpty.py",
-    "В ConPTY отклонена первая отправка и согласована вторая, тело PNG не попало в историю",
-    "Один вопрос с PNG, нет потока видео и оценки качества зрения облачной модели"
+    "src/providers/vision.ts askImage, src/tui/clipboard.ts, src/providers/vision.ts",
+    "test/vision.test.ts, test/vision_conpty.py, docs/vision53.md",
+    "В ConPTY отклонена первая отправка и согласована вторая, тело PNG не попало в историю. Маркер найден по пикселям у локального получателя, включая пару снимков и проверку журнала.",
+    "Нет проверки способности действующей модели интерпретировать метку."
   ],
   "F298": [
     "Частично",
@@ -91,11 +91,11 @@
     "Единой интерактивной панели проектов нет"
   ],
   "F305": [
-    "Частично",
-    "src/extensions/hooks.ts, src/automation.ts",
-    "test/extensions-v2.test.ts, test/automation.test.ts",
-    "Проверены триггеры очереди, блокировка зависимых узлов и повторная проверка",
-    "Код автоматизации выполняет доверенный хост"
+    "Полностью",
+    "src/extensions/hooks.ts, src/automation.ts, src/extensions/hooks.ts, src/extensions/workflow.ts",
+    "test/extensions-v2.test.ts, test/automation.test.ts, test/workflow52.test.ts, test/workflow52.e2e.ts, docs/workflow52.md",
+    "Проверены триггеры очереди, блокировка зависимых узлов и повторная проверка. Повтор того же события после выхода 93 не повторяет завершённую запись. Проверены конфликтующие диспетчеры, отмена, отказ хука и зависимый результат после ремонта ветви.",
+    "Одноразовый триггер. Стадии последовательны, с согласиями. Неопределённые внешние эффекты требуют сверки."
   ],
   "F306": [
     "Частично",

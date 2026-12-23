@@ -22,16 +22,16 @@
   ],
   "F044": [
     "Частично",
-    "src/security/index.ts decide, src/tools/index.ts FileTools.prepared",
-    "test/policy-transition.test.ts",
-    "После /mcp list переключение на accept-edits оставило доступной работу в plan без MCP",
-    "Автоматическое согласие распространяется на обычные изменения"
+    "src/security/index.ts decide, src/tools/index.ts FileTools.prepared, src/broker.ts, src/runtime/worker-mcp.ts",
+    "test/policy-transition.test.ts, test/revpolicy53.test.ts, test/workers.e2e.ts, docs/revpolicy53.md",
+    "После /mcp list переключение на accept-edits оставило доступной работу в plan без MCP. Два автора и повтор тестов Docker. Промежуточный отзыв при согласовании теперь аннулирует попытку. Ждём повтор полной серии.",
+    "В этом режиме внешние справочники, HTTP и MCP у исполнителя закрыты."
   ],
   "F045": [
     "Частично",
-    "src/security/risk.ts и Broker",
-    "test/risk.test.ts, test/risk_conpty.py, docs/risk.md",
-    "Автоматическая классификация по аргументам, повторный запрос для высокого риска, ConPTY с Docker",
+    "src/security/risk.ts и Broker, src/security/permission-audit.ts",
+    "test/risk.test.ts, test/risk_conpty.py, docs/risk.md, test/revpolicy53.test.ts, test/workers.e2e.ts, docs/revpolicy53.md",
+    "Автоматическая классификация по аргументам, повторный запрос для высокого риска, ConPTY с Docker. Проверены возврат после смены режима, отказ при устаревшем подключении и оценка отклонённых вызовов. Повтор с авторами на общей сборке в работе.",
     "Статические признаки, поведение запускаемого кода не предсказывается"
   ],
   "F046": [
@@ -434,11 +434,11 @@
     "Открытый текст страницы и нестандартные поля могут раскрыть сведения. Проверка каталога и создание файла выполняются отдельными вызовами ОС."
   ],
   "F126": [
-    "Частично",
-    "src/providers/vision.ts askImage и /image screenshot:UUID",
-    "test/vision.test.ts, test/vision_conpty.py",
-    "В локальном HTTP-контракте проверены пиксели Chrome до и после изменения страницы",
-    "Отдельное согласование, только PNG, интерпретация живой моделью не проверена"
+    "Полностью",
+    "src/providers/vision.ts askImage и /image screenshot:UUID, src/providers/vision.ts",
+    "test/vision.test.ts, test/vision_conpty.py, docs/vision53.md, test/vision.test.ts",
+    "В локальном HTTP-контракте проверены пиксели Chrome до и после изменения страницы. Два снимка из изолированного Chrome. Получатель сравнил пиксели после обрезки и нашёл появившуюся метку. Подмена исходника и отказ блокируют запрос.",
+    "Проверен канал передачи, интерпретация облачной моделью не проверена."
   ],
   "F127": [
     "Частично",
