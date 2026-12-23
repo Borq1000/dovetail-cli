@@ -69,7 +69,11 @@ export function ensureFits(
 export async function run(o: Run) {
   const channel = o.channel;
   let status = "failed";
+  const previousPreview = o.broker.previewDiff;
   try {
+    if (channel)
+      o.broker.previewDiff = (diff) =>
+        channel.event("ui.diff", { content: diff });
     fireHook(o.broker.db, o.broker.id, "UserPromptSubmit", { prompt: o.task });
     const result = await runInner(
       channel
@@ -94,6 +98,7 @@ export async function run(o: Run) {
     );
     throw error;
   } finally {
+    o.broker.previewDiff = previousPreview;
     fireHook(o.broker.db, o.broker.id, "Stop", {
       status: o.signal.aborted ? "cancelled" : status,
     });
@@ -115,6 +120,13 @@ async function runInner(o: Run) {
     if (generation !== config.trustVersion) fail("Trust revoked during run", 3);
   };
   const adapter = p ? createAdapter(p) : undefined;
+  o.channel?.event("ui.model", {
+    model: p?.model ?? "demo",
+    window: p ? windowOf(p) : undefined,
+    threshold: p
+      ? Math.floor((windowOf(p) - outputOf(p) - 512) * 0.8)
+      : undefined,
+  });
   const available =
     p && capabilities(p).tools === "no" ? [] : broker.registry(mode, !p);
   // A cross-file batch needs a separate decision. Unattended writers can propose
@@ -353,7 +365,18 @@ async function runInner(o: Run) {
         try {
           tokens += usage.input + usage.output;
           micros += settlement(usage, p?.tariff).cost ?? 0;
-          db.settle(key, usage, { ...timing, completed, recipient, stepId });
+          const cost = db.settle(key, usage, {
+            ...timing,
+            completed,
+            recipient,
+            stepId,
+          });
+          o.channel?.event("ui.usage", {
+            input: usage.input,
+            output: usage.output,
+            cost,
+            currency: p?.tariff?.currency,
+          });
         } catch (error) {
           db.markChargeUnknown(id, key);
           throw error;
@@ -398,6 +421,17 @@ async function runInner(o: Run) {
         }
         const handle = handlers.get(call.name);
         if (!handle) fail("Unregistered tool", 3);
+        if (
+          ["test", "lint", "typecheck", "build", "run_process"].includes(
+            call.name,
+          )
+        ) {
+          const { executable, argv, cwd } = call.arguments;
+          o.channel?.event("ui.command", {
+            name: call.name,
+            content: config.clean(JSON.stringify({ executable, argv, cwd })),
+          });
+        }
         return await handle(call, signal, waiting);
       } catch (error) {
         if (broker.db.unknown(broker.id).length) throw error;

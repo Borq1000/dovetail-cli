@@ -94,16 +94,41 @@ export function reference() {
     "",
   ].join("\n");
 }
-export function statusLine(state: Status, columns: number) {
+export const widgets = [
+  "model",
+  "mode",
+  "step",
+  "isolation",
+  "context",
+  "usage",
+  "background",
+] as const;
+export type Widget = (typeof widgets)[number];
+export function statusFields(value: unknown): Widget[] | undefined {
+  if (value === undefined) return;
+  if (
+    !Array.isArray(value) ||
+    !value.length ||
+    new Set(value).size !== value.length ||
+    value.some((v) => !widgets.includes(v))
+  )
+    throw Error("/statusline " + widgets.join(" ") + " | reset");
+  return value;
+}
+export function statusLine(state: Status, columns: number, order?: Widget[]) {
   const { model, mode, step, warning, isolation, context, usage, background } =
     state;
-  const fields = [
-    model,
-    mode,
-    step,
-    warning,
-    ...(columns >= 70 ? [isolation, context, usage, background] : []),
-  ].filter((x): x is string => !!x);
+  const fields = (
+    order
+      ? [warning, ...order.map((k) => state[k])]
+      : [
+          model,
+          mode,
+          step,
+          warning,
+          ...(columns >= 70 ? [isolation, context, usage, background] : []),
+        ]
+  ).filter((x): x is string => !!x);
   let remaining = columns - (fields.length - 1) * 3;
   const parts: string[] = [];
   for (const [i, x] of fields.entries()) {

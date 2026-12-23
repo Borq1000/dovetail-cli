@@ -9,6 +9,9 @@ import {
   type ControlTools,
 } from "./runtime/board.js";
 import { AgentRegistry, type Specialist } from "./runtime/registry.js";
+import { statusFields, widgets, type Widget } from "./tui/menu.js";
+import { contextLabel, usageLabel } from "./tui/dashboard.js";
+import { type Theme } from "./tui/index.js";
 import { Team } from "./runtime/team.js";
 import { memoryRecipient } from "./store/memory.js";
 import { knowledgeCommand } from "./store/commands.js";
@@ -26,7 +29,7 @@ import { type Store, type Session } from "./store/index.js";
 import { Terminal, help, suggest } from "./tui/index.js";
 import { Broker } from "./broker.js";
 import { type Goal, type Mode } from "./core/index.js";
-import { Config, fail, hash } from "./config.js";
+import { Config, fail, hash, atomic, read } from "./config.js";
 import {
   parseProfiles,
   capabilityReport,
@@ -132,7 +135,7 @@ export async function interactive(o: Options) {
     turn = randomUUID();
   const attached = new Set<string>(),
     routes = new Map<string, string>();
-  let team = new Team(db, s.id, show);
+
   const registry = new AgentRegistry(c);
   let board = new Board(db, s.id);
   let useTeam: Strategy | "auto" = "single";
@@ -189,10 +192,50 @@ export async function interactive(o: Options) {
       }
     }
   }
+  let team = new Team(db, s.id, show, (text) => c.clean(text));
+  const appearancePath = join(home, "appearance.json");
+  let fields: Widget[] | undefined;
+  let theme: Theme = "plain";
+  try {
+    const saved = read<{ fields?: Widget[]; theme?: Theme }>(
+      appearancePath,
+      {},
+    );
+    fields = statusFields(saved.fields);
+    if (saved.theme && ["light", "dark", "plain"].includes(saved.theme))
+      theme = saved.theme;
+  } catch {
+    /* Ignore invalid optional preferences. */
+  }
+  function appearance(cmd: string, arg: string) {
+    if (arg) {
+      writer();
+      if (cmd === "statusline")
+        fields = statusFields(
+          arg === "reset" ? undefined : arg.split(/[,\s]+/),
+        );
+      else {
+        if (!["light", "dark", "plain"].includes(arg))
+          fail("/theme plain|dark|light");
+        theme = arg as Theme;
+      }
+      atomic(appearancePath, { fields, theme });
+    }
+    show({ statusline: fields ?? widgets, theme });
+    return true;
+  }
   function control(line: string) {
     const [cmd, arg] = split(line.slice(1));
     const [who, action] = split(arg);
     switch (cmd) {
+      case "statusline":
+      case "theme":
+        return appearance(cmd, arg);
+      case "tell":
+        writer();
+        trusted();
+        team.send(who, action);
+        return true;
       case "trust":
         if (arg !== "off") return false;
         c.trust(false);
@@ -204,6 +247,7 @@ export async function interactive(o: Options) {
         return true;
       case "agents":
       case "background":
+        trusted();
         show({
           focus: team.focus,
           agents: team.list(),
@@ -211,6 +255,7 @@ export async function interactive(o: Options) {
         });
         return true;
       case "mail":
+        trusted();
         if (!who) show(team.inbox());
         else {
           writer();
@@ -221,6 +266,7 @@ export async function interactive(o: Options) {
       case "agent": {
         const member = team.active.get(who);
         if (action === "log") {
+          trusted();
           show(team.history(who));
           return true;
         }
@@ -232,7 +278,7 @@ export async function interactive(o: Options) {
         else if (action === "resume") member.resume();
         else if (action === "stop") member.stop();
         else fail("/agent ID [pause|resume|stop|log]");
-        show({ focus: team.focus, agents: team.list() });
+        show({ focus: team.focus, agents: canRead() ? team.list() : [] });
         return true;
       }
     }
@@ -245,6 +291,16 @@ export async function interactive(o: Options) {
     bindings: c.settings.bindings,
     clean: (t) => c.clean(t),
     control,
+    theme: () => theme,
+    widgets: () => fields,
+    target: () => team.focus,
+    dashboard: () =>
+      canRead() ? team.board() : { target: "main", members: [] },
+    choose: (id) => {
+      trusted();
+      if (!team.active.has(id) && id !== "main") fail("No active agent " + id);
+      team.focus = id;
+    },
     steer: (t) => {
       writer();
       if (!team.active.size) fail("Сейчас нет активного получателя");
@@ -274,16 +330,20 @@ export async function interactive(o: Options) {
       ].includes(name)
         ? "/trust on"
         : undefined,
-    status: () => ({
-      model: s.profile,
-      mode: s.mode,
-      step,
-      isolation,
-      context: size + " B",
-      usage: calls + " calls",
-      background,
-      warning: s.readOnly ? "read only" : c.trusted ? "" : "/trust",
-    }),
+    status: () => {
+      const current = team.active.get(team.focus)?.member;
+      return {
+        model: current?.model ?? s.profile,
+        mode: s.mode,
+        step,
+        isolation,
+        context: current?.size ? contextLabel(current) : size + " B",
+        usage:
+          current?.input !== undefined ? usageLabel(current) : calls + " calls",
+        background,
+        warning: s.readOnly ? "read only" : c.trusted ? "" : "/trust",
+      };
+    },
   });
   function show(x: unknown) {
     ui.write(c.clean(fmt(x) ?? ""));
@@ -463,7 +523,7 @@ export async function interactive(o: Options) {
     approvals.clear();
     grants.clear("session");
     attached.clear();
-    team = new Team(db, s.id, show);
+    team = new Team(db, s.id, show, (text) => c.clean(text));
     board = new Board(db, s.id);
     useTeam = "single";
     roster = "";
@@ -1993,6 +2053,18 @@ export async function interactive(o: Options) {
         show(await mcp.command(arg, signal));
         break;
       }
+      case "dashboard":
+        control("/agents");
+        break;
+      case "palette":
+        show(help(arg, profile()?.baseURL || "demo", c.settings.lang));
+        break;
+      case "follow":
+        show("F6 • End");
+        break;
+      case "theme":
+      case "tell":
+      case "statusline":
       case "agent":
       case "mail":
         control(line);
@@ -2057,7 +2129,7 @@ export async function interactive(o: Options) {
         }
         show({
           roles: ["plan", "research", "build", "review"],
-          agents: team.list(),
+          agents: canRead() ? team.list() : [],
           routes: Object.fromEntries(routes),
           background,
         });
@@ -2576,7 +2648,7 @@ export async function interactive(o: Options) {
         : "Нет доверия • /trust on для чтения и правок",
     );
     show(
-      "Отправка данных по согласованию • /connect • /model • /help • /build для офлайн-демо в профиле demo",
+      "Отправка данных по согласованию • /connect • /model • /help • F6 команда • Ctrl+P команды • /build для офлайн-демо в профиле demo",
     );
     const found =
       broker.permission === "custom" && !canRead() ? [] : discover(root);

@@ -11,6 +11,15 @@ type Envelope = {
   state: Receipt;
 };
 type Member = {
+  parent?: string;
+  model?: string;
+  input?: number;
+  output?: number;
+  unknownUsage?: boolean;
+  costMicros?: number;
+  currency?: string;
+  window?: number;
+  threshold?: number;
   id: string;
   profile: string;
   role: string;
@@ -26,6 +35,38 @@ type Member = {
 };
 type Notify = (value: unknown) => void;
 export class Team {
+  private seq = 0;
+  private activity = new Map<string, import("../tui/dashboard.js").Entry[]>();
+  private append(id: string, kind: string, label: string, body: string) {
+    const events = this.activity.get(id) ?? [];
+    events.push({
+      seq: ++this.seq,
+      label: label.slice(0, 200),
+      body: body.length > 6000 ? body.slice(0, 5984) + "\n[truncated]" : body,
+      kind,
+    });
+    if (events.length > 100) events.shift();
+    this.activity.set(id, events);
+    if (this.activity.size > 40)
+      this.activity.delete(this.activity.keys().next().value!);
+  }
+  board() {
+    const members = this.list().sort((a, b) =>
+      a.id === "main"
+        ? -1
+        : b.id === "main"
+          ? 1
+          : Number(!this.active.has(a.id)) - Number(!this.active.has(b.id)),
+    );
+    return {
+      target: this.focus,
+      members: members.map((m) => ({
+        ...m,
+        active: this.active.has(m.id),
+        events: this.activity.get(m.id) ?? [],
+      })),
+    };
+  }
   private messages = new Map<string, Envelope>();
   private members = new Map<string, Member>();
   readonly active = new Map<string, Channel>();
@@ -34,6 +75,7 @@ export class Team {
     private db: Store,
     private session: string,
     private notify: Notify = () => {},
+    readonly displayText: (s: string) => string = (s) => s,
   ) {
     for (const e of db.runtimeEvents(session)) {
       const data = e.data;
@@ -45,6 +87,13 @@ export class Team {
           if (m) m.state = data.state;
         }
       if (e.type === "runtime.member") this.members.set(data.id, data);
+      if (e.type === "runtime.activity" && data.id)
+        this.append(
+          data.id,
+          data.kind ?? "tool",
+          data.label ?? data.type,
+          String(data.detail),
+        );
     }
     for (const entry of this.members.values())
       if (!entry.ended) entry.state = "interrupted";
@@ -55,6 +104,7 @@ export class Team {
     role: string,
     task: string,
     parent: AbortSignal,
+    parentId?: string,
   ) {
     if (this.active.has(id)) throw Error("Agent already running");
     if (this.inbox(id).some((x) => x.profile !== profile))
@@ -67,6 +117,7 @@ export class Team {
         id,
         profile,
         role,
+        parent: parentId ?? (id === "main" ? undefined : "main"),
         task,
         started: Date.now(),
         state: "running",
@@ -153,6 +204,22 @@ export class Team {
   }
   event(member: Member, type: string, data: Record<string, unknown>) {
     if (type === "text.delta") return;
+    if (type === "ui.usage") {
+      member.input = (member.input ?? 0) + Number(data.input);
+      member.output = (member.output ?? 0) + Number(data.output);
+      if (typeof data.cost === "number") {
+        member.costMicros = (member.costMicros ?? 0) + data.cost;
+        member.currency = String(data.currency);
+      }
+      return;
+    }
+    if (type === "usage.unknown") member.unknownUsage = true;
+    if (type === "ui.model") {
+      member.model = this.displayText(String(data.model));
+      if (data.window) member.window = Number(data.window);
+      if (data.threshold) member.threshold = Number(data.threshold);
+      return;
+    }
     if (type === "tool.started") member.tool = String(data.name);
     if (type === "tool.result") member.tool = undefined;
     if (type === "state.changed") member.state = String(data.state);
@@ -161,22 +228,61 @@ export class Team {
       member.size = Number(data.size);
     }
     if (
-      member.role !== "main" &&
-      [
+      ![
         "tool.started",
         "tool.result",
         "tool.rejected",
         "message.assistant",
         "request.reserved",
+        "ui.command",
+        "ui.diff",
+        "usage.unknown",
       ].includes(type)
-    ) {
-      this.db.append(
-        this.session,
-        "runtime.activity",
-        { id: member.id, type, detail: JSON.stringify(data).slice(0, 6000) },
-        member.attempt,
-      );
+    )
+      return;
+    const kind =
+      type === "ui.diff" || data.name === "git_diff" ? "diff" : "tool";
+    const label = this.displayText(
+      [
+        data.ok === false ? "×" : data.ok === true ? "✓" : "·",
+        type,
+        data.name,
+        Array.isArray(data.paths) ? data.paths.join(", ") : "",
+        type === "ui.command" ? data.content : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+    const detail = this.displayText(
+      typeof data.content === "string"
+        ? data.content
+        : JSON.stringify({
+            name: data.name,
+            size: data.size,
+            paths: data.paths,
+            reason: data.reason,
+          }),
+    );
+    if (member.role === "main" && !type.startsWith("ui.")) {
+      this.append(member.id, kind, label, detail);
+      return;
     }
+    const entry = this.db.append(
+      this.session,
+      "runtime.activity",
+      {
+        id: member.id,
+        type,
+        kind,
+        label: label.slice(0, 200),
+        detail:
+          detail.length > 6000
+            ? detail.slice(0, 5984) + "\n[truncated]"
+            : detail,
+      },
+      member.attempt,
+    ).data;
+    this.append(member.id, entry.kind, entry.label, entry.detail);
   }
   changed(member: Member) {
     this.db.append(this.session, "runtime.member", member, member.attempt);
@@ -264,7 +370,9 @@ export class Channel {
   finish(state: string, summary?: string) {
     this.member.ended = Date.now();
     this.member.state = state;
-    this.member.summary = summary?.slice(0, 1600);
+    this.member.summary = summary
+      ? this.team.displayText(summary).slice(0, 1600)
+      : undefined;
     this.team.changed(this.member);
   }
 }

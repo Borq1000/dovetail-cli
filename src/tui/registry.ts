@@ -252,6 +252,12 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Specialists and teams",
   ],
   ["agents", "", "Роли и исполнители", "Show roles and agents"],
+  ["dashboard", "", "Панель команды · F6", "Team dashboard · F6"],
+  ["palette", "", "Палитра команд · Ctrl+P", "Command palette · Ctrl+P"],
+  ["follow", "", "Вернуться к текущим событиям", "Follow latest activity"],
+  ["statusline", "[fields|reset]", "Поля строки состояния", "Status widgets"],
+  ["theme", "[plain|dark|light]", "Цвета вывода", "Output colors"],
+  ["tell", "ID message", "Инструкция адресату", "Message an agent"],
   [
     "delegate",
     "role task",

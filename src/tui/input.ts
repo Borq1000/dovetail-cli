@@ -24,6 +24,9 @@ export function fit(text: string, max: number) {
 
 export type Key = { name: string; text?: string };
 const escapes: Record<string, string> = {
+  "[17~": "f6",
+  "[5~": "pageup",
+  "[6~": "pagedown",
   "[A": "up",
   "[B": "down",
   "[C": "right",

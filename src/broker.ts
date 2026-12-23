@@ -80,6 +80,7 @@ export class Broker {
       },
     );
   }
+  previewDiff?: (diff:string)=>void;
   constructor(
     public config: Config,
     public db: Store,
@@ -393,6 +394,7 @@ export class Broker {
       fail("Pending patch: reconcile before continuing", 3);
     if (action?.effect === "write") {
       const patch = files.prepare(name, a, true);
+      this.previewDiff?.(config.clean(patch.diff));
       if (
         !(await check(
           patch.protected ? "protected" : "write",

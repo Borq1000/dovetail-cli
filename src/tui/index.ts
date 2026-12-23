@@ -1,7 +1,9 @@
 ﻿import { createInterface } from "node:readline";
 import width from "string-width";
 import { BufferLine, Decoder, fit, line, sanitize, type Key } from "./input.js";
-import { menu, statusLine } from "./menu.js";
+import { menu, statusLine, type Widget } from "./menu.js";
+import { Dashboard, type Board } from "./dashboard.js";
+export type Theme = "plain" | "dark" | "light";
 export { commands } from "./registry.js";
 export { help, suggest, reference } from "./menu.js";
 
@@ -17,6 +19,11 @@ export interface Status {
 }
 export interface Options {
   status: () => Status;
+  widgets?: () => Widget[] | undefined;
+  theme?: () => Theme;
+  dashboard?: () => Board;
+  target?: () => string;
+  choose?: (id: string) => void;
   recipient?: () => string;
   clean?: (text: string) => string;
   plain?: boolean;
@@ -71,6 +78,90 @@ export class Terminal {
   private done?: () => void;
   private paused = false;
   private plainPrefix = "";
+  private dashboard?: Dashboard;
+  private clock?: NodeJS.Timeout;
+  private drafts = new Map<string, BufferLine>();
+  private recall = new Map<string, string[]>();
+  private target = "main";
+  private lines: string[] = [];
+  private flushTimer?: NodeJS.Timeout;
+  private blocked = false;
+  private drain = () => {
+    this.blocked = false;
+    this.flush();
+    this.refresh();
+  };
+  private send(text: string) {
+    if (this.output.write(text) === false && !this.blocked && !this.closed) {
+      this.blocked = true;
+      this.output.once("drain", this.drain);
+    }
+  }
+  private syncTarget() {
+    if (this.pending) return;
+    const target = this.options.target?.() ?? "main";
+    if (target === this.target) return;
+    if (this.buffer.text) this.drafts.set(this.target, this.buffer);
+    else this.drafts.delete(this.target);
+    if (this.history.length) this.recall.set(this.target, this.history);
+    this.target = target;
+    this.history = this.recall.get(target) ?? [];
+    this.buffer = this.drafts.get(target) ?? new BufferLine();
+    this.saved = undefined;
+    this.position = this.history.length;
+    this.hideMenu();
+  }
+  private togglePanel() {
+    if (this.pending || !this.options.dashboard) return;
+    if (this.plain) {
+      this.write(
+        JSON.stringify(
+          this.options.dashboard().members.map(({ events, ...m }) => m),
+        ),
+      );
+      return;
+    }
+    this.hideMenu();
+    if (this.dashboard) {
+      this.dashboard = undefined;
+      clearInterval(this.clock);
+    } else {
+      this.dashboard = new Dashboard();
+      this.clock = setInterval(() => {
+        if (!this.pending) this.refresh();
+      }, 250);
+      this.clock.unref();
+    }
+    this.refresh();
+  }
+  private palette() {
+    if (this.pending || this.plain) return;
+    if (!this.buffer.text) this.buffer.insert("/");
+    this.search();
+    this.refresh();
+  }
+  private styled(text: string) {
+    const theme = this.options.theme?.();
+    if (this.plain || !theme || theme === "plain") return text;
+    return text
+      .split("\n")
+      .map((row) => {
+        const tone = /^\+|^✓/.test(row)
+          ? "32"
+          : /^-|^×/.test(row)
+            ? "31"
+            : /^#{1,6} |^@@|^```/.test(row)
+              ? "1;36"
+              : theme === "light"
+                ? "34"
+                : "96";
+        const highlight = (value: string) =>
+          "\x1b[" + tone + "m" + value + "\x1b[0m";
+        if (/^[-+✓×]|^#{1,6} |^@@|^```/.test(row)) return highlight(row);
+        return row.replace(/`[^`]+`|\*\*[^*]+\*\*/g, highlight);
+      })
+      .join("\n");
+  }
   constructor(private options: Options) {
     this.input = options.input ?? process.stdin;
     this.output = options.output ?? process.stdout;
@@ -102,7 +193,10 @@ export class Terminal {
   }
   private restore = () => {
     if (!this.started) return;
+    this.flush();
     this.started = false;
+    this.output.off("drain", this.drain);
+    clearInterval(this.clock);
     clearTimeout(this.timer);
     process
       .off("exit", this.restore)
@@ -124,6 +218,14 @@ export class Terminal {
   };
   /** Clear ephemeral session data without disrupting the user's scrollback. */
   clearHistory() {
+    this.drafts.clear();
+    this.recall.clear();
+    this.target = "main";
+    this.dashboard = undefined;
+    clearInterval(this.clock);
+    this.lines = [];
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
     this.history = [];
     this.log = [];
     this.position = 0;
@@ -201,6 +303,7 @@ export class Terminal {
     initial: string,
   ) {
     if (this.pending) throw new Error("Prompt already open");
+    this.flush();
     this.active?.signal.throwIfAborted();
     this.start();
     this.hideMenu();
@@ -220,6 +323,7 @@ export class Terminal {
         );
       else if (width(this.pending.label) > (this.output.columns || 80) - 6)
         this.write(this.pending.label);
+      this.flush();
       this.refresh();
     });
   }
@@ -280,26 +384,54 @@ export class Terminal {
     const safe = sanitize(this.options.clean?.(text) ?? text);
     this.log.push(safe.slice(-4000));
     if (this.log.length > 100) this.log.shift();
-    this.print(safe);
+    if (
+      this.interactive &&
+      !this.plain &&
+      this.started &&
+      !this.closed &&
+      !this.pending
+    ) {
+      this.lines.push(safe);
+      if (!this.flushTimer && !this.blocked)
+        this.flushTimer = setTimeout(() => this.flush(), 16);
+    } else this.print(safe);
+  }
+  private flush() {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    if (!this.lines.length || (this.blocked && !this.closed && !this.pending))
+      return;
+    const text = this.lines.join("\n");
+    this.lines = [];
+    this.print(text);
   }
   private print(text: string) {
     this.erase();
     if (this.plain && this.plainPrefix) this.output.write("\n");
     this.plainPrefix = "";
-    this.output.write(text + "\n");
+    this.send(this.styled(text) + "\n");
     this.refresh();
   }
   refresh() {
-    if (!this.started || this.closed) return;
+    if (!this.started || this.closed || this.blocked) return;
+    this.syncTarget();
     const columns = Math.max(1, (this.output.columns || 80) - 1);
     const p = this.pending;
-    const prefix = p ? "? " : this.active ? "… " : "› ";
+    const prefix = p
+      ? "? "
+      : this.active
+        ? this.target === "main"
+          ? "… "
+          : fit(this.target, Math.max(1, Math.floor(columns / 3))) + " › "
+        : "› ";
     const state = this.options.status();
     if (this.plain) {
       if (this.plainPrefix !== prefix) {
         this.plainPrefix = prefix;
         this.output.write(
-          (p ? "" : statusLine(state, columns) + "\n") +
+          (p
+            ? ""
+            : statusLine(state, columns, this.options.widgets?.()) + "\n") +
             prefix +
             (p?.secret ? "" : sanitize(this.buffer.text)),
         );
@@ -314,8 +446,29 @@ export class Terminal {
       .map((item, i) =>
         fit((i + offset === this.selected ? "› " : "  ") + item.label, columns),
       );
+    if (this.dashboard && !p && this.options.dashboard) {
+      try {
+        const board = this.options.dashboard();
+        const panel = this.dashboard.rows(
+          board,
+          columns,
+          Math.max(0, rows - frame.length - 3),
+          this.options.lang,
+        );
+        const safe = this.options.clean?.(panel.join("\n")) ?? panel.join("\n");
+        frame.unshift(...safe.split("\n").map((row) => fit(row, columns)));
+      } catch {
+        frame.unshift(
+          fit(this.tr("Панель недоступна", "Dashboard unavailable"), columns),
+        );
+      }
+    }
     if (rows >= 2)
-      frame.push(p ? fit(p.label, columns) : statusLine(state, columns));
+      frame.push(
+        p
+          ? fit(p.label, columns)
+          : statusLine(state, columns, this.options.widgets?.()),
+      );
     const editor = p?.editor ? this.buffer.row() : undefined;
     if (editor && editor.start > 0) {
       const prev = this.buffer.text.slice(0, editor.start - 1).split("\n");
@@ -356,7 +509,7 @@ export class Terminal {
       }
     this.frame = frame;
     this.below = frame.length - inputRow;
-    this.output.write(
+    this.send(
       paint +
         up(this.below) +
         "\r\x1b[" +
@@ -403,7 +556,10 @@ export class Terminal {
     this.saved = undefined;
     this.position = this.history.length;
     if (this.active) this.active.abort();
-    else if (!this.pending && !this.buffer.text) {
+    else if (this.dashboard && !this.pending && !this.buffer.text) {
+      this.togglePanel();
+      return;
+    } else if (!this.pending && !this.buffer.text) {
       this.close();
       return;
     }
@@ -434,6 +590,49 @@ export class Terminal {
     if (name === "ctrl+c" || name === "ctrl+d") {
       this.interrupt();
       return;
+    }
+    if (this.pending && ["f6", "ctrl+p"].includes(name)) return;
+    if (name === "f6") {
+      this.togglePanel();
+      return;
+    }
+    if (name === "ctrl+p") {
+      this.palette();
+      return;
+    }
+    if (
+      this.dashboard &&
+      !this.pending &&
+      !this.items.length &&
+      this.options.dashboard
+    ) {
+      if (
+        name === "escape" ||
+        name === "tab" ||
+        (!this.dashboard.composing &&
+          [
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "left",
+            "right",
+            "up",
+            "down",
+            "enter",
+          ].includes(name))
+      ) {
+        try {
+          const result = this.dashboard.key(name, this.options.dashboard());
+          if (result === "close") this.togglePanel();
+          else if (result) this.options.choose?.(result);
+        } catch (e) {
+          this.write(String(e));
+        }
+        this.refresh();
+        return;
+      }
+      if (k.text !== undefined) this.dashboard.composing = true;
     }
     if (name === "ctrl+l" && !this.plain) {
       this.output.write("\x1b[2J\x1b[H");
@@ -504,18 +703,44 @@ export class Terminal {
     this.refresh();
   }
   private submit() {
+    if (this.target !== (this.options.target?.() ?? "main")) {
+      this.syncTarget();
+      this.write(
+        this.tr(
+          "Адресат сменился. Черновик сохранён.",
+          "Recipient changed. Draft saved.",
+        ),
+      );
+      return;
+    }
     const text = this.buffer.value();
     this.hideMenu();
     this.buffer = new BufferLine();
     this.saved = undefined;
     if (!text.trim()) return;
-    if (!/^\s*\/connect\b/.test(text)) {
+    if (text.trim() === "/dashboard" && this.options.dashboard) {
+      this.togglePanel();
+      return;
+    }
+    if (text.trim() === "/palette" && !this.plain) {
+      this.palette();
+      return;
+    }
+    if (text.trim() === "/follow" && this.dashboard) {
+      this.dashboard.follow();
+      this.refresh();
+      return;
+    }
+    if (
+      !/^\s*\/(?:connect|mcp\s+(?:--project\s+)?(?:add|edit|auth))\b/.test(text)
+    ) {
       this.history.push(this.options.clean?.(text) ?? text);
       if (this.history.length > 100) this.history.shift();
       if (!this.plain) this.write("› " + text);
     }
     this.position = this.history.length;
     if (text.trim() === "/log") {
+      this.flush();
       this.print(this.log.slice(-20).join("\n"));
       return;
     }
