@@ -124,22 +124,59 @@ export class Config {
     this.settings = parent.settings;
     this.credentialHome = parent.credentialHome;
   }
-  get trusted(): boolean {
-    if (this.parent && !fs.existsSync(this.trustFile))
-      return this.parent.trusted;
+  private lease?: { issuer: Config; granted: string; identity: string };
+  bindChild(child: Config): void {
+    const granted = this.trustVersion;
+    if (!granted || child === this || child.lease)
+      fail("Invalid or revoked parent grant", 3);
+    for (
+      let ancestor: Config | undefined = this;
+      ancestor;
+      ancestor = ancestor.lease?.issuer
+    )
+      if (ancestor === child) fail("Cyclic delegation", 3);
+    child.lease = { issuer: this, granted, identity: child.identity() };
+  }
+  private identity() {
     const stat = fs.statSync(this.root, { bigint: true });
-    return (
-      read(this.trustFile, "") ===
-      hash([this.root, stat.dev, stat.ino, stat.birthtimeNs].join("|"))
-    );
+    return hash([this.root, stat.dev, stat.ino, stat.birthtimeNs].join("|"));
+  }
+  get trustVersion(): string {
+    if (this.lease)
+      return this.lease.issuer.trustVersion === this.lease.granted &&
+        this.identity() === this.lease.identity
+        ? this.lease.granted
+        : "";
+    if (this.parent && !fs.existsSync(this.trustFile))
+      return this.parent.trustVersion;
+    const record = read<unknown>(this.trustFile, "");
+    if (!record) return "";
+    const identity = this.identity();
+    // Legacy files used the file-system identity without a generation.
+    if (record === identity) return identity;
+    if (
+      !record ||
+      typeof record !== "object" ||
+      !("identity" in record) ||
+      record.identity !== identity ||
+      !("generation" in record) ||
+      typeof record.generation !== "string"
+    )
+      return "";
+    return record.generation;
+  }
+  get trusted(): boolean {
+    return Boolean(this.trustVersion);
   }
   trust(on: boolean) {
-    const stat = fs.statSync(this.root, { bigint: true });
+    if (this.lease) {
+      if (on) fail("Cannot extend delegated trust", 3);
+      this.lease.granted = "";
+      return;
+    }
     atomic(
       this.trustFile,
-      on
-        ? hash([this.root, stat.dev, stat.ino, stat.birthtimeNs].join("|"))
-        : "",
+      on ? { identity: this.identity(), generation: randomUUID() } : "",
     );
   }
   profile(id: string) {

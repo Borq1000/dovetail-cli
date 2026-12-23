@@ -147,12 +147,21 @@ export async function interactive(o: Options) {
   const approvals = new Set<string>();
   async function approve(text: string, scope?: string) {
     if (!tty) return false;
+    const generation = c.trustVersion;
+    const recheck = () => {
+      if (c.trustVersion !== generation) {
+        approvals.clear();
+        fail("Trust changed during confirmation", 3);
+      }
+    };
+    if (scope) scope = scope + "@" + generation;
     if (scope && approvals.has(scope)) return true;
     if (scope?.startsWith("send:")) {
       show(text);
       const answer = await ui.ask(
         "y один запрос • workspace все разрешённые данные проекта и вывод инструментов этому получателю до конца запуска • N отказ ",
       );
+      recheck();
       if (answer === "workspace") {
         approvals.add(scope);
         return true;
@@ -165,6 +174,7 @@ export async function interactive(o: Options) {
         ? "y один раз • task для точного повтора • edit изменить запрос • N отказ "
         : "Разрешить один раз? [y/N] ",
     );
+    recheck();
     if (scope && answer === "task") {
       approvals.add(scope);
       return true;
@@ -243,6 +253,7 @@ export async function interactive(o: Options) {
       limits,
       budget: showBudget(),
       unknown: db.unknown(s.id),
+      workspacePending: db.outstanding(),
     });
   }
   async function reset(next: Session) {
@@ -851,8 +862,12 @@ export async function interactive(o: Options) {
           s.mode !== "build"
         )
           fail("/build required", 3);
-        if (await approve(name + "\n" + broker.files.previewHistory(name)))
+        if (await approve(name + "\n" + broker.files.previewHistory(name))) {
+          signal.throwIfAborted();
+          trusted();
           show(await broker.effect({ name }, async () => broker.files[name]()));
+          refreshEvidence();
+        }
         break;
       case "run":
       case "test":
@@ -896,6 +911,11 @@ export async function interactive(o: Options) {
         show(db.compact(id, arg));
         break;
       case "clear": {
+        if (db.outstanding().length)
+          show({
+            unresolved: db.outstanding(),
+            warning: "Сначала сверьте операции через /resume ID и /continue",
+          });
         const next = db.clearSession(id, s.profile);
         db.append(next.id, "limits", limits);
         await reset(next);
@@ -914,6 +934,7 @@ export async function interactive(o: Options) {
               fmt({
                 root,
                 sessions: sessions.map((item) => item.id),
+                unresolved: db.outstanding(),
                 memory: db.memory().length,
                 paths,
                 action:
@@ -1280,6 +1301,7 @@ export async function interactive(o: Options) {
       ))
     )
       return;
+    db.assertResolved();
     const { compare } = await import("./parallel/index.js");
 
     background = profiles.length + " workers";
@@ -1297,7 +1319,7 @@ export async function interactive(o: Options) {
           // configuration without inheriting trust for a different root.
           child.profiles = c.profiles;
           child.settings = c.settings;
-          child.trust(true);
+          c.bindChild(child);
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
           try {
@@ -1345,7 +1367,6 @@ export async function interactive(o: Options) {
           } finally {
             child.trust(false);
             store.close();
-            fs.rmSync(child.trustFile, { force: true });
             fs.rmSync(join(home, "patches", hash(path), hash(session.id)), {
               recursive: true,
               force: true,

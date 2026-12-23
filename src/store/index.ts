@@ -269,6 +269,7 @@ export class Store {
     try {
       return this.transaction(() => {
         const row = this.get(id);
+        this.assertResolved();
         const s = this.insert(String(row.profile), String(row.mode), id);
         this.db
           .prepare(
@@ -597,6 +598,7 @@ export class Store {
     return {
       id,
       ...Object.fromEntries(counts),
+      unresolved: this.unknown(id),
       sharedAccounting: linked
         ? "retain anonymized usage for linked sessions"
         : "delete",
@@ -606,6 +608,16 @@ export class Store {
     this.transaction(() => {
       this.get(id, true);
       this.assertIdle(id);
+      if (this.unknown(id).length)
+        throw Error(
+          "Reconcile unknown operations before forgetting this session",
+        );
+      if (
+        this.db
+          .prepare("SELECT 1 FROM ledger WHERE session=? AND finished IS NULL")
+          .get(id)
+      )
+        throw Error("Reconcile pending charges before forgetting this session");
       const account = this.account(id);
       const peer = this.db
         .prepare(
@@ -640,6 +652,15 @@ export class Store {
     this.transaction(() => {
       if (this.inFlight.size || this.list().some((s) => s.readOnly))
         throw Error("Workspace in use");
+      this.assertResolved();
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM ledger l JOIN sessions s ON s.id=l.session WHERE s.workspace=? AND l.finished IS NULL",
+          )
+          .get(this.root)
+      )
+        throw Error("Reconcile pending charges before forgetting a project");
       this.db
         .prepare(
           "DELETE FROM budget_limits WHERE account IN (SELECT account FROM budget_members JOIN sessions ON session=id WHERE workspace=?)",
@@ -649,10 +670,27 @@ export class Store {
       this.db.prepare("DELETE FROM memory WHERE workspace=?").run(this.root);
     });
   }
+  outstanding() {
+    return this.db
+      .prepare(
+        "SELECT session, operationId, started FROM ops JOIN sessions ON sessions.id=ops.session WHERE workspace=? AND finished IS NULL ORDER BY started",
+      )
+      .all(this.root);
+  }
+  assertResolved() {
+    const unresolved = this.outstanding()[0];
+    if (unresolved)
+      throw Error(
+        "An effect is unknown (" +
+          unresolved.operationId +
+          "). Reconcile via /resume " +
+          unresolved.session +
+          " and /continue before proceeding.",
+      );
+  }
   begin(id: string, operationId: string, args: unknown) {
     this.transaction(() => {
-      if (this.unknown(id).length)
-        throw Error("An effect is unknown. Reconcile before continuing.");
+      this.assertResolved();
       this.record(id, "operation.approved", { operationId, args }, operationId);
       this.db
         .prepare(

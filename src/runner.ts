@@ -64,6 +64,14 @@ export async function run(o: Run) {
   const { db, id } = o.ledger || broker;
   if (send && !["prompt", "context", "workspace"].includes(send))
     fail("Invalid egress policy");
+  const generation = config.trustVersion;
+  const restricted =
+    broker.permission === "custom" && config.settings.custom?.read !== "allow";
+  if (restricted && (o.context || mode !== "ask"))
+    fail("Project context blocked by custom read policy", 3);
+  const verifyGrant = () => {
+    if (generation !== config.trustVersion) fail("Trust revoked during run", 3);
+  };
   const adapter = p ? createAdapter(p) : undefined;
   const available =
     p && capabilities(p).tools === "no" ? [] : broker.registry(mode, !p);
@@ -88,6 +96,7 @@ export async function run(o: Run) {
     fail("Demo edits require write approval", 3);
   if (broker.db.unknown(broker.id).length)
     fail("Unknown operation • reconcile before /continue", 3);
+  db.assertResolved();
   if (!config.trusted && mode !== "ask" && (p || mode !== "plan"))
     fail("Project trust required • /trust on", 3);
   let previous = 0;
@@ -95,7 +104,11 @@ export async function run(o: Run) {
     mode,
     ...(o.verifyObjective ? { verifyObjective: true } : {}),
     maxInputBytes: p ? windowOf(p) - outputOf(p) - 512 : undefined,
-    currentRevision: () => revision(config.root),
+    currentRevision: () => {
+      verifyGrant();
+      if (restricted || !generation) fail("Read not authorized", 3);
+      return revision(config.root);
+    },
     task: o.task,
     signal,
     emit,
@@ -119,7 +132,11 @@ export async function run(o: Run) {
       : [],
     maxOutputTokens: outputOf(p),
     async prepare(request, stepId, signal) {
-      if (!p || !adapter) return request;
+      verifyGrant();
+      if (!p || !adapter) {
+        broker.files.confirmReads(request.messages);
+        return request;
+      }
       const clean = JSON.parse(
         JSON.stringify(request, (k, v) =>
           typeof v === "string" && k !== "callId" ? config.clean(v) : v,
@@ -192,6 +209,7 @@ export async function run(o: Run) {
         }
       }
       signal.throwIfAborted();
+      verifyGrant();
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
       bindCredential(config.credentialHome, p);
       const reservation = db.reserve(
@@ -239,6 +257,7 @@ export async function run(o: Run) {
     },
     async execute(call, signal, waiting) {
       try {
+        verifyGrant();
         const handle = handlers.get(call.name);
         if (!handle) fail("Unregistered tool", 3);
         return await handle(call, signal, waiting);
