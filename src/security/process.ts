@@ -355,6 +355,18 @@ const isolation = [
   "--entrypoint",
   "/bin/sh",
 ];
+// Report exact names from the image PATH without starting these interpreters.
+// This inventory is advisory only. Never infer aliases, grants or host fallbacks.
+const imageShellNames = [
+  "bash",
+  "bash.exe",
+  "pwsh",
+  "pwsh.exe",
+  "powershell",
+  "powershell.exe",
+  "cmd",
+  "cmd.exe",
+];
 const probe = `set -eu
 if touch /outside 2>/dev/null; then exit 1; fi
 if grep -Ev '(^Inter|^ face|^ *lo:)' /proc/net/dev | grep -q ':'; then exit 1; fi
@@ -363,7 +375,10 @@ if command -v python3 >/dev/null; then
 else
  node -e 'require("net").connect(443,"192.0.2.1").on("connect",()=>process.exit(1)).on("error",e=>process.exit(["ENETUNREACH","EHOSTUNREACH"].includes(e.code)?0:1))'
 fi
-echo ok`;
+printf 'ok '
+for name in ${imageShellNames.join(" ")}; do
+ if command -v "$name" >/dev/null 2>&1; then printf 1; else printf 0; fi
+done`;
 export async function localDocker(signal?: AbortSignal) {
   // npm and some virtual environments prepend project executables to PATH.
   // Never run untrusted workspace code to establish the isolation boundary.
@@ -422,9 +437,14 @@ async function backend(signal?: AbortSignal) {
   )
     throw Error("Require local Linux image without volumes");
   const id = String(info.Id);
-  if ((await run([...prefix, "run", ...isolation, id, "-c", probe])) !== "ok")
+  const report = await run([...prefix, "run", ...isolation, id, "-c", probe]);
+  const bits = /^ok ([01]+)$/.exec(report)?.[1];
+  if (!bits || bits.length !== imageShellNames.length)
     throw Error("Sandbox probe failed");
   return {
+    imageShells: Object.fromEntries(
+      imageShellNames.map((name, i) => [name, bits[i] === "1"]),
+    ),
     docker,
     prefix,
     id,
@@ -435,7 +455,11 @@ async function backend(signal?: AbortSignal) {
     largerSdk: process.env.DOVETAIL_SANDBOX_GOSDK_MEMORY_MIB === "1024",
   };
 }
-type Sandbox = { available: boolean; reason: string };
+type Sandbox = {
+  available: boolean;
+  reason: string;
+  imageShells?: Record<string, boolean>;
+};
 const probes = new WeakMap<Sandbox, Awaited<ReturnType<typeof backend>>>();
 export async function sandboxStatus(signal?: AbortSignal): Promise<Sandbox> {
   try {
@@ -443,6 +467,7 @@ export async function sandboxStatus(signal?: AbortSignal): Promise<Sandbox> {
     const { id } = verified;
     const status = {
       available: true,
+      imageShells: verified.imageShells,
       reason:
         "Docker " +
         id +
