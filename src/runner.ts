@@ -1,4 +1,5 @@
 import type { ControlTools } from "./runtime/board.js";
+import { checkDeadline } from "./core/deadline.js";
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { memoryRecipient, type MemorySnapshot } from "./store/memory.js";
@@ -316,6 +317,7 @@ async function runInner(o: Run) {
     maxOutputTokens: outputOf(p),
     async prepare(request, stepId, signal, turn) {
       await o.channel?.ready(signal);
+      checkDeadline(signal);
       verifyGrant();
       if (!p || !adapter) {
         o.channel?.dispatch();
@@ -396,7 +398,7 @@ async function runInner(o: Run) {
             fail("Transmission declined", 3);
         }
       }
-      signal.throwIfAborted();
+      checkDeadline(signal);
       verifyInput(clean);
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
       if (contract !== JSON.stringify(capabilities(p)))
@@ -405,6 +407,7 @@ async function runInner(o: Run) {
           4,
         );
       bindCredential(config.credentialHome, p);
+      checkDeadline(signal);
       const reservation = db.reserve(
         id,
         profileId,
@@ -421,6 +424,7 @@ async function runInner(o: Run) {
         db.assertDispatch(id, reservation);
         // SQLite may have waited for a prior batch. Recheck the live grant last.
         verifyInput(clean);
+        checkDeadline(signal);
       },observeHttp(db,id,"generation",p.model,reservation));
       try {
         // The adapter's reservation includes protocol overhead and a safety
@@ -502,6 +506,7 @@ async function runInner(o: Run) {
     },
     async execute(call, signal, waiting) {
       await o.channel?.ready(signal);
+      checkDeadline(signal);
       if (o.channel?.pending())
         return {
           ok: false,
@@ -512,7 +517,7 @@ async function runInner(o: Run) {
         verifyGrant();
         if (control?.tools.some((t) => t.name === call.name)) {
           db.assertResolved();
-          signal.throwIfAborted();
+          checkDeadline(signal);
           if (
             (call.name === "team_run" || call.name === "team_consult") &&
             p &&
@@ -534,8 +539,9 @@ async function runInner(o: Run) {
             );
             completion = { key };
           }
+          checkDeadline(signal);
           const content = await control.call(call, signal);
-          signal.throwIfAborted();
+          checkDeadline(signal);
           verifyGrant();
           return {
             ok: true,

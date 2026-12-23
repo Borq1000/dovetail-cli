@@ -99,6 +99,8 @@ function receiptMetadata(meta: object) {
   );
 }
 
+type WorkerLimit = AncestorQuota & { teamId?: string; currency?: string };
+
 export class Store {
   readonly root: string;
   private readonly binding: WorkspaceBinding;
@@ -115,6 +117,7 @@ export class Store {
       accountPolicy?: string;
       expiresAt?: string;
       checkedLimit?: Limit;
+      workers: WorkerLimit[];
       period?: string;
     }
   >();
@@ -1476,6 +1479,58 @@ export class Store {
         throw new BudgetError("Budget exhausted for UTC " + field);
     }
   }
+  private checkWorkerCapacity(
+    id: string,
+    quota: WorkerLimit,
+    estimate: number | null,
+    requestedTokens: number,
+  ) {
+    let micros = 0,
+      tokens = 0;
+    // Count each prior receipt or active hold once in this scope, across
+    // retries, reassignments and consultations of the same board.
+    const identity = JSON.parse(
+      this.encode({ agentId: quota.agentId, teamId: quota.teamId }),
+    );
+    for (const row of this.db
+      .prepare(
+        "SELECT id,currency,reserved,cost,finished,estimate,actual FROM ledger JOIN budget_members USING(session) WHERE account=? AND json_extract(meta,'$.teamId') IS ? AND (json_extract(meta,'$.agentId')=? OR EXISTS (SELECT 1 FROM json_each(meta,'$.ancestorIds') WHERE value=?))",
+      )
+      .iterate(
+        this.account(id),
+        identity.teamId ?? null,
+        identity.agentId,
+        identity.agentId,
+      )) {
+      const open = row.finished === null;
+      if (open && !this.inFlight.has(String(row.id)))
+        throw new BudgetError("Reconcile pending worker usage");
+      if (
+        quota.maxCost !== undefined &&
+        (!row.currency || row.currency !== quota.currency)
+      )
+        throw new BudgetError("Unknown or mixed worker currency");
+      micros += Number(open ? row.reserved : row.cost);
+      const counts = JSON.parse(
+        String(open ? row.estimate : row.actual),
+      ) as Usage;
+      tokens += counts.input + counts.output;
+    }
+    if (
+      quota.maxCost !== undefined &&
+      (estimate === null ||
+        !quota.currency ||
+        estimate >
+          cap({ maxCost: quota.maxCost, currency: quota.currency }) - micros)
+    )
+      throw new BudgetError("Agent spending allowance exhausted");
+    if (
+      quota.maxTokens !== undefined &&
+      (!Number.isSafeInteger(quota.maxTokens) ||
+        requestedTokens > quota.maxTokens - tokens)
+    )
+      throw new BudgetError("Agent token allowance exhausted");
+  }
   reserve(
     id: string,
     profile: string,
@@ -1496,6 +1551,7 @@ export class Store {
       checkedLimit: Limit | undefined,
       period: string | undefined;
     const localEstimate = price(usage, tariff, true);
+    const workers: WorkerLimit[] = [];
     const key = this.transaction(() => {
       this.get(id, true);
       const ceiling = this.budget(id);
@@ -1595,55 +1651,22 @@ export class Store {
       ]) {
         if (quota.maxTokens === undefined && quota.maxCost === undefined)
           continue;
-        if (!attribution?.agentId) throw new BudgetError("Missing worker ID");
-        let micros = 0,
-          tokens = 0;
-        // Attempts keep distinct receipts, including failed attempts. A
-        // restarted member must not receive the entire allowance again.
-        // Consultations consume every ancestor's allowance, even after a
-        // retry or reassignment. Count each charge once within each scope.
-        const identity = JSON.parse(
-          this.encode({ agentId: quota.agentId, teamId: attribution.teamId }),
+        if (!quota.agentId || !attribution?.agentId)
+          throw new BudgetError("Missing worker ID");
+        const worker = {
+          agentId: quota.agentId,
+          teamId: attribution.teamId,
+          currency: tariff?.currency,
+          maxCost: quota.maxCost,
+          maxTokens: quota.maxTokens,
+        };
+        this.checkWorkerCapacity(
+          id,
+          worker,
+          estimate,
+          usage.input + usage.output,
         );
-        for (const row of this.db
-          .prepare(
-            "SELECT id,currency,reserved,cost,finished,estimate,actual FROM ledger JOIN budget_members USING(session) WHERE account=? AND json_extract(meta,'$.teamId') IS ? AND (json_extract(meta,'$.agentId')=? OR EXISTS (SELECT 1 FROM json_each(meta,'$.ancestorIds') WHERE value=?))",
-          )
-          .iterate(
-            this.account(id),
-            identity.teamId ?? null,
-            identity.agentId,
-            identity.agentId,
-          )) {
-          const open = row.finished === null;
-          if (open && !this.inFlight.has(String(row.id)))
-            throw new BudgetError("Reconcile pending worker usage");
-          if (
-            quota.maxCost !== undefined &&
-            (!row.currency || row.currency !== tariff?.currency)
-          )
-            throw new BudgetError("Unknown or mixed worker currency");
-          micros += Number(open ? row.reserved : row.cost);
-          const counts = JSON.parse(
-            String(open ? row.estimate : row.actual),
-          ) as Usage;
-          tokens += counts.input + counts.output;
-        }
-        if (
-          quota.maxCost !== undefined &&
-          (estimate === null ||
-            !tariff ||
-            estimate >
-              cap({ maxCost: quota.maxCost, currency: tariff.currency }) -
-                micros)
-        )
-          throw new BudgetError("Agent spending allowance exhausted");
-        if (
-          quota.maxTokens !== undefined &&
-          (!Number.isSafeInteger(quota.maxTokens) ||
-            usage.input + usage.output > quota.maxTokens - tokens)
-        )
-          throw new BudgetError("Agent token allowance exhausted");
+        workers.push(worker);
       }
       if (limit) {
         if (
@@ -1709,6 +1732,7 @@ export class Store {
         accountPolicy,
         expiresAt,
         checkedLimit,
+        workers,
         period,
       });
     return key;
@@ -1731,6 +1755,10 @@ export class Store {
     // Our own hold is already included: do not reserve it a second time.
     if (live.checkedLimit)
       this.checkCapacity(id, live.checkedLimit, 0, Date.now());
+    // A concurrent receipt can exceed the local token estimate without a
+    // monetary overrun. Recheck the original grants even on transport retry.
+    for (const worker of live.workers)
+      this.checkWorkerCapacity(id, worker, 0, 0);
     if (
       live.period &&
       !new Date(Date.now()).toISOString().startsWith(live.period)

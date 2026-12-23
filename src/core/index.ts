@@ -1,4 +1,5 @@
 import { RequestClock } from "../providers/timing.js";
+import { checkDeadline, runSignal } from "./deadline.js";
 import {
   Observations,
   orderedArguments,
@@ -381,11 +382,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     timeoutMs > 2147483647
   )
     return finish(2, "blocked", "Invalid run limits");
-  const signal = AbortSignal.any([o.signal, AbortSignal.timeout(timeoutMs)]);
+  const signal = runSignal(o.signal, timeoutMs);
   const failures = new Map(Object.entries(goal.failures ?? {}));
   function serialized<T>(verify: () => T): Promise<T> {
     return o.withEvidence!(() => {
-      signal.throwIfAborted();
+      checkDeadline(signal);
       return verify();
     });
   }
@@ -423,7 +424,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       goal.doneEvidence.some((c) => !c.stale && c.exitCode === 0);
     if (!passing()) return false;
     const result = o.withEvidence ? await serialized(assess) : assess();
-    signal.throwIfAborted();
+    checkDeadline(signal);
     return !result.missing.length && !result.pending.length && passing();
   }
   let reviewRequested = false;
@@ -449,7 +450,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           "A previous approach failed repeatedly. Change approach unless the cause has been resolved. Repeating the same failure will pause the task.",
       });
     while (step < maxSteps) {
-      signal.throwIfAborted();
+      checkDeadline(signal);
       if (receive()) observations.clear();
       const stepId = randomUUID();
       step++;
@@ -561,11 +562,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       const calls: Call[] = [];
       const fragments = new Set<number>();
       try {
-        signal.throwIfAborted();
+        checkDeadline(signal);
         change("generating", stepId);
         // A reservation can be cancelled by a status listener or while
         // awaiting prepare(). No bytes have left via the adapter yet.
-        signal.throwIfAborted();
+        checkDeadline(signal);
         adapterStarted = true;
         for await (const event of o.adapter.generate(request, signal)) {
           // Keep the transport receipt even if cancellation interrupted a
@@ -580,7 +581,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
               !calls.length &&
               !content &&
               !fragments.size;
-          signal.throwIfAborted();
+          checkDeadline(signal);
           clock.event(event);
           if (ended) throw fault(5, "Event after completion");
           switch (event.type) {
@@ -639,7 +640,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           !adapterStarted || rejected,
         );
       }
-      signal.throwIfAborted();
+      checkDeadline(signal);
       change("validating", stepId);
       if (
         calls.some((call) => !request.tools?.some((t) => t.name === call.name))
@@ -714,8 +715,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             ? await serialized(assess)
             : assess()
           : undefined;
+        checkDeadline(signal);
         if (strict && o.withEvidence) {
-          signal.throwIfAborted();
           if (receive()) {
             observations.clear();
             continue;
@@ -763,10 +764,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       let adapt = false;
       let stalled = false;
       for (const call of calls) {
-        signal.throwIfAborted();
+        checkDeadline(signal);
         actions++;
         change("executing", call.name);
         o.emit("tool.started", { stepId, name: call.name, callId: call.id });
+        checkDeadline(signal);
         const { [revisedArguments]: revised, ...result } = await o.execute(
           call,
           signal,
@@ -847,7 +849,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           ) {
             let revision = "";
             if (strict && !result.check && o.currentRevision) {
-              signal.throwIfAborted();
+              checkDeadline(signal);
               revision = o.withEvidence
                 ? await serialized(o.currentRevision)
                 : o.currentRevision();
@@ -876,7 +878,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         } finally {
           save(observation);
         }
-        signal.throwIfAborted();
+        checkDeadline(signal);
         if (seen === "pause")
           return finish(
             6,

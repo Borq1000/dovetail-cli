@@ -26,6 +26,7 @@ for (const scenario of [
   "decline",
   "steer",
   "quota",
+  "allocation",
   "default",
   "policy",
   "roster",
@@ -106,6 +107,11 @@ for (const scenario of [
                     paths: [],
                     after: [],
                     objective: "FIRST_123 Review the design",
+                    // Strict reservation 65536 + one settled request of 110.
+                    // The second receipt must prevent all further attempts.
+                    ...(scenario === "allocation"
+                      ? { allocation: { maxCost: 0.065646 } }
+                      : {}),
                   },
                 ],
               });
@@ -330,7 +336,13 @@ for (const scenario of [
         return "yes"
       }
       for(const line of ${JSON.stringify(steps)})await dispatch(line,new AbortController().signal)
-      assert.equal(approvals,["default","roster"].includes(scenario)?1:["decline","steer","policy","quota","revoke","overdepth"].includes(scenario)?2:3)
+      if(scenario==="allocation"){
+        const owner=this.options.dashboard().members.find(m=>m.role==="captain")
+        for(const command of ["/agent "+owner.id+" open","FOLLOWUP_123","/agent main",
+          "/board retry inspect critic Check again","/board run"])
+          await dispatch(command,new AbortController().signal)
+        assert.equal(approvals,4)
+      }else assert.equal(approvals,["default","roster"].includes(scenario)?1:["decline","steer","policy","quota","revoke","overdepth"].includes(scenario)?2:3)
       assert.ok(this.options.dashboard().members.every(m=>!m.active))
     }
   `,
@@ -360,6 +372,41 @@ for (const scenario of [
       const { id } = db.resume();
       const [job] = new Board(db, id).list();
       const members = new Team(db, id).list();
+      if (scenario === "allocation") {
+        assert.deepEqual(seen, ["main", "main", "captain", "reviewer", "main"]);
+        assert.equal(job.agent, "critic");
+        assert.equal(job.tries, 2);
+        assert.equal(job.state, "blocked");
+        assert.deepEqual(job.allocation, { maxCost: 0.065646 });
+        assert.deepEqual(
+          job.consultations?.map((j) => j.state),
+          ["blocked", "blocked"],
+        );
+        const owner = job.board + "-" + job.key;
+        const attempts = db
+          .runtimeEvents(id)
+          .filter(
+            (e) =>
+              e.type === "runtime.member" &&
+              e.data.id === owner &&
+              e.data.ended,
+          );
+        assert.deepEqual(
+          attempts.map((e) => e.data.role),
+          ["captain", "captain", "critic"],
+        );
+        for (const event of attempts.slice(1))
+          assert.match(event.data.problem, /spending allowance/);
+        const work = db
+          .stats(id, "teamId")
+          .rows.find((x) => x.label === job.board)!;
+        assert.equal(work.calls, 2);
+        assert.equal(work.byCurrency.USD.spentMicros, 220);
+        assert.equal(db.usage(id).byCurrency.USD.spentMicros, 550);
+        assert.equal(db.usage(id).pending, 0);
+        assert.equal(db.budgetStatus(id)?.completionMicros, undefined);
+        return;
+      }
       const captain = members.find((x) => x.role === "captain")!;
       const reviewer = members.find((x) => x.role === "reviewer");
       const critic = members.find((x) => x.role === "critic");

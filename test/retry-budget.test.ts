@@ -19,6 +19,12 @@ for (const scenario of [
   "valid",
   "initial",
   "cancel-reserved",
+  "expired-reserved",
+  "expired-retry",
+  "assignment",
+  "ancestor",
+  "ancestor-valid",
+  "ancestor-money",
   "overrun",
   "estimate",
   "reviewed",
@@ -52,9 +58,15 @@ for (const scenario of [
     );
     let time = now;
     t.mock.method(Date, "now", () => time);
+    let elapsed = 0;
+    const deadline = scenario.startsWith("expired-");
+    if (deadline) t.mock.method(performance, "now", () => elapsed);
+    const sameAgent = scenario === "assignment";
+    const shared = sameAgent || scenario.startsWith("ancestor");
+    const money = scenario === "ancestor-money";
     const budget = {
       currency: "USD",
-      maxCost: 0.02,
+      maxCost: shared ? 0.1 : 0.02,
       strict: scenario !== "estimate",
       ...(scenario === "day" ? { day: 0.02 } : {}),
       ...(scenario === "month" || scenario === "next-month"
@@ -62,7 +74,8 @@ for (const scenario of [
         : {}),
     };
     db.append(main.id, "budget", budget);
-    const peer = scenario === "reviewed" ? new Store(root, home) : undefined;
+    const peer =
+      scenario === "reviewed" || money ? new Store(root, home) : undefined;
     const branch = peer?.fork(main.id);
     const counts: string[] = [];
     let second: string | undefined;
@@ -71,11 +84,20 @@ for (const scenario of [
       for await (const part of req) input += part;
       counts.push(input);
       if (counts.length === 1) {
-        time += scenario === "valid" ? 1 : 60000;
+        time += scenario === "valid" || shared || deadline ? 1 : 60000;
+        if (scenario === "expired-retry") elapsed = 8000;
         if (scenario === "policy")
           db.append(main.id, "budget", { ...budget, maxCost: 0.001 });
         if (second) {
-          db.settle(second, { input: 10000, output: 1 });
+          // A concurrent receipt can exceed the input estimate yet stay
+          // within the strict price ceiling. Keep the account well funded
+          // to isolate the assignment's quota from the shared budget.
+          const input = scenario === "ancestor-valid" ? 100 : 10000;
+          db.settle(
+            second,
+            { input, output: shared && !money ? 0 : 1 },
+            { httpAttempts: 0 },
+          );
           if (peer && branch)
             peer.acknowledgeOverrun(branch.id, second, "local fixture charge");
         }
@@ -145,17 +167,22 @@ for (const scenario of [
         },
       },
     };
-    if (scenario === "overrun" || scenario === "reviewed")
+    const pool = money ? { maxCost: 0.02 } : { maxTokens: 10000 };
+    const ancestors =
+      shared && !sameAgent ? [{ agentId: "parent", ...pool }] : undefined;
+    if (scenario === "overrun" || scenario === "reviewed" || shared)
       second = db.reserve(
         main.id,
         "local",
         { input: 100, output: 128 },
         profile.tariff,
         budget,
-        { ...target, agentId: "peer" },
+        { ...target, teamId: "board", agentId: sameAgent ? "child" : "peer" },
+        { quota: sameAgent ? pool : undefined, ancestors },
       );
-    const allowed =
-      scenario === "valid" || scenario === "estimate" || scenario === "month";
+    const allowed = ["valid", "ancestor-valid", "estimate", "month"].includes(
+      scenario,
+    );
     if (scenario === "probe") {
       await assert.rejects(
         meteredProbe(db, main.id, "local", profile, AbortSignal.timeout(8000)),
@@ -175,17 +202,23 @@ for (const scenario of [
         limits: { maxSteps: 1, maxActions: 5, timeoutMs: 8000 },
         ledger: { db, id: main.id },
         accounting: { teamId: "board", agentId: "child" },
-        quota: { maxCost: 0.01 },
+        quota: sameAgent ? pool : { maxCost: 0.01 },
+        ancestors,
         emit(type) {
           if (type === "request.reserved" && scenario === "initial")
             time += 60000;
           if (type === "request.reserved" && scenario === "cancel-reserved")
             cancel.abort();
+          if (type === "request.reserved" && scenario === "expired-reserved")
+            elapsed = 8000;
         },
       });
       assert.equal(out.code === 0, allowed);
+      if (deadline) assert.equal(out.next, "Time limit");
     }
-    const unsent = scenario === "initial" || scenario === "cancel-reserved";
+    const unsent = ["initial", "cancel-reserved", "expired-reserved"].includes(
+      scenario,
+    );
     assert.equal(counts.length, allowed ? 2 : unsent ? 0 : 1);
     assert.equal(httpStats(db, main.id).httpAttempts, counts.length);
     if (unsent) assert.equal(db.usage(main.id).latencyMs.elapsed.samples, 0);
@@ -194,7 +227,7 @@ for (const scenario of [
       .stats(main.id, "agentId")
       .rows.find((r) => r.label === "child");
     if (scenario !== "probe") {
-      assert.equal(local?.calls, 1);
+      assert.equal(local?.calls, sameAgent ? 2 : 1);
       assert.equal(local?.httpAttempts, counts.length);
     }
     const charges = db.charges(main.id).filter((r) => r.id !== second);

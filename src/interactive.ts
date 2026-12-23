@@ -1,5 +1,6 @@
 import { observeHttp, httpStats } from "./store/attempts.js";
 import { allocated } from "./runtime/allocation.js";
+import { checkDeadline } from "./core/deadline.js";
 import { assessStrategy, forecastRequest } from "./runtime/strategy.js";
 import { fileDecision } from "./security/file-rules.js";
 import { normalize } from "./tools/files.js";
@@ -3406,7 +3407,7 @@ export async function interactive(o: Options) {
     )
       return;
     const verifyWorker = () => {
-      signal.throwIfAborted();
+      checkDeadline(signal);
       branch?.verify();
       if (
         revisionAtStart !== undefined &&
@@ -3570,7 +3571,7 @@ export async function interactive(o: Options) {
         ],
         async call(call, childSignal) {
           const verify = () => {
-            childSignal.throwIfAborted();
+            checkDeadline(childSignal);
             authorize();
             if (
               team.active.get(channel.member.id) !== channel ||

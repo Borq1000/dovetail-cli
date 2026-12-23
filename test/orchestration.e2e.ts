@@ -30,7 +30,12 @@ test("F003 a coordinator returns a finding to its owner and reruns only the depe
   runCoordinator(t, false, true));
 test("F006 F138 F142 named skill follows only the designated saved specialist, then assignment off takes effect", (t) =>
   runCoordinator(t, false, false, true));
-for (const budget of ["tokens", "money"] as const)
+const allocations = {
+  tokens: { maxTokens: 1 },
+  money: { maxCost: 0 },
+  timeout: { timeoutMs: 20 },
+};
+for (const budget of Object.keys(allocations) as (keyof typeof allocations)[])
   test(
     "N02 coordinator allocation blocks one worker before dispatch: " + budget,
     (t) => runCoordinator(t, false, false, false, budget),
@@ -40,8 +45,9 @@ async function runCoordinator(
   interrupt: boolean,
   rework = false,
   specialists = false,
-  budget?: "tokens" | "money",
+  budget?: keyof typeof allocations,
 ) {
+  const allocation = budget && allocations[budget];
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-board-")));
   const home = join(temp, "private"),
     root = join(temp, "project");
@@ -170,6 +176,10 @@ async function runCoordinator(
       throw Error("unexpected probe");
     },
     estimate() {
+      // Simulate synchronous preparation that outlives the attempt before
+      // the event loop can fire the timeout or send the first request.
+      if (budget === "timeout" && p.model === "left")
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
       return { input: 500, output: 100 };
     },
     async *generate(req) {
@@ -192,14 +202,7 @@ async function runCoordinator(
                     paths: [],
                     after: [],
                     profile: "left",
-                    ...(budget
-                      ? {
-                          allocation:
-                            budget === "tokens"
-                              ? { maxTokens: 1 }
-                              : { maxCost: 0 },
-                        }
-                      : {}),
+                    ...(allocation && { allocation }),
                   },
                   {
                     key: "b",
@@ -357,8 +360,7 @@ async function runCoordinator(
   assert.equal(reports.length, 3, shown.join("\n").slice(-1800));
   if (budget) {
     const [left, right, review] = reports;
-    const limits = budget === "tokens" ? { maxTokens: 1 } : { maxCost: 0 };
-    assert.deepEqual(left.allocation, limits);
+    assert.deepEqual(left.allocation, allocation);
     assert.deepEqual(
       [left.state, right.state, review.state],
       ["blocked", "reported", "waiting"],
@@ -371,7 +373,10 @@ async function runCoordinator(
     assert.ok(charges.some((r) => r.meta.agentId === right.board + "-b"));
     const board = new Board(db, session.id);
     board.retry("a", "researcher", "Recheck independently");
-    assert.deepEqual(new Board(db, session.id).list()[0].allocation, limits);
+    assert.deepEqual(
+      new Board(db, session.id).list()[0].allocation,
+      allocation,
+    );
     return;
   }
   if (interrupt) {
