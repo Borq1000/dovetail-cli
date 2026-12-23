@@ -111,6 +111,18 @@ export function projectChecks(checks: unknown[], view: EvidenceView) {
   }
   return changed;
 }
+function goalEvidence(goal: unknown): unknown[] {
+  const data = goal as {
+    doneEvidence?: unknown[];
+    verification?: unknown;
+  } | null;
+  const checks = Array.isArray(data?.doneEvidence)
+    ? [...data.doneEvidence]
+    : [];
+  // An artifact-only goal can have a verification receipt but no command checks.
+  if (data?.verification) checks.push(data.verification);
+  return checks;
+}
 export function projectEvent(
   event: Pick<Event, "type" | "seq" | "data">,
   view?: EvidenceView,
@@ -118,20 +130,21 @@ export function projectEvent(
   if (!view || event.seq > view.through) return;
   if (event.type === "tool.result" && event.data.check)
     projectChecks([event.data.check], view);
-  if (event.type === "goal.updated" && Array.isArray(event.data.doneEvidence))
-    projectChecks(event.data.doneEvidence, view);
+  if (event.type === "goal.updated")
+    projectChecks(goalEvidence(event.data), view);
 }
 export function updateSummary(summary: Summary, view?: EvidenceView) {
   const checks = Object.values(summary.checks);
-  if (view && summary.to <= view.through) {
-    projectChecks(checks, view);
-    const goal = summary.goal as { doneEvidence?: unknown[] } | null;
-    if (Array.isArray(goal?.doneEvidence))
-      projectChecks(goal.doneEvidence, view);
-  }
+  const evidence = goalEvidence(summary.goal);
+  if (view && summary.to <= view.through)
+    projectChecks([...checks, ...evidence], view);
+  // doneEvidence also includes superseded attempts. Prefer the latest check per
+  // command when present, plus the independent artifact verification receipt.
+  const goal = summary.goal as { verification?: unknown } | null;
+  const current = checks.length ? [...checks, goal?.verification] : evidence;
   if (
-    summary.next.startsWith("completed") &&
-    checks.some(
+    /^(completed|awaiting_confirmation)\b/.test(summary.next) &&
+    current.some(
       (check) =>
         check && typeof check === "object" && "stale" in check && check.stale,
     )

@@ -692,15 +692,20 @@ export class Store {
     for (const check of goal?.doneEvidence ?? [])
       if (!check.stale && !latest.has(check.command))
         latest.set(check.command, check);
-    if (!latest.size) return false;
     const view: EvidenceView = { through };
+    if (!latest.size && !goal?.verification) {
+      // Older goal receipts can still appear in the visible history. Without
+      // a current proof to refresh, project those as historical too.
+      this.views.set(id, view);
+      return false;
+    }
     try {
       view.revision = current?.();
     } catch {
       // Incomplete enumeration or unreadable files cannot prove freshness.
     }
     this.views.set(id, view);
-    return projectChecks([...latest.values()], view);
+    return projectChecks([...latest.values(), goal?.verification], view);
   }
   private working(id: string) {
     const prior = this.summary(id);
@@ -716,8 +721,15 @@ export class Store {
   handoff(id: string) {
     this.assertResolved();
     const { events, prior } = this.working(id);
-    if (!prior || !events.length) return prior;
-    return summarize(events, prior.focus, prior, "handoff");
+    if (!prior) return;
+    const preview = events.length
+      ? summarize(events, prior.focus, prior, "handoff")
+      : prior;
+    // The recipient gets immutable display text. A future revision check in
+    // that session cannot refresh these observations across context.reset.
+    // Invalidate only the decoded preview, before showing it for approval.
+    updateSummary(preview, { through: preview.to });
+    return preview;
   }
   compact(id: string, focus = "") {
     fireHook(this, id, "PreCompact", { kind: "session" });
