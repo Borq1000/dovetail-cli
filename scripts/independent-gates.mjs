@@ -36,6 +36,7 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "N02 custom policy keeps",
     "G02 custom denies indirect",
     "G02 same disposable Docker fixture",
     "G02 an ask read",
@@ -48,17 +49,22 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "G04 account rotation fences",
+    "N11 journal write failure",
     "G04 durable mailbox survives",
     "G04 newer instructions have priority across pending approval • write",
     "G04 newer instructions have priority across pending approval • transmit",
     "G04 superseding a coordinator",
   ],
   G05: [
+    "N04 lost acknowledgement fences",
     "G05 unknown effect survives",
     "G05 workspace effects survive",
     "G05 a pending effect in any project session",
   ],
   G06: [
+    "N05 pinned memory",
+    "A15 slash compact",
     "G06 N05 six compactions",
     "G06 a too-large auto compact",
     "G01/G06 re-trusting a replacement",
@@ -69,6 +75,7 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "N08 smaller recipient",
     "G08 settlement must keep overage",
     "G08 enforce actual dispatch budget",
     "I05 G08 a persisted strict ceiling",
@@ -88,6 +95,9 @@ const mandatory = {
     "G10 ordered patch tracks",
   ],
   G11: [
+    "N10 two-file repair",
+    "N09 SDK resource-only",
+    "F132 isolated Chrome retains",
     "G11 MCP typed results",
     "G11 unknown browser RPC endpoint",
     "G11 model contract runs inspect",
@@ -97,6 +107,12 @@ const mandatory = {
 };
 const suites = [
   "access",
+  "activity",
+  "browser-profile",
+  "continuity-policy",
+  "mcp-n09",
+  "profile-race",
+  "terminal-load",
   "authority",
   "browser-loop",
   "completion-budget",
@@ -121,6 +137,10 @@ const suites = [
   .concat(
     [
       "identity",
+      "agent-open",
+      "cost-qa",
+      "hierarchy",
+      "memory-handoff",
       "orchestration",
       "provider-contracts",
       "worker-protection",

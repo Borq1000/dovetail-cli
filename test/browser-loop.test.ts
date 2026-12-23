@@ -485,3 +485,201 @@ test(
     }
   },
 );
+
+test(
+  "N10 two-file repair on a live loopback app, three viewports and an independent fresh restart",
+  chrome,
+  async (t) => {
+    const f = workspace(t);
+    const initial = {
+      "index.html":
+        '<!doctype html><link rel="stylesheet" href="/layout.css"><main><button id="submit">LOCAL_MARKER_ONLY</button></main><script src="/actions.js"></script>',
+      "layout.css": "body{margin:0}main{width:850px}",
+      "actions.js":
+        'document.querySelector("#send").onclick=function(){this.remove()}',
+    };
+    for (const [name, source] of Object.entries(initial))
+      writeFileSync(join(f.root, name), source);
+    const check =
+      "const test=require('node:test'),fs=require('node:fs'),assert=require('node:assert/strict');test('two contracts',()=>{assert.match(fs.readFileSync('actions.js','utf8'),/#submit/);assert.match(fs.readFileSync('layout.css','utf8'),/width:100%/)});";
+    writeFileSync(join(f.root, "ui.test.cjs"), check);
+    const app = () =>
+      createServer((req, res) => {
+        const file = req.url === "/" ? "index.html" : (req.url?.slice(1) ?? "");
+        if (!Object.hasOwn(initial, file)) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.setHeader(
+          "Content-Type",
+          file.endsWith(".js")
+            ? "text/javascript"
+            : file.endsWith(".css")
+              ? "text/css"
+              : "text/html",
+        );
+        res.end(readFileSync(join(f.root, file)));
+      });
+    const first = app();
+    await f.add(await bind(t, first));
+    await f.cmd("connect page");
+    const widths = [375, 768, 1440];
+    const inspect = "mcp_page__inspect";
+    const view = (width: number) => ({
+      width,
+      height: 720,
+      actions: [{ role: "button", index: 0 }],
+    });
+    const measures: number[] = [];
+    function verify(text: string, width: number, fixed: boolean) {
+      const r = JSON.parse(text);
+      assert.equal(r.width, width);
+      assert.equal(r.height, 720);
+      assert.equal(r.overflow, !fixed && width < 850);
+      assert.equal(r.roles.buttons, fixed ? 0 : 1);
+      assert.equal(r.pageErrors, fixed ? 0 : 1);
+      assert.equal(r.actions, 1);
+      measures.push(r.width);
+    }
+    let phase = 0;
+    let failure: unknown;
+    const provider = await bind(
+      t,
+      createServer(async (req, res) => {
+        try {
+          let raw = "";
+          for await (const part of req) raw += part;
+          assert.doesNotMatch(raw, /LOCAL_MARKER_ONLY/);
+          const messages = JSON.parse(raw).messages;
+          const previous = messages.findLast(
+            (m: { role: string; tool_call_id?: string }) =>
+              m.role === "tool" && m.tool_call_id === "turn" + (phase - 1),
+          );
+          const last = phase ? JSON.parse(previous.content) : undefined;
+          if (last) assert.ok(last.ok, last.content);
+          const call = (name: string, args: unknown) => ({
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "turn" + phase,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          });
+          function next() {
+            if (phase === 0) return call(inspect, view(widths[0]));
+            if (phase <= 3) {
+              verify(last.content, widths[phase - 1], false);
+              if (phase < 3) return call(inspect, view(widths[phase]));
+              return call("read_file", { path: "layout.css" });
+            }
+            if (phase === 4) {
+              const width = last.content.match(/width:[0-9]+px/);
+              assert.ok(width);
+              return call("replace_text", {
+                path: "layout.css",
+                old: width[0],
+                new: "width:100%",
+              });
+            }
+            if (phase === 5) return call("read_file", { path: "actions.js" });
+            if (phase === 6) {
+              assert.match(last.content, /#send/);
+              return call("replace_text", {
+                path: "actions.js",
+                old: "#send",
+                new: "#submit",
+              });
+            }
+            if (phase === 7) return call(inspect, view(widths[0]));
+            if (phase <= 10) {
+              verify(last.content, widths[phase - 8], true);
+              if (phase < 10) return call(inspect, view(widths[phase - 7]));
+              return call("test", {
+                executable: "node",
+                argv: ["--test", "ui.test.cjs"],
+              });
+            }
+            assert.equal(phase, 11);
+            assert.match(last.content, /two contracts/);
+            return {
+              role: "assistant",
+              content: "Verified responsive layout and submit behavior.",
+            };
+          }
+          const message = next();
+          phase++;
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message,
+                  finish_reason:
+                    "tool_calls" in message ? "tool_calls" : "stop",
+                },
+              ],
+              usage: { prompt_tokens: 120, completion_tokens: 10 },
+            }),
+          );
+        } catch (error) {
+          failure = error;
+          res.writeHead(400).end();
+        }
+      }),
+    );
+    const outcome = await run({
+      broker: f.broker,
+      profileId: "loop",
+      profile: {
+        provider: "custom",
+        protocol: "chat-completions",
+        model: "local",
+        baseURL: provider,
+        capabilities: {
+          tools: "yes",
+          streaming: "no",
+          contextTokens: 65536,
+          maxOutputTokens: 4096,
+        },
+      },
+      mode: "build",
+      task: "Repair layout and submit control and verify at three viewport widths",
+      goal: {
+        acceptanceChecks: [
+          "contains:layout.css=width:100%",
+          "contains:actions.js=#submit",
+          "node --test ui.test.cjs",
+        ],
+      },
+      signal: AbortSignal.timeout(180000),
+      limits: { maxSteps: 14, maxActions: 15, timeoutMs: 175000 },
+      send: "workspace",
+      context: "",
+      emit() {},
+    });
+    if (failure) throw failure;
+    assert.equal(outcome.status, "completed", outcome.next);
+    assert.deepEqual(outcome.paths.sort(), ["actions.js", "layout.css"]);
+    assert.equal(phase, 12);
+    assert.equal(
+      readFileSync(join(f.root, "index.html"), "utf8"),
+      initial["index.html"],
+    );
+    assert.equal(readFileSync(join(f.root, "ui.test.cjs"), "utf8"), check);
+    await f.cmd("disconnect page");
+    await new Promise<void>((resolve) => first.close(() => resolve()));
+    const restarted = await bind(t, app());
+    await f.cmd(
+      "--project edit page " + JSON.stringify({ browser: restarted }),
+    );
+    await f.cmd("connect page");
+    for (const width of widths)
+      verify(await f.inspect(view(width)), width, true);
+    assert.deepEqual(measures, [...widths, ...widths, ...widths]);
+    assert.equal(f.db.outstanding().length, 0);
+    assert.doesNotMatch(f.db.export(f.id), /LOCAL_MARKER_ONLY/);
+  },
+);
