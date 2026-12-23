@@ -31,6 +31,8 @@ def verify(home):
     with closing(sqlite3.connect(f"file:{home.as_posix()}/history.sqlite?mode=ro", uri=True)) as db:
         rows = db.execute("SELECT name FROM sessions").fetchall()
         assert rows == [(name,)], ascii(rows)
+        roots = db.execute("SELECT workspace FROM sessions").fetchall()
+        assert len(roots) == 1 and Path(roots[0][0]).samefile(root), ascii(roots)
         prompts = [json.loads(row[0])['content'] for row in db.execute(
             "SELECT data FROM events WHERE type='message.user'")]
         assert len(prompts)==1 and prompts[0].startswith("/exit\nЛиния 2"), ascii(prompts)
@@ -41,7 +43,7 @@ def conpty(tmp):
     home = tmp / 'state'
     env = dict(os.environ, DOVETAIL_HOME=str(home), TERM="xterm-256color")
     env.pop("NO_COLOR", None)
-    args = [shell, "-NoProfile", "-Command", f"& '{node}' '{cli}' --profile demo; exit $LASTEXITCODE"]
+    args = [shell, "-NoProfile", "-Command", f"& '{node}' '{cli}' --profile demo --root .; exit $LASTEXITCODE"]
     proc = PtyProcess.spawn(args, cwd=str(root), env=env, dimensions=(32, 96))
     proc.fileobj.settimeout(6)
 
@@ -109,11 +111,35 @@ def vscode(tmp):
         "engines":{"vscode":"^1.90.0"}
     }))
     marker = tmp / "exit.txt"
-    command = f"& '{node}' '{cli}' --profile demo; $LASTEXITCODE | Set-Content -Encoding ASCII '{marker}'"
+    # Mirror writes without replacing the real TTY or changing CLI input.
+    # sendText queues bytes. A fixed delay cannot establish readiness.
+    trace = tmp / 'tty-output.bin'
+    observer = tmp / 'mirror.cjs'
+    observer.write_text("""
+const fs=require('node:fs')
+const write=process.stdout.write
+process.stdout.write=function(chunk,...rest){
+  const accepted=Reflect.apply(write,this,[chunk,...rest])
+  fs.appendFileSync(process.env.DT_TTY_TRACE,chunk)
+  return accepted
+}
+""", encoding="utf-8")
+    command = f"& '{node}' --require '{observer}' '{cli}' --profile demo --root .; $LASTEXITCODE | Set-Content -Encoding ASCII '{marker}'"
     options = dict(name="Dovetail test", cwd=str(root), shellPath=shell,
                    shellArgs=["-NoProfile", "-Command", command],
-                   env=dict(DOVETAIL_HOME=str(home), NO_COLOR=None, TERM="xterm-256color"))
-    keys = ["/trust on", "\r", "y", "\r", "@rocket", "\t", "\r", paste, "\r", "отмена", "\x03", "/rename " + name, "\r", "/exit", "\r"]
+                   env=dict(DOVETAIL_HOME=str(home), DT_TTY_TRACE=str(trace), NO_COLOR=None, TERM="xterm-256color"))
+    steps = [
+        ([], "›"),
+        (["/trust on", "\r"], "y/N"),
+        (["y", "\r"], '"trusted": true'),
+        (["@rocket"], "мой код.ts:1-1"),
+        (["\t", "\r"], "const rocket"),
+        ([paste, "\r"], '"next": "/usage"'),
+        (["отмена"], "отмена"),
+        (["\x03"], "›"),
+        (["/rename " + name, "\r"], '"name": "' + name),
+        (["/exit", "\r"], None),
+    ]
     script = """
 const {window}=require('vscode'), fs=require('node:fs')
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
@@ -121,28 +147,30 @@ exports.run=async function(){
   const terminal=window.createTerminal(options)
   terminal.show()
   await terminal.processId
-  for(let i=0;i<60;i++){
-    if(fs.existsSync(options.env.DOVETAIL_HOME+"/history.sqlite"))break
-    await wait(250)
+  const trace=options.env.DT_TTY_TRACE
+  const output=()=>fs.existsSync(trace)?fs.readFileSync(trace,"utf8"):""
+  for(const [keys,needle] of steps){
+    const from=output().length
+    for(const key of keys){
+      terminal.sendText(key,false)
+      await wait(180)
+    }
+    const limit=Date.now()+15000
+    while(!(needle?output().slice(from).includes(needle):fs.existsSync(marker))){
+      if(Date.now()>limit || fs.existsSync(marker)){
+        throw Error(JSON.stringify({needle,tail:output().slice(-800)}))
+      }
+      await wait(120)
+    }
   }
-  await wait(1200)
-  for(const key of keys){
-    terminal.sendText(key,false)
-    await wait(500)
-  }
-  for(let i=0;i<30;i++){
-    if(fs.existsSync(marker))return
-    await wait(250)
-  }
-  throw Error("terminal did not exit")
 }
 """
     test = ext / 'runner.js'
-    test.write_text(f"const options={json.dumps(options)},keys={json.dumps(keys)},marker={json.dumps(str(marker))}\n"+script)
+    test.write_text(f"const options={json.dumps(options)},steps={json.dumps(steps)},marker={json.dumps(str(marker))}\n"+script)
     args = [os.environ["VSCODE_EXE"],"--user-data-dir="+str(app),"--extensions-dir="+str(tmp / "plugins"),
             "--disable-extensions","--disable-telemetry","--skip-welcome","--skip-release-notes",
             "--extensionDevelopmentPath="+str(ext),"--extensionTestsPath="+str(test)]
-    result = subprocess.run(args,cwd=tmp,capture_output=True,timeout=75,creationflags=subprocess.CREATE_NO_WINDOW)
+    result = subprocess.run(args,cwd=tmp,capture_output=True,timeout=180,creationflags=subprocess.CREATE_NO_WINDOW)
     assert marker.exists() and marker.read_text().strip()=="0" and result.returncode==0, repr((result.returncode,result.stdout[-800:],result.stderr[-800:]))
     verify(home)
     print("VS Code integrated terminal OK")
