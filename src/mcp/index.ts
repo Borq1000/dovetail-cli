@@ -20,6 +20,7 @@ import {
 import { BrowserProfile, profileTool } from "./browser-profile.js";
 import { modernRequest, oauthFetch } from "./http.js";
 import {
+  McpDockerFailure,
   McpNotDispatched,
   McpResponseFormat,
   McpSuperseded,
@@ -38,8 +39,10 @@ import { Ajv } from "ajv";
 import type { Extension } from "../broker.js";
 import type { Call } from "../providers/index.js";
 import type { Tool } from "../core/index.js";
+import { validateDocker, type DockerServer } from "./docker.js";
 
 type Endpoint =
+  | { docker: DockerServer }
   | { command: string; args?: string[]; env?: string[] }
   | { url: string; oauth?: OAuth; bearerEnv?: string; protocol?: "2026-07-28" };
 type Server = (Endpoint | {
@@ -80,6 +83,7 @@ const activeRpc = new AsyncLocalStorage<{
 }>();
 type Link = {
   connecting?: Client;
+  docker?: { failure?: McpDockerFailure };
   cancel?: AbortController;
   sameGrant?: () => boolean;
   generation?: string;
@@ -228,31 +232,44 @@ function validate(s: Server) {
       "MCP requires HTTPS or loopback",
     );
   } else {
-    assert(
-      allowed(s, [...keys, "command", "args", "env"]) &&
-        typeof s.command === "string" &&
-        isAbsolute(s.command) &&
-        !/[.](cmd|bat)$/i.test(s.command),
-    );
-    assert(
-      !s.args ||
-        (Array.isArray(s.args) && s.args.every((a) => typeof a === "string")),
-    );
-    assert(!s.env || (Array.isArray(s.env) && s.env.every(envName)));
+    if ("docker" in s) {
+      assert(allowed(s, [...keys, "docker"]));
+      validateDocker(s.docker);
+    } else {
+      assert(
+        allowed(s, [...keys, "command", "args", "env"]) &&
+          typeof s.command === "string" &&
+          isAbsolute(s.command) &&
+          !/[.](cmd|bat)$/i.test(s.command),
+      );
+      assert(
+        !s.args ||
+          (Array.isArray(s.args) && s.args.every((a) => typeof a === "string")),
+      );
+      assert(!s.env || (Array.isArray(s.env) && s.env.every(envName)));
+    }
+    const launch = "docker" in s ? s.docker : s;
     // Arguments are persisted in clear text and visible to process monitors.
     // Reject known credential forms before registration or spawning.
-    const values = (s.env ?? []).map(name => process.env[name]).filter(Boolean);
-    for (const arg of s.args ?? []) {
+    const values = ("command" in s ? s.env ?? [] : [])
+      .map((name) => process.env[name])
+      .filter(Boolean);
+    for (const arg of launch.args ?? []) {
       assert(
         !/^(?:--?|\/)(?:(?:access|refresh|auth)[_-]?)?(?:api[_-]?key|token|password|passwd|secret|authorization|client[_-]?secret)(?:[=:\s]|$)/i.test(arg) &&
         !/\b(?:basic|bearer)\s+\S|\b\w+:\/\/[^/\s@]+@/i.test(arg) &&
-        !values.some(value => value && (arg === value || (value.length >= 6 && arg.includes(value)))) &&
-        !(arg.length < 4096 && !/[\r\n]/.test(arg) && redact(arg) !== arg),
-        "Inline MCP credentials are not allowed. Use env with dedicated variables.",
+        !values.some(
+          (value) => value && (arg === value || (value.length >= 6 && arg.includes(value))),
+        ) &&
+        !(("docker" in s || (arg.length < 4096 && !/[\r\n]/.test(arg))) &&
+          redact(arg) !== arg),
+        "docker" in s
+          ? "Inline MCP credentials are not allowed. Docker servers cannot receive host environment variables."
+          : "Inline MCP credentials are not allowed. Use env with dedicated variables.",
       );
     }
     if (
-      [s.command, ...(s.args ?? [])].some((a) =>
+      [launch.command, ...(launch.args ?? [])].some((a) =>
         /chrome-devtools-mcp|playwright-mcp|@playwright\/mcp|--autoConnect|--browserUrl|--wsEndpoint|--user-data-dir/i.test(
           a,
         ),
@@ -301,6 +318,7 @@ async function transport(
     });
   }
   const { ManagedStdio } = await import("./stdio.js");
+  if ("docker" in s) return new ManagedStdio(s, check);
   return new ManagedStdio(
     {
       command: s.command,
@@ -673,9 +691,9 @@ export class Mcp implements Extension {
     if (this.retired.has(id) || (link && link.source !== config))
       return "configuration changed, reconnect";
     const failure = this.failures.get(id);
-    return !link && failure?.config === hash(config)
-      ? failure.reason
-      : "config valid";
+    if (!link && failure?.config === hash(config)) return failure.reason;
+    if (!link && "docker" in s) return "config valid, Docker not tested";
+    return "config valid";
   }
   private readonly binding?: WorkspaceBinding;
   private get projectKey() {
@@ -720,7 +738,8 @@ export class Mcp implements Extension {
     ) {
       // Neither re-granting trust nor signing in as another user can carry
       // an existing approval over to a different authority.
-      void this.disconnect(id).catch(() => {});
+      if (link.docker) this.retire(id);
+      else void this.disconnect(id).catch(() => {});
       return;
     }
     return link;
@@ -819,11 +838,14 @@ export class Mcp implements Extension {
     // drift is observed, retire even idle and pending approvals permanently.
     for (const [id, link] of this.links) {
       if (link.source === JSON.stringify(active[id])) continue;
-      const shutdown = this.disconnect(id);
-      this.retired.set(id, shutdown);
-      void shutdown.catch(() => {}); // disconnect/close will await it
+      this.retire(id);
     }
     return projectOnly ? project!.servers : active;
+  }
+  private retire(id: string) {
+    const shutdown = this.disconnect(id);
+    this.retired.set(id, shutdown);
+    void shutdown.catch(() => {}); // disconnect/close will await it
   }
   private check(id: string, source: string, signal?: AbortSignal) {
     this.scope.guard?.();
@@ -856,6 +878,13 @@ export class Mcp implements Extension {
     link?.browser?.close();
     if (link?.profile) await link.profile.close();
     await (link?.remote?.client ?? link?.connecting)?.close();
+    if (link?.docker?.failure) {
+      this.failures.set(id, {
+        config: hash(link.source),
+        reason: link.docker.failure.message,
+      });
+      throw link.docker.failure;
+    }
   }
   private async openProfile(id: string, server: Server, signal: AbortSignal) {
     const source = JSON.stringify(server);
@@ -1134,6 +1163,10 @@ export class Mcp implements Extension {
             return {
               id: name,
               kind: "url" in s ? "http" : "browser" in s ? "browser" : "stdio",
+              ...("docker" in s && {
+                isolation: "docker",
+                image: s.docker.image,
+              }),
               status: s.disabled
                 ? "disabled"
                 : this.denied.has(name)
@@ -1344,16 +1377,20 @@ export class Mcp implements Extension {
       await this.approve(
         "MCP " +
           id +
-          ("command" in server
-            ? " UNISOLATED trusted process, user files and network, working directory " +
-              this.home
-            : "browser" in server
-              ? typeof server.browser === "string"
-                ? " Local Chromium, fresh profile. Synthetic GET relay only. Not an OS network sandbox."
-                : " Local Chromium, fresh profile. Read listed static files from " +
-                  this.scope.project +
-                  " on each inspection. No dev-server process."
-              : " External network destination") +
+          ("docker" in server
+            ? " Docker stdio for " +
+              (this.scope.agent ?? "main") +
+              ", local pinned Linux image, no network, no host mounts or environment forwarding, read-only root, temporary /tmp, 10 minute limit."
+            : "command" in server
+              ? " UNISOLATED trusted process, user files and network, working directory " +
+                this.home
+              : "browser" in server
+                ? typeof server.browser === "string"
+                  ? " Local Chromium, fresh profile. Synthetic GET relay only. Not an OS network sandbox."
+                  : " Local Chromium, fresh profile. Read listed static files from " +
+                    this.scope.project +
+                    " on each inspection. No dev-server process."
+                : " External network destination") +
           ("browser" in server
             ? " Read and navigate. Additional browser permissions " +
               ([...browserPermissions(server.browserPermissions)].join(", ") ||
@@ -1445,12 +1482,22 @@ export class Mcp implements Extension {
         return "Bearer " + env(server.bearerEnv);
     };
     let closed = false;
+    if ("docker" in server) {
+      pending.docker = {};
+      client.onerror = (error) => {
+        if (error instanceof McpDockerFailure) pending.docker!.failure = error;
+      };
+    }
     client.onclose = () => {
       closed = true;
       if (this.links.get(id)?.remote?.client === client) {
         this.failures.set(id, {
           config: hash(source),
-          reason: "RPC unavailable, connection closed, reconnect",
+          reason:
+            pending.docker?.failure?.message ??
+            (pending.docker
+              ? "MCP Docker connection closed. Check the 10 minute lifetime and reconnect."
+              : "RPC unavailable, connection closed, reconnect"),
         });
         this.links.delete(id);
       }
@@ -1511,13 +1558,20 @@ export class Mcp implements Extension {
         source,
         secrets,
         cancel,
+        docker: pending.docker,
         sameGrant: pending.sameGrant,
       });
       this.failures.delete(id);
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
     } catch (e) {
       await client.close();
+      if (pending.docker?.failure) e = pending.docker.failure;
       if (e instanceof OAuthRequired) throw Error(e.message + " " + id);
+      if (e instanceof McpDockerFailure) {
+        if (this.links.get(id) === pending)
+          this.failures.set(id, { config: hash(source), reason: e.message });
+        throw e;
+      }
       if (e instanceof McpResponseFormat) {
         const reason = e.recovery(id);
         if (this.links.get(id) === pending)
@@ -1545,6 +1599,13 @@ export class Mcp implements Extension {
         )
       )
         throw Error(e.message.split(".")[0]);
+      if ("docker" in server) {
+        const reason =
+          "MCP Docker connection failed. Check the image command, /usr/bin/timeout and MCP stdio protocol.";
+        if (this.links.get(id) === pending)
+          this.failures.set(id, { config: hash(source), reason });
+        throw Error(reason);
+      }
       if (this.links.get(id) === pending)
         this.failures.set(id, {
           config: hash(source),

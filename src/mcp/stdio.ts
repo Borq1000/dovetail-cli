@@ -1,6 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { windowsJob } from "./windows-job.js";
+import {
+  prepareDocker,
+  dockerLifetimeMs,
+  type DockerServer,
+} from "./docker.js";
+import { McpDockerFailure } from "./errors.js";
 import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
   ReadBuffer,
@@ -50,23 +56,39 @@ export class ManagedStdio implements Transport {
   private started = false;
   private closing?: Promise<void>;
   private monitor?: NodeJS.Timeout;
+  private lifetime?: NodeJS.Timeout;
+  private prepared?: ReturnType<typeof prepareDocker>;
+  private received = 0;
   private input = new ReadBuffer({ maxBufferSize: 2 ** 20 });
 
   constructor(
-    private server: {
-      command: string;
-      args?: string[];
-      cwd: string;
-      env: Record<string, string>;
-    },
+    private server:
+      | { docker: DockerServer }
+      | {
+          command: string;
+          args?: string[];
+          cwd: string;
+          env: Record<string, string>;
+        },
     private check: () => void,
   ) {}
 
   async start() {
-    if (this.child || this.closing) throw Error("MCP transport already used");
+    if (this.child || this.closing || this.prepared)
+      throw Error("MCP transport already used");
+    const launch =
+      "docker" in this.server
+        ? await (this.prepared = prepareDocker(this.server.docker, () => {
+            if (this.closing) throw Error("MCP disconnected");
+            this.check();
+          }))
+        : this.server;
+    if (this.closing) throw Error("MCP disconnected");
     this.check();
-    const { command, args = [], cwd } = this.server;
-    const env = { ...getDefaultEnvironment(), ...this.server.env };
+    const { command, args = [], cwd } = launch;
+    const env = this.prepared
+      ? launch.env
+      : { ...getDefaultEnvironment(), ...launch.env };
     const job = windows ? windowsJob(command, args, cwd, env) : undefined;
     const child =
       job?.child ??
@@ -80,6 +102,8 @@ export class ManagedStdio implements Transport {
     this.child = child;
     const stop = () =>
       void this.close().catch((error) => this.onerror?.(error));
+    if (this.prepared)
+      this.lifetime = setTimeout(stop, dockerLifetimeMs).unref();
     const fail = (error: Error) => {
       if (this.closing) return;
       this.onerror?.(error);
@@ -104,6 +128,15 @@ export class ManagedStdio implements Transport {
     }
     child.stdout.on("data", (chunk: Buffer) => {
       if (this.closing) return;
+      if (
+        this.prepared &&
+        (this.received += chunk.byteLength) > 16 * 1024 * 1024
+      )
+        return fail(
+          new McpDockerFailure(
+            "MCP Docker stdout exceeded 16 MiB. Check the server before reconnecting.",
+          ),
+        );
       try {
         this.input.append(chunk);
         while (!this.closing) {
@@ -147,8 +180,30 @@ export class ManagedStdio implements Transport {
 
   private async shutdown() {
     clearInterval(this.monitor);
+    clearTimeout(this.lifetime);
     try {
-      if (this.child) await terminate(this.child);
+      try {
+        if (this.child) await terminate(this.child);
+      } finally {
+        // A disconnect can arrive during image inspection or docker create.
+        // Failed preparation performs its own cleanup before rejecting.
+        if (this.prepared) {
+          const prepared = await this.prepared.catch(() => undefined);
+          await prepared?.cleanup();
+        }
+      }
+    } catch (error) {
+      if (!this.prepared || !this.onerror) throw error;
+      // The SDK may close a failed initialization without awaiting close().
+      // Report through the client so disconnect can surface the same failure
+      // without creating an unhandled rejection in that background task.
+      this.onerror(
+        error instanceof McpDockerFailure
+          ? error
+          : new McpDockerFailure(
+              "MCP Docker cleanup unverified. Check the Docker CLI and daemon.",
+            ),
+      );
     } finally {
       this.child?.stdin?.destroy();
       this.child?.stdout?.destroy();

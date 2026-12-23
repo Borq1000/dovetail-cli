@@ -2,6 +2,10 @@
 // server error, abandoned response or timeout cannot prove non-execution.
 export class McpNotDispatched extends Error {}
 
+// Only local descriptions may reach the console. Docker errors can contain
+// the complete command, daemon diagnostics, environment and image metadata.
+export class McpDockerFailure extends Error {}
+
 // Keep diagnostics local. A response body, MIME parameter or schema error
 // can include credentials or untrusted instructions.
 export class McpResponseFormat extends Error {
