@@ -103,6 +103,9 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "F264 F270 interrupted settlement",
+    "F094 cancellation at final image",
+    "F094 cancelling an image after HTTP",
     "F264 F266 catalogue",
     "F265 per-model refusal",
     "I02 a loopback model replacing",
@@ -115,6 +118,7 @@ const mandatory = {
     "G08 partial provider totals",
   ],
   G09: [
+    "F003 a coordinator returns",
     "N07 provider process dies, retain the successful patch",
     "N07 provider process dies, retain the successful review",
     "I06 two real writers",

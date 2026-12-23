@@ -246,7 +246,10 @@ test(
                 ["reported", "reported", "reported"],
               );
               assert.match(snapshot[2].report.summary, /checked both modules/);
-            } else assert.match(result.content, /Verification failed/);
+            } else {
+              assert.equal(result.content, "Error: Integration verification failed. Inspect the local worker log.");
+              assert.doesNotMatch(result.content, /Pricing|Invoice|subtotal|node --test/);
+            }
             message = action("test", command);
           } else {
             assert(n <= 4);
@@ -448,7 +451,7 @@ test(
       "/team team",
       "/goal COORDINATOR_ONLY migrate pricing and invoice, preserve legacy clients",
     ]);
-    assert.match(first, /Verification failed/);
+    assert.match(first, /Integration verification failed/);
     const failed = state();
     assert.equal(failed.goal.state, "paused");
     assert.deepEqual(
