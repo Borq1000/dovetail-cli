@@ -1,10 +1,11 @@
 import type { Event } from "./context.js";
+import { revisedObservation } from "../core/context.js";
 
-export type FocusNote = {
+type Observation = { text: string; operatorRevised?: true; notice?: string };
+export type FocusNote = Observation & {
   seq: number;
   first: number;
   last: number;
-  text: string;
 };
 export type Selection = { keep?: string; exclude?: string };
 
@@ -43,7 +44,7 @@ export function parseCompact(arg: string): {
 // private tool arguments, receipts, memory, or native provider fields.
 export function observation(
   event: Pick<Event, "type" | "data">,
-): string | undefined {
+): Observation | undefined {
   const d = event.data;
   if (
     event.type !== "tool.result" ||
@@ -55,24 +56,25 @@ export function observation(
     !d.content
   )
     return;
+  let text = d.content;
   if (d.name === "read_file") {
     try {
       const read = JSON.parse(d.content);
-      if (typeof read?.content === "string") return read.content;
+      if (typeof read?.content === "string") text = read.content;
     } catch {
       // Older observations may hold plain text.
     }
   }
-  return d.content;
+  if (text) return { text, ...(d.operatorRevised ? revisedObservation : {}) };
 }
 
 export function sourcePreview(
-  rows: Iterable<{ seq: number; text: string }>,
+  rows: Iterable<Observation & { seq: number }>,
   query: string,
 ) {
-  const matches: { source: string; text: string }[] = [];
+  const matches: (Observation & { source: string })[] = [];
   const term = query.toLowerCase();
-  for (const { seq, text } of rows) {
+  for (const { seq, text, ...metadata } of rows) {
     for (const [index, line] of text.split(/\r\n?|\n/).entries()) {
       const offset = line.toLowerCase().indexOf(term);
       if (!line.trim() || offset < 0) continue;
@@ -80,6 +82,7 @@ export function sourcePreview(
       const start = Math.max(0, offset - 80);
       matches.push({
         source: seq + ":" + (index + 1),
+        ...metadata,
         text:
           (start ? "…" : "") +
           line.slice(start, start + 240) +
@@ -118,28 +121,31 @@ function fragments(value: string | undefined, lines: boolean): Fragment[] {
 export function selectNotes(
   prior: FocusNote[] | undefined,
   selection: Selection,
-  load: (seq: number) => string | undefined,
+  load: (seq: number) => Observation | undefined,
 ): FocusNote[] {
   const notes = [...(prior ?? [])];
   const exclude = new Set(
     fragments(selection.exclude, false).map((x) => x.seq),
   );
-  const cache = new Map<number, string[]>();
+  const cache = new Map<number, { rows: string[]; operatorRevised?: true }>();
   const source = (seq: number) => {
-    let rows = cache.get(seq);
-    if (!rows) {
-      const text = load(seq);
-      if (!text)
+    let entry = cache.get(seq);
+    if (!entry) {
+      const observation = load(seq);
+      if (!observation)
         throw Error("Unknown or protected source. Use /compact --sources");
-      rows = text.split(/\r\n?|\n/);
-      cache.set(seq, rows);
+      entry = {
+        rows: observation.text.split(/\r\n?|\n/),
+        operatorRevised: observation.operatorRevised,
+      };
+      cache.set(seq, entry);
     }
-    return rows;
+    return entry;
   };
   for (const seq of exclude) source(seq);
   for (const { seq, first, last } of fragments(selection.keep, true)) {
     if (exclude.has(seq)) continue;
-    const rows = source(seq);
+    const { rows, operatorRevised } = source(seq);
     const end = last ?? rows.length;
     if (end > rows.length) throw Error("Line outside selected observation");
     const text = rows.slice(first - 1, end).join("\n");
@@ -147,7 +153,13 @@ export function selectNotes(
     if (
       !notes.some((n) => n.seq === seq && n.first === first && n.last === end)
     )
-      notes.push({ seq, first, last: end, text });
+      notes.push({
+        seq,
+        first,
+        last: end,
+        text,
+        ...(operatorRevised ? revisedObservation : {}),
+      });
   }
   const selected = notes
     .filter((n) => !exclude.has(n.seq))

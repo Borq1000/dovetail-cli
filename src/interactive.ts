@@ -805,9 +805,7 @@ export async function interactive(o: Options) {
     let text = "",
       carry: Goal | undefined;
     if (original) {
-      const selectable = db
-        .events(s.id)
-        .filter((e) => e.type.startsWith("message."));
+      const selectable = db.visibleMessages(s.id);
       show(
         selectable
           .slice(-12)

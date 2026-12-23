@@ -25,7 +25,10 @@ type Message = {
   tool_call_id?: string;
 };
 
-test("F200 F071 folded results retain the amendment notice without attributing them to the proposed path", async () => {
+test("F200 F071 folded results retain the amendment notice without attributing them to the proposed path", async (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const { id } = db.create("demo", "build");
   const tool = {
     name: "mcp_lab__probe",
     description: "Synthetic probe",
@@ -38,7 +41,9 @@ test("F200 F071 folded results retain the amendment notice without attributing t
     signal: AbortSignal.timeout(10000),
     maxInputBytes: 8000,
     tools: [tool],
-    emit() {},
+    emit(type, data) {
+      if (type !== "text.delta") db.append(id, type, data);
+    },
     adapter: {
       async *generate(request) {
         const result = request.messages.find((m) => m.role === "tool");
@@ -61,7 +66,7 @@ test("F200 F071 folded results retain the amendment notice without attributing t
     async execute() {
       return {
         ok: true,
-        content: "output ".repeat(2000),
+        content: "replacement output\n" + "output ".repeat(2000),
         [revisedArguments]: { path: "private-replacement.txt" },
       };
     },
@@ -73,6 +78,21 @@ test("F200 F071 folded results retain the amendment notice without attributing t
   assert.equal(result.operatorRevised, true);
   assert.match(result.notice, /original action was not executed/);
   assert.doesNotMatch(feedback, /proposed\.txt|private-replacement\.txt/);
+  const source = db.events(id).find((e) => e.type === "tool.result")!.seq;
+  for (const packet of [db.context(id), db.fit(id, 8000).text]) {
+    assert.match(packet, /original action was not executed/);
+    assert.doesNotMatch(packet, /proposed\.txt|private-replacement\.txt/);
+  }
+  assert.match(
+    JSON.stringify(db.compactSources(id, "replacement")),
+    /operatorRevised/,
+  );
+  const first = db.compact(id, "", { keep: source + ":1" });
+  assert.match(first.text, /replacement output/);
+  for (const packet of [first.text, db.handoff(id)!.text]) {
+    assert.match(packet, /original action was not executed/);
+    assert.doesNotMatch(packet, /proposed\.txt|private-replacement\.txt/);
+  }
 });
 
 test("F200 G10 CLI folds six times in one turn, requires a fresh read and isolates handoff after six restarts", async (t) => {

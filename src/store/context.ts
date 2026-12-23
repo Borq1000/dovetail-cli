@@ -1,4 +1,5 @@
 import type { FocusNote } from "./focus.js";
+import { revisedObservation } from "../core/context.js";
 
 export interface Event {
   seq: number;
@@ -29,6 +30,7 @@ export interface Summary {
   highlights?: number[];
   focusNotes?: FocusNote[];
   denials?: Record<number, string>;
+  operatorRevisions?: Record<number, string>;
   next: string;
   sources: number[];
   text: string;
@@ -193,10 +195,19 @@ export function line(e: Event) {
     case "question":
       return e.type + " " + JSON.stringify(e.data);
     case "tool.result": {
-      const { name, ok, paths, check, content } = e.data;
+      const { name, ok, paths, check, content, denied, operatorRevised } =
+        e.data;
       return (
         "untrusted observation " +
-        JSON.stringify({ name, ok, paths, check, content })
+        JSON.stringify({
+          name,
+          ok,
+          paths,
+          check,
+          denied,
+          content,
+          ...(operatorRevised ? revisedObservation : {}),
+        })
       );
     }
     default:
@@ -251,6 +262,14 @@ export function trimLogs(events: Event[], prior?: Summary) {
   }
   return [prior?.text, ...lines.reverse()].filter(Boolean).join("\n");
 }
+
+function protectedResult(data: Event["data"]) {
+  return Boolean(data.check || data.paths?.length || !data.ok || data.denied);
+}
+function revisionNotice(data: Event["data"]) {
+  return String(data.name ?? "tool") + " • " + revisedObservation.notice;
+}
+
 export function summarize(
   events: Event[],
   focus: string,
@@ -259,7 +278,8 @@ export function summarize(
   notes = prior?.focusNotes ?? [],
 ): Summary {
   if (!events.length) throw Error("No new events");
-  if (!focus && notes.length && prior) focus = prior.focus;
+  if (!focus && prior && (notes.length || prior.focusNotes?.length))
+    focus = prior.focus;
   const baseline = render(events, prior);
   const summary: Summary = {
     version: (prior?.version ?? 0) + 1,
@@ -269,6 +289,9 @@ export function summarize(
     goal: prior?.goal ?? null,
     ...(notes.length ? { focusNotes: structuredClone(notes) } : {}),
     ...(prior?.denials ? { denials: { ...prior.denials } } : {}),
+    ...(prior?.operatorRevisions
+      ? { operatorRevisions: { ...prior.operatorRevisions } }
+      : {}),
     ...(prior?.handoff ? { handoff: prior.handoff } : {}),
     ...(prior?.initialObjective
       ? { initialObjective: prior.initialObjective }
@@ -354,7 +377,9 @@ export function summarize(
           summary.checks[d.check.command] = { ...d.check };
         }
         if (!d.ok) summary.next = String(d.content).slice(0, 320);
-        keep = Boolean(d.check || d.paths?.length || !d.ok || d.denied);
+        keep = protectedResult(d);
+        if (keep && d.operatorRevised)
+          (summary.operatorRevisions ??= {})[seq] = revisionNotice(d);
         break;
       case "state.changed":
         summary.next = d.state + " " + d.reason;
@@ -435,6 +460,8 @@ export function validateCoverage(
   for (const n of notes) expect(sources.has(n.seq));
   for (const [seq, name] of Object.entries(prior?.denials ?? {}))
     expect(copy.denials?.[Number(seq)] === name);
+  for (const [seq, notice] of Object.entries(prior?.operatorRevisions ?? {}))
+    expect(copy.operatorRevisions?.[Number(seq)] === notice);
   if (prior?.handoff) expect(copy.handoff === prior.handoff);
   if (prior?.initialObjective)
     expect(copy.initialObjective === prior.initialObjective);
@@ -465,6 +492,11 @@ export function validateCoverage(
     if (type === "tool.result" && data.denied)
       expect(
         sources.has(seq) && copy.denials?.[seq] === String(data.name ?? "tool"),
+      );
+    if (type === "tool.result" && data.operatorRevised && protectedResult(data))
+      expect(
+        sources.has(seq) &&
+          copy.operatorRevisions?.[seq] === revisionNotice(data),
       );
   }
 }

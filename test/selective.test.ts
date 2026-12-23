@@ -163,6 +163,26 @@ test("F202 six CLI compactions and restarts retain selected lines through approv
       /protected source/,
     );
     assert.equal(db.context(id), transferred);
+    // Both approved summaries and empty transfers start a fresh scope.
+    assert.deepEqual(db.visibleMessages(id), []);
+    const original = db.append(id, "message.user", { content: "LOCAL_SECRET" });
+    db.close();
+    cli(["/model demo"], ["empty", "yes"]);
+    db = new Store(root, home);
+    assert.equal(db.resume(id).profile, "demo");
+    assert.equal(db.context(id), "");
+    const current = db.append(id, "message.user", { content: "CURRENT_ONLY" });
+    db.close();
+    const invalid = cli(["/model local"], ["select " + original.seq]);
+    db = new Store(root, home);
+    assert.match(invalid, /Unknown message IDs/);
+    assert.doesNotMatch(invalid, /LOCAL_SECRET|Keep original data/);
+    assert.equal(db.resume(id).profile, "demo");
+    db.close();
+    cli(["/model local"], ["select " + current.seq, "yes"]);
+    db = new Store(root, home);
+    assert.equal(db.resume(id).profile, "local");
+    assert.equal(db.context(id), "context.reset CURRENT_ONLY");
     config.trust(false);
     db.close();
     const refusal = cli(["/compact --sources"]);
@@ -226,6 +246,40 @@ test("F202 bounded ranges, historical selection, explicit removal and automatic 
   assert.deepEqual(db.compactSources(id).matches, []);
 });
 
+test("F202 removing the last selected line and automatic compaction preserve the independent topic", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const { id } = db.create("demo");
+  db.append(id, "message.user", { content: "Import data" });
+  const decision = db.append(id, "decision", { choice: "CSV" });
+  const read = () =>
+    db.append(id, "tool.result", {
+      name: "read_file",
+      ok: true,
+      content: "REMOVE_THIS\n" + "x".repeat(8000),
+    });
+  const source = read().seq;
+  const first = db.compact(id, "CSV", { keep: source + ":1" });
+  assert.deepEqual(first.highlights, [decision.seq]);
+  // An unsuccessful change to the selection must not leave the synthetic
+  // context.focus event or replace a previously published summary.
+  const events = db.events(id);
+  assert.throws(
+    () => db.compact(id, "y".repeat(4096), { exclude: String(source) }),
+    /not reduce/,
+  );
+  assert.deepEqual(db.events(id), events);
+  assert.deepEqual(db.summary(id), first);
+  const next = db.compact(id, "", { exclude: String(source) });
+  assert.doesNotMatch(next.text, /REMOVE_THIS/);
+  assert.equal(next.focus, first.focus);
+  assert.deepEqual(next.highlights, first.highlights);
+  read();
+  assert.equal(db.fit(id, 2048).compacted, true);
+  assert.equal(db.summary(id)?.focus, first.focus);
+  assert.deepEqual(db.handoff(id)?.highlights, first.highlights);
+});
+
 test("F202 mandatory sources, failed checks and private records cannot be removed or selected", (t) => {
   const db = new Store(".", ":memory:");
   t.after(() => db.close());
@@ -250,6 +304,8 @@ test("F202 mandatory sources, failed checks and private records cannot be remove
       content: "changed",
     }),
     db.append(id, "tool.result", {
+      name: "test",
+      operatorRevised: true,
       ok: false,
       check: { command: "npm test", exitCode: 1, summary: "FAIL" },
       content: "failure",
@@ -270,6 +326,10 @@ test("F202 mandatory sources, failed checks and private records cannot be remove
   assert.doesNotMatch(first.text, /PRIVATE/);
   assert.match(first.text, /FAIL/);
   assert.deepEqual(first.denials, { "5": "push" });
+  assert.match(
+    first.operatorRevisions?.[7] ?? "",
+    /test .*original action was not executed/,
+  );
   const events = [
     db.append(id, "state.changed", { state: "paused", reason: "later" }),
     db.append(id, "tool.result", {
@@ -306,10 +366,15 @@ test("F202 mandatory sources, failed checks and private records cannot be remove
   assert.deepEqual(db.summary(id), first);
   const second = db.compact(id);
   assert.deepEqual(second.denials, first.denials);
+  assert.deepEqual(second.operatorRevisions, first.operatorRevisions);
   assert.match(second.text, /retain user/);
   assert.match(second.text, /retain proposal/);
   assert.match(second.text, /retain decision/);
-  for (const lost of [{ focusNotes: [] }, { denials: {} }]) {
+  for (const lost of [
+    { focusNotes: [] },
+    { denials: {} },
+    { operatorRevisions: {} },
+  ]) {
     const tampered = { ...second, ...lost };
     updateSummary(tampered);
     assert.throws(

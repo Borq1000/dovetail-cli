@@ -248,11 +248,7 @@ export class Store {
       this.assertResolved();
       const session = this.get(id, true);
       this.assertIdle(id);
-      const messages = this.events(id, Number(session.reset)).filter(
-        (e) =>
-          e.seq <= until &&
-          ["message.user", "message.assistant"].includes(e.type),
-      );
+      const messages = this.visibleMessages(id).filter((e) => e.seq <= until);
       if (!Number.isSafeInteger(until) || messages.at(-1)?.seq !== until)
         throw Error("Choose a visible message sequence from /history");
       const next = this.insert(String(session.profile), "plan", id);
@@ -692,6 +688,13 @@ export class Store {
       .all(id, afterSeq)
       .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
   }
+  // Local history can span profiles. A fresh handoff or rewind may only use
+  // individual messages from the current side of the transfer boundary.
+  visibleMessages(id: string) {
+    return this.events(id, Number(this.get(id).reset)).filter(
+      (e) => e.type === "message.user" || e.type === "message.assistant",
+    );
+  }
   transfer(
     id: string,
     profile: string,
@@ -816,12 +819,15 @@ export class Store {
     updateSummary(preview, { through: preview.to });
     return preview;
   }
-  private noteText(data: unknown) {
-    const text = observation({
+  private noteSource(data: unknown) {
+    const source = observation({
       type: "tool.result",
       data: JSON.parse(String(data)),
     });
-    return text ? (JSON.parse(this.encode(text)) as string) : undefined;
+    if (source) {
+      source.text = JSON.parse(this.encode(source.text));
+      return source;
+    }
   }
   private *observations(id: string) {
     this.display?.fence();
@@ -830,8 +836,8 @@ export class Store {
       "SELECT seq,data FROM events WHERE session=? AND seq>? AND type='tool.result' ORDER BY seq DESC",
     );
     for (const row of rows.iterate(id, reset)) {
-      const text = this.noteText(row.data);
-      if (text) yield { seq: Number(row.seq), text };
+      const source = this.noteSource(row.data);
+      if (source) yield { seq: Number(row.seq), ...source };
     }
   }
   compactSources(id: string, query = "") {
@@ -850,7 +856,7 @@ export class Store {
         );
         notes = selectNotes(notes, selection, (seq) => {
           const event = row.get(id, reset, seq);
-          return event && this.noteText(event.data);
+          return event && this.noteSource(event.data);
         });
         // Removing notes need not wait for another turn. Keep a distinct
         // version without overwriting the previous summary or its sources.
@@ -907,11 +913,12 @@ export class Store {
       if (Buffer.byteLength(trimmed) < originalBytes) text = trimmed;
       if (Buffer.byteLength(text) >= availableBytes * 0.8) {
         try {
-          const candidate = summarize(events, "", prior);
+          const focus = prior?.focus ?? "";
+          const candidate = summarize(events, focus, prior);
           if (Buffer.byteLength(candidate.text) < Buffer.byteLength(text)) {
             text =
               Buffer.byteLength(candidate.text) <= availableBytes
-                ? this.compact(id).text
+                ? this.compact(id, focus).text
                 : candidate.text;
             compacted = true;
           }

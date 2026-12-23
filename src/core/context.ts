@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import type { ModelRequest } from "../providers/index.js";
 
+export const revisedObservation = {
+  operatorRevised: true,
+  notice:
+    "Operator changed arguments. The original action was not executed. This result applies only to the replacement.",
+} as const;
+
 // Keep indices stable for the egress approval cursor. Never alter native
 // continuation packets or split a call from its result. Only the transmitted
 // copy is reduced. The original observation stays available in session history.

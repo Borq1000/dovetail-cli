@@ -3,7 +3,7 @@ import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
 import { evaluate, type Evaluation } from "../obligations.js";
 import { Ajv } from "ajv";
-import { compactTurn } from "./context.js";
+import { compactTurn, revisedObservation } from "./context.js";
 import { requestsRegressionTest, TestChanges } from "./regression.js";
 import type {
   Call,
@@ -772,13 +772,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           content: JSON.stringify({
             untrusted: true,
             ok: result.ok,
-            ...(revised
-              ? {
-                  operatorRevised: true,
-                  notice:
-                    "Operator changed arguments. The original action was not executed. This result applies only to the replacement.",
-                }
-              : {}),
+            ...(revised ? revisedObservation : {}),
             content: clipped,
           }),
         });
