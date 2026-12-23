@@ -1,10 +1,10 @@
 {
   "F016": [
-    "Частично",
-    "src/tui/dashboard.ts, src/runtime/team.ts",
-    "test/dashboard-tree.test.ts, test/dashboard_conpty.py, docs/dashboard-qa.md",
-    "ConPTY с 36 действующими каналами, отдельный запуск двух HTTP-профилей, 65 каналов с постраничным обходом.",
-    "Состояния двух каналов с разным временем завершения проверены отдельно от проверки двух профилей."
+    "Полностью",
+    "src/interactive.ts, src/tui/dashboard.ts, src/runtime/team.ts",
+    "test/roster_conpty.py, test/dashboard-tree.test.ts, docs/team-pty43.md",
+    "ConPTY и SQLite показали 2/3, 1/3 и 0/3 активных. После завершения первого уточнение получил только второй. Исправлен счётчик живых исполнителей.",
+    "Два локальных HTTP-профиля с заданными ответами. Качество модели не оценивается."
   ],
   "F017": [
     "Полностью",
@@ -14,18 +14,18 @@
     "В ConPTY используются события Team в одном процессе."
   ],
   "F018": [
-    "Частично",
+    "Полностью",
     "src/tui/dashboard.ts, src/runtime/team.ts",
-    "test/dashboard-tree.test.ts, test/dashboard_conpty.py, docs/dashboard-qa.md",
-    "Прокрутка длинной задачи, точный адресат, замена попытки при неизменном ID, отметка сокращения после 6001 строки.",
-    "Не все переходы между назначениями одной доски проверены с реальной моделью."
+    "test/roster_conpty.py, test/dashboard-tree.test.ts, docs/team-pty43.md",
+    "В двух карточках проверены полные задачи длиной 615 символов. Назначение A сменилось с architect на reviewer. B сохранил роль researcher и задание.",
+    "Два локальных HTTP-профиля с заданными ответами. Качество модели не оценивается."
   ],
   "F019": [
-    "Частично",
+    "Полностью",
     "src/tui/dashboard.ts, src/runtime/team.ts",
-    "test/dashboard-tree.test.ts, test/dashboard_conpty.py, docs/dashboard-qa.md",
-    "Клавиатура переключает пары left/model-alpha и right/model-beta. Проверены обновление модели и смена попытки без переноса чужой карточки.",
-    "Смена модели в панели воспроизводится событием ui.model. Реальные HTTP-профили проверены отдельно."
+    "test/roster_conpty.py, test/dashboard-tree.test.ts, docs/team-pty43.md",
+    "Панель, HTTP и журнал согласованы для west/alpha-v1, east/beta-v2. После переназначения A показан lead/planner. Переключение сохранило B.",
+    "Два локальных HTTP-профиля с заданными ответами. Качество модели не оценивается."
   ],
   "F020": [
     "Полностью",
@@ -161,11 +161,11 @@
     "После перезапуска терминала нужна новая попытка"
   ],
   "F039": [
-    "Частично",
-    "Команда /agent ID stop прерывает отдельный AbortSignal через Channel.stop",
-    "test/mailbox.test.ts",
-    "Остановка a не прервала b, отмена родителя прервала ожидающий b",
-    "Полное завершение дерева процессов конкретного инструмента этим тестом не подтверждается"
+    "Полностью",
+    "src/tui/index.ts Terminal.answer, src/runtime/team.ts Channel.stop",
+    "test/stop_conpty.py, test/tui.test.ts, docs/stop-pty43.md",
+    "ConPTY rich и plain, код 130, проверены три уровня PID и удаление контейнера, завершение клиента Docker. Запрос согласования соседа сохранился. Его тест дал код 0.",
+    "Windows и локальный Docker. Аварийный выход CLI и произвольная команда на хосте за рамками опыта."
   ],
   "F040": [
     "Частично",

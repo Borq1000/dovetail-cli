@@ -30,7 +30,7 @@
 `/symbol name` | Объявления в исходном коде | Find declarations | —
 `/references name \| file:line:column` | Ссылки на символ | Find syntax occurrences or binding references | —
 `/definition file:line:column` | Определение символа | Resolve definition | —
-`/document file [key]` | Чтение документа | Inspect a document | —
+`/document file [--member path] [key]` | Чтение документа | Inspect a document | —
 `/voice [status\|[ru\|en] [file path.wav]]` | Голосовой черновик с подтверждением | Review a local voice draft | →
 `/context` | Состав и размер запроса | Inspect context and size | —
 `/editor [text]` | Многострочный редактор | Edit a multiline prompt | →
