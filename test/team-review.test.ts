@@ -379,3 +379,51 @@ test("finishing a parent leaves no dispatchable orphan", (t) => {
   assert.equal(worker.signal.aborted, true);
   assert.throws(() => team.send("worker", "too late"), /recipient/);
 });
+
+test("seed 53166: forty dependency graphs keep ownership and exact-once reports across board reloads", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  let state = 53166,
+    reports = 0;
+  const random = () =>
+    (state = (state * 1664525 + 1013904223) >>> 0) / 4294967296;
+  for (let n = 0; n < 40; n++) {
+    const id = db.create("demo").id;
+    let board = new Board(db, id);
+    const entries = Array.from({ length: 12 }, (_, i) =>
+      entry(
+        "a" + i,
+        Array.from({ length: i }, (_, p) => "a" + p).filter(
+          () => random() < 0.22,
+        ),
+        ["src/x" + Math.floor(random() * 6)],
+      ),
+    );
+    board.plan(entries);
+    const seen = new Set<string>();
+    for (let j = 0; j < 20; j++) {
+      const width = 1 + Math.floor(random() * 3);
+      const batch = board.claim(width);
+      if (!batch.length) break;
+      assert(batch.length <= width);
+      const owners = new Set<string>();
+      for (const job of batch) {
+        assert(job.after.every((key) => seen.has(key)));
+        assert(!seen.has(job.key));
+        assert(!owners.has(job.paths[0]));
+        owners.add(job.paths[0]);
+      }
+      for (const job of batch) {
+        board.report(job, done);
+        seen.add(job.key);
+        reports++;
+      }
+      if (random() < 0.4) board = new Board(db, id);
+    }
+    assert.equal(seen.size, 12, "stranded tasks on graph " + n);
+    assert(
+      board.list().every((job) => job.state === "reported" && job.tries === 1),
+    );
+  }
+  assert.equal(reports, 480);
+});
