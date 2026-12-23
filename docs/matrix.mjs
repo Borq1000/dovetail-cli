@@ -2,7 +2,7 @@ import fs from "node:fs";
 const lines = fs.readFileSync("mds/task.md", "utf8").split(/\r?\n/);
 const status = JSON.parse(fs.readFileSync("docs/evidence.json", "utf8"));
 let out =
-  "# Dovetail Code • состояние проекта\n\nЕдинственное ТЗ — [редакция 1.0](mds/task.md). Исходное состояние — только этот файл, без Git и исходников. Среда Windows, PowerShell, Node 22.16 и локальный Node 24.24, Docker Desktop. Выпуск 1.0 не подтверждён.\n\nДля продолжения см. [план](ROADMAP.md), [проверки](TEST_REPORT.md) и [ограничения](KNOWN_ISSUES.md). Обновлять docs/evidence.json и запускать node docs/matrix.mjs. Состояния verified, simulated, blocked и pending относятся к указанным проверкам. Дата, среда, команды и следующие действия — в TEST_REPORT.md и ROADMAP.md. Номер указывает на полный текст условия, включая все части абзаца.\n";
+  "# Dovetail Code • состояние проекта\n\n[Вторая итерация](ITERATION_2_STATUS.md) и [309 дополнительных проверок](FEATURE_MATRIX_V2.md) ведутся отдельно. Ниже сохранены исходные доказательства для [первой редакции](mds/task.md) до аудита 91d0886. Исходное состояние — только этот файл, без Git и исходников. Среда Windows, PowerShell, Node 22.16 и локальный Node 24.24, Docker Desktop. Выпуск 1.0 не подтверждён.\n\nДля продолжения см. [план](ROADMAP.md), [проверки](TEST_REPORT.md) и [ограничения](KNOWN_ISSUES.md). Обновлять docs/evidence.json и запускать node docs/matrix.mjs. Состояния verified, simulated, blocked и pending относятся к указанным проверкам. Дата, среда, команды и следующие действия — в TEST_REPORT.md и ROADMAP.md. Номер указывает на полный текст условия, включая все части абзаца.\n";
 let code = false;
 for (let [i, line] of lines.entries()) {
   if (line.startsWith("```")) code = !code;

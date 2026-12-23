@@ -78,10 +78,10 @@
   ],
   "F012": [
     "Частично",
-    "src/runner.ts control и src/runtime/board.ts scope",
-    "test/orchestration.e2e.ts, test/team-review.test.ts",
-    "Назначенные агенты не имеют team_plan и team_run. У отменённого родителя нет живых детей",
-    "Глубина фиксирована одним поколением, конфигурации произвольной иерархии нет"
+    "src/runtime/hierarchy.ts, src/runtime/board.ts, src/interactive.ts",
+    "test/hierarchy.test.ts, test/hierarchy.e2e.ts",
+    "Вложенные консультации до 3 уровней в CLI, шесть сценариев с отказом, отменой, квотой и вмешательством",
+    "Глубина больше 1 разрешена явной командой. Только чтение, один профиль, одна активная ветка"
   ],
   "F013": [
     "Частично",

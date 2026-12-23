@@ -1,10 +1,10 @@
 {
   "F133": [
     "Полностью",
-    "src/extensions/manage.ts author, Broker.effect и журнал файлов",
-    "test/extensions-v2.test.ts F133, F133–140",
-    "Исправлено на 7cd4e84 + ff56c2e. Обе области созданы и изменены. Отказ, конкурентная запись, запрет hook и отзыв прав блокируют замену.",
-    "Поддерживается ограниченный Markdown до 64 КиБ. Проверка редактора через функцию обратного вызова."
+    "src/extensions/manage.ts, Broker.effect, запуск редактора",
+    "test/extensions-v2.test.ts, test/flow-restart.e2e.ts, docs/matrix-qa.md",
+    "После 7f5037e по две операции личных и проектных Skills. Запрет protected и незавершённый эффект блокируют личную правку",
+    "Личная операция не отдаёт данные проектному hook. Редактор задаёт тестовый адаптер"
   ],
   "F134": [
     "Частично",
@@ -16,7 +16,7 @@
   "F135": [
     "Полностью",
     "src/interactive.ts dispatch и src/extensions/index.ts template",
-    "test/extensions.test.ts, test/extensions-v2.test.ts F133–138",
+    "test/flow-restart.e2e.ts, test/extensions.test.ts, docs/matrix-qa.md",
     "При совпадении имён нужно указать источник. Подмена ссылки в момент подтверждения отклонена.",
     "Содержимое передаётся как данные после разрешения, поддерживается ограниченный синтаксис."
   ],
@@ -163,22 +163,22 @@
   "F192": [
     "Полностью",
     "src/store/memory.ts Knowledge.add, list, pin, context",
-    "test/continuity.test.ts R04 eight memory scopes",
-    "Глобальная запись доступна между проектами. После изменения текста разрешение на передачу сброшено.",
+    "test/continuity.test.ts R04 eight memory scopes, test/memory-handoff.e2e.ts",
+    "Глобальная запись доступна между проектами. После изменения текста разрешение на передачу сброшено. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Автоматической отправки провайдерам нет. Требуется явное закрепление для адресата."
   ],
   "F193": [
     "Полностью",
     "Knowledge.add, edit и memorySchema в src/store/memory.ts",
-    "test/continuity.test.ts R04 v3 и eight memory scopes",
-    "Миграция переносит запись один раз, без выдачи адресатам. Проверены разделение проектов и удаление.",
+    "test/continuity.test.ts R04 v3 и eight memory scopes, test/memory-handoff.e2e.ts",
+    "Миграция переносит запись один раз, без выдачи адресатам. Проверены разделение проектов и удаление. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Привязка к корню рабочей копии."
   ],
   "F194": [
     "Полностью",
     "Knowledge.list, context, Store.context",
-    "test/continuity.test.ts R04 и test/store.test.ts A16",
-    "Записи ограничены сессией, история не попадает в новую сессию после очистки.",
+    "test/continuity.test.ts R04 и test/store.test.ts A16, test/memory-handoff.e2e.ts",
+    "Записи ограничены сессией, история не попадает в новую сессию после очистки. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Смена сессии не переносит автоматически разрешения памяти."
   ],
   "F195": [
@@ -212,8 +212,8 @@
   "F199": [
     "Полностью",
     "src/store/index.ts Store.fit, trimLogs и Store.compact",
-    "test/continuity.test.ts G06, test/store.test.ts fit, docs/audit/memory-probe.mjs",
-    "Свыше порога 80 процентов выполнено сокращение 10246 до 351 байта. Переполнение возвращается явно.",
+    "test/continuity.test.ts G06, test/store.test.ts fit, docs/audit/memory-probe.mjs, test/memory-handoff.e2e.ts",
+    "Свыше порога 80 процентов выполнено сокращение 10246 до 351 байта. Переполнение возвращается явно. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Порог по входным байтам истории, размер окна в токенах зависит от профиля."
   ],
   "F200": [
@@ -226,8 +226,8 @@
   "F201": [
     "Полностью",
     "src/interactive.ts dispatch и Store.compact",
-    "test/store.test.ts A15, test/continuity.test.ts G06",
-    "При неудачной попытке сохранена предыдущая версия. После перезапуска доступна сводка.",
+    "test/store.test.ts A15, test/continuity.test.ts G06, test/memory-handoff.e2e.ts",
+    "При неудачной попытке сохранена предыдущая версия. После перезапуска доступна сводка. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Требуется цель и фактическое уменьшение объёма."
   ],
   "F202": [
@@ -240,8 +240,8 @@
   "F203": [
     "Полностью",
     "src/store/context.ts summarize, validateCoverage и initialObjective",
-    "test/continuity.test.ts G06, test/handoff.e2e.ts A03",
-    "Сохранены исходная цель и пользовательские ограничения. При изменении цели старое ограничение перестаёт быть активным.",
+    "test/continuity.test.ts G06, test/handoff.e2e.ts A03, test/memory-handoff.e2e.ts",
+    "Сохранены исходная цель и пользовательские ограничения. При изменении цели старое ограничение перестаёт быть активным. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Требуется фиксация новой цели событием goal.updated."
   ],
   "F204": [
@@ -254,8 +254,8 @@
   "F205": [
     "Полностью",
     "src/store/context.ts summarize, projectChecks и experiments",
-    "test/continuity.test.ts G06, docs/audit/memory-probe.mjs",
-    "Сохранены 6 успешных и 6 неудачных контрольных результатов. Предыдущие результаты отмечены устаревшими.",
+    "test/continuity.test.ts G06, docs/audit/memory-probe.mjs, test/memory-handoff.e2e.ts",
+    "Сохранены 6 успешных и 6 неудачных контрольных результатов. Предыдущие результаты отмечены устаревшими. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Хранятся структурированные проверки, полный технический вывод остаётся в журнале."
   ],
   "F206": [
@@ -268,8 +268,8 @@
   "F207": [
     "Полностью",
     "Store.compact и validateCoverage проверяют ссылки на события и сериализованные факты",
-    "test/continuity.test.ts G06 N05, docs/audit/memory-probe.mjs",
-    "Шесть циклов с открытием базы заново. Сохранены все шесть решений, альтернатив, причин, шагов и экспериментов каждого вида.",
+    "test/continuity.test.ts G06 N05, docs/audit/memory-probe.mjs, test/memory-handoff.e2e.ts",
+    "Шесть циклов с открытием базы заново. Сохранены все шесть решений, альтернатив, причин, шагов и экспериментов каждого вида. N05 с передачей и 12 перезапусками, см. docs/memory-handoff.md.",
     "Сводка выросла с 877 до 3212 байт. При невозможности сокращения сохраняется предыдущая версия."
   ],
   "F208": [
@@ -331,8 +331,8 @@
   "F216": [
     "Полностью",
     "src/store/index.ts Store.search и Store.resume",
-    "test/sessions-v2.test.ts archive и message content search",
-    "Архивная сессия найдена по содержимому сообщения и открыта по ID.",
+    "test/sessions-v2.test.ts, test/flow-restart.e2e.ts, docs/matrix-qa.md",
+    "Точный Windows-путь найден ровно один раз, ключ JSON не дал ложного совпадения. Два проекта и повторный запуск CLI",
     "Линейный поиск по сообщениям, решениям и метаданным текущего проекта."
   ],
   "F217": [
@@ -359,8 +359,8 @@
   "F220": [
     "Полностью",
     "src/store/index.ts Store.archive, list, resume и dispatch /archive",
-    "test/sessions-v2.test.ts archive",
-    "Архив исключён из --last и доступен по ID и содержимому.",
+    "test/flow-restart.e2e.ts, docs/matrix-qa.md",
+    "После перезапуска CLI сохранены статус в /status, архив в списке, открытие по ID и исключение из --last",
     "Архивирование не удаляет историю и данные расходов."
   ],
   "F221": [

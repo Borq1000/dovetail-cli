@@ -23,7 +23,7 @@
   "F294": [
     "Частично",
     "src/interactive.ts /checkpoint и /rewind, src/store/index.ts",
-    "test/acceptance.e2e.ts, test/commands.e2e.ts",
+    "docs/matrix-qa.md, test/tools.test.ts, test/sessions-v2.test.ts, test/commands.e2e.ts",
     "A16 возврат к сохранённым состояниям и продолжение в CLI",
     "Откат разговора отличается от восстановления файлов и внешних эффектов"
   ],

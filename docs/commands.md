@@ -81,7 +81,7 @@
 `/mail [ID message]` | Доставка инструкций | Send or inspect queued instructions | —
 `/jobs [list\|lost\|log ID\|stop ID\|input ID]` | Управление процессами | Inspect or stop background processes | —
 `/background [command args...]` | Активные задачи и запуск в Docker | Active tasks or isolated command | —
-`/team [single\|auto\|review\|team] [roster]` | Стратегия делегирования | Delegation strategy | —
+`/team [single\|auto\|review\|team] [roster] [--depth 1\|2\|3]` | Стратегия делегирования | Delegation strategy | —
 `/board [run\|retry KEY ROLE TEXT\|discard]` | Граф задач | Task graph | —
 `/roster [list\|get\|create\|edit\|clone\|team\|import\|export]` | Специалисты и команды | Specialists and teams | —
 `/agents` | Роли и исполнители | Show roles and agents | —

@@ -30,8 +30,8 @@
   "F079": [
     "Полностью",
     "interactive.dispatch /profile favorite и /models favorites",
-    "provider-contracts.e2e",
-    "Флаг favorite записан в профиль, список не вызвал API",
+    "test/cost-qa.e2e.ts, docs/matrix-qa.md, docs/cost-qa.md",
+    "Избранное сохраняется между процессами, два профиля, параллельная запись изменений",
     "Избранное относится к профилю, включая модель"
   ],
   "F080": [
@@ -366,22 +366,22 @@
   "F269": [
     "Частично",
     "interactive /usage и Store.usage",
-    "provider-contracts.e2e, store.test A18",
+    "docs/matrix-qa.md, test/cost-qa.e2e.ts, test/provider-contracts.e2e.ts",
     "Стоимость и токены показаны, пропуски отмечаются null",
     "Группировки вынесены в /stats, данные кабинета отсутствуют"
   ],
   "F270": [
     "Полностью",
     "interactive /cost, Store.reconcileCharge и acknowledgeOverrun",
-    "store.test A18, provider-contracts.test G08",
-    "Неизвестный резерв сверяется один раз, подтверждение превышения не возвращает деньги",
+    "test/cost_conpty.py, test/cost-qa.e2e.ts, docs/cost-qa.md",
+    "ConPTY, 4 резерва, одна ручная сверка 260 микроденежных единиц. После сетевого обрыва резерв остался",
     "Нужна внешняя квитанция пользователя"
   ],
   "F271": [
     "Полностью",
     "interactive /limits, limits и lastLimits",
-    "commands.e2e, provider-contracts.test G07",
-    "Восстановлены локальные параметры и проверена изоляция последних метрик",
+    "test/cost_conpty.py, test/cost-qa.e2e.ts, test/commands.e2e.ts",
+    "Локальные ограничения, два процесса и повтор после отказа. До второй передачи резерв освобождён, после прерывания второго запроса удержан",
     "Сведения поставщика отображаются только при наличии"
   ],
   "F272": [
