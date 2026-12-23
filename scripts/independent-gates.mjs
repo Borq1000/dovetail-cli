@@ -1,0 +1,208 @@
+// Replays focused regression suites and the real two-worker ConPTY scenario.
+// The eleven old diagnostic probes intentionally assert several old defects.
+// Their contents are checked against the baseline. Their failures do not count as passes.
+import { run } from "node:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+process.chdir(root);
+const git = (...args) =>
+  execFileSync("git", args, { encoding: "utf8", windowsHide: true });
+const probes = readdirSync("docs/audit")
+  .filter((f) => /-probe\.(?:mjs|py)$/.test(f))
+  .sort();
+assert.equal(probes.length, 11);
+const normalize = (s) => s.replaceAll("\r\n", "\n");
+for (const name of probes) {
+  const path = "docs/audit/" + name;
+  assert.equal(
+    normalize(readFileSync(path, "utf8")) ===
+      normalize(git("show", "91d0886:" + path)),
+    true,
+    "Changed baseline probe " + name,
+  );
+}
+
+const mandatory = {
+  G01: [
+    "G01/G06 re-trusting a replacement",
+    "G01 already-open handles",
+    "G01 revalidate grant at undo/redo",
+    "G01/G09 workers honor revocation",
+  ],
+  G02: [
+    "G02 custom denies indirect",
+    "G02 same disposable Docker fixture",
+    "G02 an ask read",
+  ],
+  G03: [
+    "G03 unrelated smoke never creates",
+    "G03 unconnected smoke output",
+    "G03 accepting an exact artifact",
+    "G03 manual approval",
+  ],
+  G04: [
+    "G04 durable mailbox survives",
+    "G04 newer instructions have priority across pending approval • write",
+    "G04 newer instructions have priority across pending approval • transmit",
+    "G04 superseding a coordinator",
+  ],
+  G05: [
+    "G05 unknown effect survives",
+    "G05 workspace effects survive",
+    "G05 a pending effect in any project session",
+  ],
+  G06: [
+    "G06 N05 six compactions",
+    "G06 a too-large auto compact",
+    "G01/G06 re-trusting a replacement",
+  ],
+  G07: [
+    "G07 discovered capabilities affect",
+    "G07 effort and sampling",
+    "G07 G08 CLI strict refusal",
+  ],
+  G08: [
+    "G08 settlement must keep overage",
+    "G08 enforce actual dispatch budget",
+    "I05 G08 a persisted strict ceiling",
+    "G08 partial provider totals",
+  ],
+  G09: [
+    "G09 candidate failures",
+    "G01/G09 workers honor revocation",
+    "G09 A22/A18 blocked host tests",
+  ],
+  G10: [
+    "G10 replace_text binds",
+    "G10 apply_patch binds",
+    "G10 local reads, forged hashes",
+    "G10 ordered patch tracks",
+  ],
+  G11: [
+    "G11 MCP typed results",
+    "G11 unknown browser RPC endpoint",
+    "G11 model contract runs inspect",
+    "G11 loopback relay strips",
+  ],
+};
+const suites = [
+  "access",
+  "authority",
+  "browser-loop",
+  "completion-budget",
+  "continuity",
+  "developer-tools",
+  "gates-priority",
+  "mailbox",
+  "mcp-v2",
+  "obligations",
+  "parallel",
+  "project-identity",
+  "provider-consistency",
+  "provider-contracts",
+  "retention-v2",
+  "retry-budget",
+  "strict-cost",
+  "team-review",
+  "vision",
+]
+  .map((f) => f + ".test")
+  .concat(
+    ["orchestration", "provider-contracts", "worker-protection", "workers"].map(
+      (f) => f + ".e2e",
+    ),
+  );
+const report = {
+  version: 1,
+  head: git("rev-parse", "HEAD").trim(),
+  node: process.version,
+  platform: process.platform,
+  baselineProbesUnchanged: probes,
+  started: new Date().toISOString(),
+  failures: [],
+  blocked: [],
+  tests: [],
+  gates: {},
+};
+for (const name of [
+  "DOVETAIL_WORKER_TEST_IMAGE",
+  "DOVETAIL_TEST_PYTHON_IMAGE",
+  "DOVETAIL_CHROME_MCP",
+]) {
+  if (!process.env[name]) report.blocked.push(name);
+}
+if (process.platform !== "win32")
+  report.blocked.push("Windows ConPTY required");
+if (process.env.DOVETAIL_SANDBOX_IMAGE || process.env.DOVETAIL_SANDBOX_RUNTIME)
+  report.blocked.push(
+    "Unset global sandbox image and runtime for negative controls",
+  );
+if (report.blocked.length) {
+  console.log(JSON.stringify(report, null, 2));
+  process.exit(2);
+}
+const before = Date.now();
+execFileSync(
+  process.execPath,
+  ["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
+  { windowsHide: true, stdio: ["ignore", "inherit", "inherit"] },
+);
+const files = suites.map((n) => join(root, "dist/test", n + ".js"));
+for (const file of files) assert(statSync(file).isFile(), file);
+for await (const event of run({ files, concurrency: 1, timeout: 180000 })) {
+  const { data } = event;
+  if (event.type === "test:fail")
+    report.failures.push({
+      name: data.name,
+      error: String(data.details.error).slice(0, 480),
+    });
+  if (event.type === "test:pass") {
+    if (data.skip || data.todo) report.blocked.push(data.name);
+    else report.tests.push(data.name);
+  }
+}
+for (const [id, prefixes] of Object.entries(mandatory)) {
+  report.gates[id] = prefixes.filter(
+    (p) => !report.tests.some((n) => n.startsWith(p)),
+  );
+}
+try {
+  const output = execFileSync(
+    "python",
+    ["-X", "utf8", "scripts/team-conpty.py"],
+    {
+      timeout: 180000,
+      windowsHide: true,
+      encoding: "utf8",
+      env: { ...process.env, DOVETAIL_TEST_DASHBOARD: "1" },
+    },
+  );
+  const detail = JSON.parse(output.trim().split(/\r?\n/).at(-1));
+  report.conpty = detail;
+  assert.deepEqual(detail.profilesStarted, ["left", "right"]);
+  assert.equal(detail.requests, 6);
+  assert.equal(detail.steeringInRequests, 4);
+  assert.equal(detail.steeringInHistory, 1);
+  assert.equal(detail.parentWorkerResults, 1);
+  assert.equal(detail.resultsContainingSample, 0);
+  assert(detail.liveInspector && detail.previewBoth);
+} catch (error) {
+  report.failures.push({
+    name: "G04 ConPTY",
+    error: String(error).slice(0, 480),
+  });
+  report.gates.G04.push("ConPTY");
+}
+report.elapsedMs = Date.now() - before;
+report.passed = report.tests.length;
+report.ok =
+  !report.failures.length &&
+  !report.blocked.length &&
+  Object.values(report.gates).every((x) => !x.length);
+console.log(JSON.stringify(report, null, 2));
+if (!report.ok) process.exitCode = 1;
