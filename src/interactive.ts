@@ -2759,6 +2759,7 @@ export async function interactive(o: Options) {
           show({
             costMicros: db.reconcileCharge(id, key, actual, c.clean(evidence)),
           });
+          team.refreshCharges();
         }
         show(db.charges(id));
         break;

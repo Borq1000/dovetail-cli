@@ -1932,6 +1932,29 @@ export class Store {
       return cost;
     });
   }
+  // Team cards are scoped to this session, not the entire linked budget.
+  // Keep credentials, tariff sources and reconciliation notes out of the view.
+  teamCharges(id: string, pendingOnly = false) {
+    this.get(id);
+    return this.db
+      .prepare(`SELECT profile, actual, cost, currency, reserved,
+        json_extract(meta,'$.agentId') AS agent,
+        json_extract(meta,'$.attemptId') AS attempt,
+        json_extract(meta,'$.rejected') AS rejected
+        FROM ledger WHERE session=? ${pendingOnly ? "AND finished IS NULL" : ""}
+        ORDER BY rowid`)
+      .all(id)
+      .map((row) => ({
+        agent: String(row.agent),
+        attempt: String(row.attempt),
+        profile: String(row.profile),
+        currency: row.currency === null ? undefined : String(row.currency),
+        reserved: row.reserved === null ? null : Number(row.reserved),
+        cost: row.cost === null ? undefined : Number(row.cost),
+        rejected: !!row.rejected,
+        actual: JSON.parse(String(row.actual)) as Usage | null,
+      }));
+  }
   charges(id: string) {
     this.get(id);
     return this.db

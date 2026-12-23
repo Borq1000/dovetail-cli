@@ -32,6 +32,7 @@ export type BoardMember = ContextMetrics & {
   output?: number;
   costMicros?: number;
   currency?: string;
+  holds?: { amount: number | null; currency?: string }[];
   unknownUsage?: boolean;
   events: Entry[];
 };
@@ -135,18 +136,27 @@ function wrap(text: string, columns: number, max = 6001) {
   out.push({ text: clean.slice(start), start });
   return out;
 }
+function money(micros: number, currency?: string) {
+  if (!Number.isSafeInteger(micros) || micros < 0) return "?";
+  const digits = String(micros).padStart(7, "0");
+  return (
+    "≈" + digits.slice(0, -6) + "." + digits.slice(-6) + " " + (currency ?? "")
+  );
+}
 export function usageLabel(
   m: Pick<
     BoardMember,
     "input" | "output" | "costMicros" | "currency" | "unknownUsage"
   >,
 ) {
-  const tokens = m.input === undefined ? "?" : m.input + "↑ " + m.output + "↓";
+  const missing = m.unknownUsage ? " + ?" : "";
+  const tokens =
+    m.input === undefined ? "?" : m.input + "↑ " + m.output + "↓" + missing;
   const cost =
     m.costMicros === undefined
       ? "?"
-      : "≈" + (m.costMicros / 1000000).toFixed(6) + " " + (m.currency ?? "");
-  return tokens + " · " + cost + (m.unknownUsage ? " + ?" : "");
+      : money(m.costMicros, m.currency) + missing;
+  return tokens + " · " + cost;
 }
 export function contextLabel(m: ContextMetrics, short = false) {
   if (m.size === undefined) return "?";
@@ -457,6 +467,11 @@ export class Dashboard {
         ...(m.problem ? ["! " + m.problem] : []),
         (en ? "Task " : "Задача ") + m.task,
         (m.tool ?? "—") + " · " + m.requests + " API · " + usageLabel(m),
+        ...(m.holds ?? []).map(
+          ({ amount, currency }) =>
+            (en ? "Held " : "Резерв ") +
+            (amount === null ? "?" : money(amount, currency)),
+        ),
         ...(m.input !== undefined || m.unknownUsage
           ? [
               (en ? "Cache " : "Кэш ") +

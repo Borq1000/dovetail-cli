@@ -46,6 +46,39 @@ type Member = ContextMetrics & {
 };
 type Notify = (value: unknown) => void;
 
+function addUsage(member: Member, data: Record<string, unknown>) {
+  const first = member.input === undefined;
+  member.lastPromptInput = Number(data.input);
+  member.lastPromptOutput = Number(data.output);
+  for (const key of ["cached", "cacheWrite", "reasoning"] as const) {
+    const reported = data[key];
+    const prior = member[key];
+    member[key] =
+      typeof reported === "number" && prior !== null
+        ? (prior ?? 0) + reported
+        : null;
+  }
+  member.input = (member.input ?? 0) + Number(data.input);
+  member.output = (member.output ?? 0) + Number(data.output);
+  if (
+    typeof data.cost === "number" &&
+    typeof data.currency === "string" &&
+    (first || member.currency === data.currency)
+  ) {
+    member.costMicros = (member.costMicros ?? 0) + data.cost;
+    member.currency = data.currency;
+  } else {
+    // Never present a partial or mixed-currency sum as the attempt total.
+    member.costMicros = member.currency = undefined;
+  }
+}
+
+function missingUsage(member: Member) {
+  member.unknownUsage = true;
+  member.cached = member.cacheWrite = member.reasoning = null;
+  member.lastPromptInput = member.lastPromptOutput = null;
+}
+
 // Older member events also stored verification details in the problem
 // field. Reapply the display policy on restore without changing the log.
 function verificationProblem(state: string, reason: string) {
@@ -110,6 +143,7 @@ export class Team {
       decisions: this.awaiting(),
       members: members.map((m) => ({
         ...m,
+        holds: this.holds.get(this.members.get(m.id)!),
         active: this.active.has(m.id),
         events: this.activity.get(m.id) ?? [],
       })),
@@ -117,6 +151,10 @@ export class Team {
   }
   private messages = new Map<string, Envelope>();
   private members = new Map<string, Member>();
+  private holds = new Map<
+    Member,
+    { amount: number | null; currency?: string }[]
+  >();
   private observed = new Map<string, number>();
   readonly active = new Map<string, Channel>();
   focus = "main";
@@ -173,6 +211,56 @@ export class Team {
         // Reopening never resumes that process.
         entry.tool = undefined;
       }
+    if (this.members.size) this.refreshCharges();
+  }
+  // Settlement can commit before the metrics event, and /cost reconcile
+  // closes an unknown charge outside the worker. On recovery, replay usage
+  // once in request order. Keep the rendering path free of ledger queries.
+  refreshCharges(pendingOnly = false) {
+    const rows = this.db.teamCharges(this.session, pendingOnly);
+    this.holds.clear();
+    const attempts = new Map<Member, typeof rows>();
+    for (const row of rows) {
+      const m = this.members.get(row.agent);
+      if (!m || m.attempt !== row.attempt || m.profile !== row.profile)
+        continue;
+      if (!row.actual) {
+        const holds = this.holds.get(m) ?? [];
+        const prior = holds.find((h) => h.currency === row.currency);
+        if (prior)
+          prior.amount =
+            prior.amount === null || row.reserved === null
+              ? null
+              : prior.amount + row.reserved;
+        else holds.push({ amount: row.reserved, currency: row.currency });
+        this.holds.set(m, holds);
+      }
+      if (!pendingOnly) {
+        const charges = attempts.get(m) ?? [];
+        charges.push(row);
+        attempts.set(m, charges);
+      }
+    }
+    for (const [member, charges] of attempts) {
+      // Older ledgers may lack attempt attribution. Don't replace a more
+      // complete historical checkpoint with a subset of its requests.
+      if (charges.length < member.requests) continue;
+      member.requests = charges.length;
+      member.input = member.output = member.costMicros = undefined;
+      member.cached = member.cacheWrite = member.reasoning = undefined;
+      member.unknownUsage = member.currency = undefined;
+      for (const row of charges) {
+        if (row.rejected) {
+          member.lastPromptInput = member.lastPromptOutput = null;
+        } else if (row.actual) {
+          addUsage(member, {
+            ...row.actual,
+            cost: row.cost,
+            currency: row.currency,
+          });
+        } else missingUsage(member);
+      }
+    }
   }
   // A board reassignment commits before the replacement worker starts. The
   // previous role's log must disappear even if the new launch is refused.
@@ -518,29 +606,13 @@ export class Team {
     if (type === "text.delta" || this.active.get(member.id)?.member !== member)
       return;
     if (type === "ui.usage") {
-      member.lastPromptInput = Number(data.input);
-      member.lastPromptOutput = Number(data.output);
-      for (const key of ["cached", "cacheWrite", "reasoning"] as const) {
-        const reported = data[key];
-        const prior = member[key];
-        member[key] =
-          typeof reported === "number" && prior !== null
-            ? (prior ?? 0) + reported
-            : null;
-      }
-      member.input = (member.input ?? 0) + Number(data.input);
-      member.output = (member.output ?? 0) + Number(data.output);
-      if (typeof data.cost === "number") {
-        member.costMicros = (member.costMicros ?? 0) + data.cost;
-        member.currency = String(data.currency);
-      }
+      addUsage(member, data);
+      this.refreshCharges(true);
       this.metrics(member);
       return;
     }
     if (type === "usage.unknown") {
-      member.unknownUsage = true;
-      member.cached = member.cacheWrite = member.reasoning = null;
-      member.lastPromptInput = member.lastPromptOutput = null;
+      missingUsage(member);
       this.metrics(member);
     }
     if (type === "ui.model") {
@@ -584,6 +656,7 @@ export class Team {
       ).slice(0, 250);
     if (type === "tool.result" && data.ok === true) member.problem = undefined;
     if (type === "request.reserved") {
+      this.refreshCharges(true);
       member.requests++;
       member.size = Number(data.size);
       member.turnBytes =
@@ -662,6 +735,8 @@ export class Team {
     }
     if (member.ended) {
       this.active.delete(member.id);
+      // A refused dispatch settles locally without a provider usage event.
+      if (this.holds.has(member)) this.refreshCharges(true);
       if (member.id !== "main") this.onFinish?.(member.id, member.state);
     }
   }
