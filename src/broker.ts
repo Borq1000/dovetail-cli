@@ -1,3 +1,4 @@
+import { PermissionAttempt, type Relay } from "./security/permission-audit.js";
 import { assessRisk } from "./security/risk.js";
 import { denialKey } from "./security/denials.js";
 import { FileDenied, fileToolAllowed } from "./security/file-rules.js";
@@ -134,6 +135,8 @@ function effectOf(name: string): Effect {
 
 export class Broker {
   files: FileTools;
+  relayPermission?: Relay;
+  auditAgent = "main";
   extension?: Extension;
   approveExtension?: Approval;
   approveFile?: Approval;
@@ -295,11 +298,11 @@ export class Broker {
     args: unknown,
     run: (operationId: string) => Promise<T>,
     ambiguous: boolean | "mcp" | (() => boolean) = false,
+    op = randomUUID(),
   ) {
     if (this.files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
     if (!this.config.trusted) fail("Trust revoked", 3);
-    const op = randomUUID();
     this.db.begin(this.id, op, args);
     let result: T;
     try {
@@ -338,6 +341,12 @@ export class Broker {
     let status = "error";
     try {
       for (let attempt = 0; ; attempt++) {
+        const audit = new PermissionAttempt(this.db, this.id, {
+          attempt, ...(this.auditAgent !== "main" ? {agent: this.auditAgent} : {}), mode, permission: this.permission,
+          effect: effectOf(call.name), name: call.name,
+          request: hash(JSON.stringify([call.name, call.arguments])),
+        }, this.relayPermission);
+        let outcome = "error", reason: string | undefined;
         try {
           const result = await this.executeChecked(
             call,
@@ -346,17 +355,22 @@ export class Broker {
             waiting,
             requireIsolation,
             stillRequested,
-            attempt,
+            attempt, audit,
           );
           status = result.ok ? "ok" : result.denied ? "denied" : "failed";
+          outcome = status;
+          reason = result.processDenial;
           if (attempt && !result.denied)
             result[revisedArguments] = call.arguments;
           return result;
         } catch (error) {
           if (!(error instanceof Revision)) throw error;
+          outcome = "revised";
           error.recheck();
           call = error.next;
           requireIsolation ||= error.sandbox;
+        } finally {
+          audit.finish(outcome, signal, reason);
         }
       }
     } finally {
@@ -375,6 +389,7 @@ export class Broker {
     requireIsolation: boolean,
     stillRequested: (() => boolean) | undefined,
     attempt: number,
+    audit: PermissionAttempt,
   ): Promise<Result> {
     // Do not let an async consent callback substitute different arguments.
     call = structuredClone(call);
@@ -416,8 +431,8 @@ export class Broker {
         attempt,
         request: operation,
       };
-      this.db.append(this.id, "permission.decision", receipt);
-      this.onProjectDenial?.(receipt);
+      const saved = audit.decision({ ...receipt, source: "project-deny", scope: "project" });
+      this.onProjectDenial?.(saved);
       return true;
     };
     const commands = launching ? config.processRules : undefined;
@@ -447,7 +462,12 @@ export class Broker {
       (!writing || ruleSnapshot === JSON.stringify(config.fileRules)) &&
       (!launching || processSnapshot === JSON.stringify(config.processRules)) &&
       extension === this.extension;
-    const current = () => (!stillRequested || stillRequested()) && authorized();
+    const current = () => {
+      if (stillRequested && !stillRequested()) return false;
+      if (authorized()) return true;
+      audit.revoked = true;
+      return false;
+    };
     const requireCurrent = () => {
       signal.throwIfAborted();
       if (!current()) fail("Permission changed or trust revoked", 3);
@@ -465,6 +485,13 @@ export class Broker {
       custom: config.settings.custom,
     });
     let request: GrantRequest | undefined;
+    const beforeStart = () => {
+      try { request?.beforeStart?.(); }
+      catch (error) {
+        audit.revoked = true;
+        throw error;
+      }
+    };
     const check = async (
       effect: Effect,
       detail = "",
@@ -481,8 +508,7 @@ export class Broker {
         rule === "deny" ||
         (rule === "allow" && name !== "start_pty" && !attempt)
       ) {
-        if (risk)
-          this.db.append(this.id, "permission.decision", {
+        audit.decision({
             name,
             effect,
             decision: rule,
@@ -490,7 +516,9 @@ export class Broker {
             risk,
             attempt,
             request: hash(JSON.stringify([name, a])),
-          });
+            source: permission === "custom" ? "custom" : "policy",
+            sandbox,
+          }, !!risk);
         return rule === "allow";
       }
       waiting();
@@ -572,11 +600,20 @@ export class Broker {
           guard();
           return config.denials.save(name, operation);
         },
-      );
+      ).catch((error) => {
+        audit.revoked = !authorized();
+        audit.decision({
+          source: "prompt", scope: "once", ...request?.audit, effect,
+          decision: audit.revoked ? "revoked" : signal.aborted ? "cancelled" : "incomplete",
+          approved: false, request: hash(preview),
+        }, false);
+        throw error;
+      });
       if (blocked()) return false;
       const update = edit?.update;
       const eligible = current() && !signal.aborted;
-      this.db.append(this.id, "permission.decision", {
+      audit.decision({
+        source: "prompt", scope: "once", ...request?.audit, sandbox,
         effect,
         name,
         attempt,
@@ -616,7 +653,7 @@ export class Broker {
         !this.gitRouteAvailable(name) ||
         (name === "git_push_local" && authorize(policy("external")) === "deny"))
     ) {
-      this.db.append(this.id, "permission.decision", {
+      audit.decision({
         name,
         effect,
         decision: "deny",
@@ -633,8 +670,7 @@ export class Broker {
       fileBlocked ||
       commandBlocked
     ) {
-      if (permission === "auto" || fileBlocked || commandBlocked)
-        this.db.append(this.id, "permission.decision", {
+      audit.decision({
           name,
           effect,
           decision: "deny",
@@ -650,7 +686,7 @@ export class Broker {
               : commandBlocked
                 ? "processRules"
                 : undefined,
-        });
+        }, permission === "auto" || fileBlocked || commandBlocked);
       if (commandBlocked)
         return {
           ...denied,
@@ -771,7 +807,7 @@ export class Broker {
             guard();
             return { ok: true, content: verified.apply(guard) };
           },
-          true,
+          true, audit.id,
         );
       };
       return name === "git_push_local" && config.delegated
@@ -784,7 +820,7 @@ export class Broker {
         patch = files.prepare(name, a, true);
       } catch (error) {
         if (!(error instanceof FileDenied)) throw error;
-        this.db.append(this.id, "permission.decision", {
+        audit.decision({
           name,
           effect,
           decision: "deny",
@@ -811,10 +847,11 @@ export class Broker {
         { name, paths: patch.paths, patch: hash(patch.diff) },
         async () => {
           guard();
-          request?.beforeStart?.();
+          beforeStart();
           guard();
           return { ok: true, paths: patch.paths, content: patch.apply() };
         },
+        false, audit.id,
       );
     }
     if (name === httpTool.name || name === webSearch.name) {
@@ -834,7 +871,7 @@ export class Broker {
         const content = name === webSearch.name ? parseSearch(raw) : raw;
         guard();
         return { ok: true, content: config.clean(content) };
-      });
+      }, false, audit.id);
     }
     const background = name === "start_process" || name === "start_pty";
     if (launching) {
@@ -904,11 +941,11 @@ export class Broker {
             current,
             guard,
             inputs,
-            request?.beforeStart,
+            request?.beforeStart && beforeStart,
             name === "start_pty",
           );
           return { ok: true, content: JSON.stringify(info) };
-        });
+        }, false, audit.id);
       }
       // The isolated executor always checks beforeStart after preparing
       // its copy and before spawning Docker. A refusal up to that point
@@ -939,7 +976,7 @@ export class Broker {
             guard,
             inputs,
             () => {
-              request?.beforeStart?.();
+              beforeStart();
               guard();
               dispatchPossible = true;
             },
@@ -977,7 +1014,7 @@ export class Broker {
               : undefined,
           };
         },
-        () => dispatchPossible,
+        () => dispatchPossible, audit.id,
       );
     }
     if (external && (await check("external", "MCP • external side effects"))) {
@@ -991,7 +1028,10 @@ export class Broker {
           if (blocked()) throw new McpNotDispatched(denied.content);
           const content = await extension!.call(call, signal, () => {
             signal.throwIfAborted();
-            if (!authorized()) fail("Permission changed or trust revoked", 3);
+            if (!authorized()) {
+              audit.revoked = true;
+              fail("Permission changed or trust revoked", 3);
+            }
             // The MCP client knows whether the request is still queued or
             // the response was confirmed. A new denial supersedes consent,
             // just like new mail. It cannot undo an effect already performed.
@@ -1010,7 +1050,7 @@ export class Broker {
                 : config.clean(content),
           };
         },
-        "mcp",
+        "mcp", audit.id,
       ).catch((error) => {
         // Only a local pre-dispatch receipt can turn this into a refusal.
         // Never hide ambiguous transport or journal failures.

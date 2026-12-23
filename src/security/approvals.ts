@@ -8,6 +8,7 @@ import type { ProcessSpec, SandboxInputs } from "./process.js";
 export type GrantRequest = {
   // Hash of normalized arguments, effective permissions, mode, root, active
   // trust generation, environment, sandbox image and limits. Never store argv.
+  audit?: { rule: string; scope: Scope; source: "grant-save" | "grant-use" };
   action: string;
   name: string;
   inputs?: SandboxInputs;

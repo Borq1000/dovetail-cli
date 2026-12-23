@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Config } from "../src/config.js";
+import { Store } from "../src/store/index.js";
 
 const cases = {
   workspace: "F051 /delegate build routes one inherited delete decision to the parent and keeps the checkout until selection",
@@ -180,7 +181,7 @@ function checkDeletion(t: TestContext, scenario: keyof typeof cases) {
       pathToFileURL(shim).href,
       fileURLToPath(new URL("../src/cli.js", import.meta.url)),
       "--plain",
-      ...(scenario === "revoke" ? [] : ["--ephemeral"]),
+      ...(scenario === "pipe" || scenario === "workspace" ? ["--ephemeral"] : []),
       "--max-steps",
       "3",
     ],
@@ -190,4 +191,25 @@ function checkDeletion(t: TestContext, scenario: keyof typeof cases) {
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /worker-delete-confirmed/);
   assert.equal(readFileSync(join(root, "fixture.txt"), "utf8"), "synthetic");
+  if (scenario === "pipe" || scenario === "workspace") return;
+  // F074. Read the parent's durable history after CLI exit and checkout disposal.
+  const store = new Store(root, home);
+  try {
+    const history = store.approvalHistory(store.list()[0].id);
+    assert.doesNotMatch(JSON.stringify(history), /synthetic|fixture\.txt/);
+    const rows = history.items.filter((item) => "operationId" in item);
+    const read = rows.find((row) => row.name === "read_file");
+    const change = rows.find((row) => row.name === "delete_file");
+    assert.ok(read && change, JSON.stringify(rows));
+    assert.equal(read.agent, change.agent);
+    assert.ok(change.agent && change.agent !== "main" && change.batch);
+    assert.equal(read.source, "policy");
+    assert.equal(read.outcome, "ok");
+    assert.notEqual(change.operationId, read.operationId);
+    assert.equal(change.source, "prompt");
+    assert.equal(change.scope, "once");
+    assert.equal(change.revoked, scenario === "revoke");
+    assert.equal(change.decision, scenario === "revoke" ? "revoked" : scenario === "allow" ? "approved" : "refused");
+    assert.equal(change.outcome, scenario === "revoke" ? "error" : scenario === "allow" ? "ok" : "denied");
+  } finally { store.close(); }
 }

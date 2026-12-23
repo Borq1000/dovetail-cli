@@ -42,7 +42,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "approvals",
-    "[list|history|revoke ID|all|unblock ID]",
+    "[list|history [before-sequence]|revoke ID|all|unblock ID]",
     "Просмотр и отзыв правил",
     "Manage grants and project denials",
   ],

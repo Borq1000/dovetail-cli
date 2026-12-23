@@ -853,6 +853,50 @@ export class Store {
       .prepare("SELECT data FROM events WHERE session=? AND type='provider.http' ORDER BY seq")
       .all(id).map((r)=>({data:JSON.parse(String(r.data))}));
   }
+  // A sequence cursor stays stable when another participant appends a receipt.
+  // Never deserialize a session transcript or return arbitrary event payloads.
+  approvalHistory(id: string, before = Number.MAX_SAFE_INTEGER) {
+    this.display?.fence();
+    this.get(id);
+    if (!Number.isSafeInteger(before) || before < 1)
+      throw Error("Use /approvals history [before-sequence]");
+    const rows = this.db.prepare(`
+      SELECT seq,time,type,data FROM events WHERE session=? AND seq<? AND type IN (
+        'permission.decision','permission.automatic','permission.worker',
+        'permission.rule','runtime.approval','extension.review'
+      ) ORDER BY seq DESC LIMIT 26`).all(id, before);
+    const more = rows.length > 25;
+    if (more) rows.pop();
+    const results = new Map<string, {outcome: string; revoked: boolean}>();
+    if (rows.length) {
+      const cursor = Number(rows.at(-1)!.seq);
+      for (const result of this.db.prepare(`
+        SELECT turnId,data FROM events WHERE session=? AND seq>?
+        AND type='permission.outcome'
+        AND turnId IN (SELECT json_extract(data, '$.operationId') FROM events
+          WHERE session=? AND seq>=? AND seq<? AND type IN
+          ('permission.decision','permission.automatic','permission.worker'))`)
+        .all(id, cursor, id, cursor, before)) {
+        const {outcome, revoked} = JSON.parse(String(result.data));
+        results.set(String(result.turnId), {outcome, revoked});
+      }
+    }
+    const items = rows.reverse().map(({seq,time,type,data: raw}) => {
+      const data = JSON.parse(String(raw));
+      if (type === "extension.review") {
+        const {kind, source, digest, decision, stage} = data;
+        return {seq, time, kind, source, digest, decision, stage};
+      }
+      const {agent,batch,operation,operationId,name,effect,approved,decision,
+        attempt,reason,rule,risk,request,mode,permission,scope,source,sandbox,count} = data;
+      const result = results.get(operationId);
+      return {seq,time,agent: agent ?? (operationId ? "main" : undefined),batch,operation,operationId,name,effect,approved,decision,
+        attempt,reason,rule,risk,request,mode,permission,scope,source,sandbox,count,
+        outcome: result?.outcome ?? (operationId ? "unknown" : undefined),
+        revoked: result?.revoked};
+    });
+    return {items, earlier: more ? "/approvals history " + items[0]!.seq : undefined};
+  }
   events(id: string, afterSeq = 0): Event[] {
     this.display?.fence();
     this.get(id);

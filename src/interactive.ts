@@ -1968,56 +1968,30 @@ export async function interactive(o: Options) {
       case "approvals":
         if (first === "history") {
           trusted();
-          show(
-            db
-              .events(id)
-              .filter(
-                (e) =>
-                  e.type === "permission.decision" ||
-                  e.type === "runtime.approval" ||
-                  e.type === "extension.review",
-              )
-              .slice(-100)
-              .map(({ seq, time, type, data }) =>
-                type === "extension.review"
-                  ? {
-                      seq,
-                      time,
-                      kind: data.kind,
-                      source: data.source,
-                      digest: data.digest,
-                      decision: data.decision,
-                      stage: data.stage,
-                    }
-                  : {
-                      seq,
-                      time,
-                      agent: data.agent,
-                      batch: data.batch,
-                      operation: data.operation,
-                      name: data.name,
-                      effect: data.effect,
-                      approved: data.approved,
-                      decision: data.decision,
-                      attempt: data.attempt,
-                      reason: data.reason,
-                      rule: data.rule,
-                      risk: data.risk,
-                      request: data.request,
-                    },
-              ),
-          );
+          if (rest && !/^[1-9]\d*$/.test(rest))
+            fail("Use /approvals history [before-sequence]");
+          show(db.approvalHistory(id, rest ? Number(rest) : undefined));
           break;
         }
         if (first === "unblock") {
           trusted();
           writer();
           if (!rest || rest === "all") fail("Use /approvals unblock <id>");
-          show({ unblocked: c.denials.unblock(rest) });
+          const unblocked = c.denials.unblock(rest);
+          if (unblocked) record("permission.rule", {
+            agent: "main", decision: "unblock", rule: rest,
+            source: "operator", scope: "project",
+          });
+          show({ unblocked });
         } else if (first === "revoke") {
           writer();
-          show({ revoked: grants.revoke(rest) });
+          const revoked = grants.revoke(rest);
           if (rest === "all") approvals.clear();
+          if (revoked || rest === "all") record("permission.rule", {
+            agent: "main", decision: "revoke", rule: rest,
+            source: "operator", count: revoked,
+          });
+          show({ revoked });
         } else if (!arg || first === "list") {
           show({
             rules: grants.list(c.trustVersion),
@@ -3850,6 +3824,9 @@ export async function interactive(o: Options) {
               async () => false,
               workerPermission,
             );
+            worker.auditAgent = agentId;
+            worker.relayPermission = (type, receipt, operationId) =>
+              db.append(s.id, type, { ...receipt, batch, agent: agentId }, operationId);
             worker.onProjectDenial = (receipt) =>
               record("permission.decision", { ...receipt, batch, agent: agentId });
             if (mode === "build" && child.gitPolicy()) {
@@ -4202,6 +4179,7 @@ export async function interactive(o: Options) {
             async () => false,
             workerPermission,
           );
+          integration.auditAgent = "integration";
           integration.approveProcess = (message, _s, _r, _e, deny) =>
             approve(message, undefined, undefined, undefined, deny, "main", "Integration check");
           record("worker.verifying", {
@@ -4267,6 +4245,7 @@ export async function interactive(o: Options) {
       if (transferred) {
         phase = "checkout";
         const final = new Broker(c, db, s.id, async () => false, workerPermission);
+        final.auditAgent = "checkout";
         final.approveProcess = (message, _s, _r, _e, deny) =>
           approve(message, undefined, undefined, undefined, deny, "main", "Checkout check");
         await replay(
