@@ -1,0 +1,408 @@
+{
+  "F075": [
+    "Частично",
+    "interactive.connect, presets.custom, parseProfiles",
+    "providers.test A25, handoff.e2e",
+    "Внешняя фабрика и профиль совместимого Chat работают в тестах",
+    "Полный ввод новой записи через /connect на этой ревизии отдельно не проверялся"
+  ],
+  "F076": [
+    "Частично",
+    "providers/index.registerAdapter",
+    "providers.test A25",
+    "Фабрика plain-test меняет поведение запроса в процессе",
+    "Нет устанавливаемого стороннего адаптера CLI"
+  ],
+  "F077": [
+    "Частично",
+    "providers/index.list, interactive.catalog и switchProfile",
+    "provider-contracts.test G07, handoff.e2e",
+    "Обнаружена модель fixture, смена профиля проходит отдельно",
+    "Для ID из каталога требуется профиль"
+  ],
+  "F078": [
+    "Частично",
+    "Config.save, parseProfiles и interactive.connect",
+    "provider-contracts.e2e",
+    "Повторное чтение profiles.json подтверждает сохранённые настройки профиля",
+    "В CLI теста исходный профиль подготовил контроллер"
+  ],
+  "F079": [
+    "Полностью",
+    "interactive.dispatch /profile favorite и /models favorites",
+    "provider-contracts.e2e",
+    "Флаг favorite записан в профиль, список не вызвал API",
+    "Избранное относится к профилю, включая модель"
+  ],
+  "F080": [
+    "Полностью",
+    "interactive.switchProfile, Store.transfer",
+    "handoff.e2e A03",
+    "Смена отдельного получателя с согласованием проверена на локальных адресатах",
+    "Проверен локальный контракт"
+  ],
+  "F081": [
+    "Частично",
+    "interactive.switchProfile, ensureFits и Store.transfer",
+    "handoff.e2e A03 и regression.test A04",
+    "Переданы утверждённые цели, слишком малое окно отклонено",
+    "Нет доказательства сохранности всей семантики при каждом переносе"
+  ],
+  "F082": [
+    "Частично",
+    "interactive.workers, маршруты ролей, run",
+    "workers.e2e",
+    "Разные профили исполнителей и ревьюера с общей базой",
+    "Совместная платная работа у нескольких поставщиков отложена"
+  ],
+  "F083": [
+    "Частично",
+    "run, capabilityReport, worker accounting",
+    "provider-contracts.test G07 и workers.e2e",
+    "У разных профилей разные пределы и атрибуция обращений",
+    "Настройка каждого параметра исполнителя и наследование требуют отдельного сквозного теста"
+  ],
+  "F084": [
+    "Частично",
+    "providers/capabilities.capabilityReport, cacheModels, observedProbe",
+    "provider-contracts.test G07 и provider-consistency.test",
+    "На loopback tools=no и окно 2048 применены к фактическому запросу",
+    "Кэш в памяти, свойства не всех API доступны автоматически"
+  ],
+  "F085": [
+    "Частично",
+    "validateControls, prepare, interactive /effort",
+    "provider-contracts.e2e и provider-consistency.test",
+    "Сохранено medium, несовместимый effort из каталога блокирует вызов",
+    "Нужна достоверная шкала для каждой модели"
+  ],
+  "F086": [
+    "Частично",
+    "validateControls и prepare для Ollama и Z.ai",
+    "provider-contracts.test G07",
+    "В сообщении Ollama проверено think=high",
+    "Нет живого подтверждения, булевые параметры Z.ai не испытаны сквозным тестом"
+  ],
+  "F087": [
+    "Частично",
+    "defaultOutput, requestedOutput, prepare",
+    "provider-contracts.test G07, providers.ledger.test",
+    "При окне 2048 резерв и запрос ограничены 512, в пробе лимит 100 применён",
+    "Фактические пределы внешних моделей не измерены"
+  ],
+  "F088": [
+    "Частично",
+    "contextLimit, windowOf и ensureFits",
+    "provider-contracts.test G07, handoff.e2e",
+    "Конфликт окна 65536 и 2048 разрешён консервативно",
+    "Расчёт объёма ввода остаётся оценочным"
+  ],
+  "F089": [
+    "Частично",
+    "schemas/profiles.json, validateControls",
+    "provider-contracts.test G07",
+    "temperature=7, top_p=5 и tool_stream для Responses отклонены",
+    "Разрешённые диапазоны не всегда извлекаются из каталога"
+  ],
+  "F090": [
+    "Частично",
+    "providers/protocol.generate и transport.frames",
+    "providers.test A05 A06 и providers.audit.test",
+    "Проверены разрывы UTF-8, чередование фрагментов, обрывы и JSON",
+    "Реальный streaming всех поставщиков отложен"
+  ],
+  "F091": [
+    "Поверхностно",
+    "capabilityReport.structuredOutput",
+    "Статическая сверка prepare и ModelRequest",
+    "Метаданные поддержки есть, схемы инструментов проходят отдельную обработку",
+    "Нет полного контракта структурированного ответа со схемой"
+  ],
+  "F092": [
+    "Частично",
+    "generate, prepare и probe",
+    "providers.test A05 A06, provider-consistency.test G07",
+    "Аргументы собираются после завершения, отключённые tools исключены из пробы",
+    "Требуется живое подтверждение дополнительных адаптеров"
+  ],
+  "F093": [
+    "Частично",
+    "prepare.enforceSerial и generate",
+    "providers.test A05, provider-contracts.test G07",
+    "Параллельные фрагменты разобраны, OpenAI при запрете получает parallel_tool_calls=false",
+    "Возможности провайдеров различаются, планировщик исполнения отдельно не проверен"
+  ],
+  "F094": [
+    "Поверхностно",
+    "capabilityReport.images, document.extract и imageInfo",
+    "provider-contracts.test G07, intelligence.test F185",
+    "Флаг vision и текстовая миниатюра проверены раздельно",
+    "Отправка пикселей модели не подтверждена"
+  ],
+  "F095": [
+    "Частично",
+    "protocol.normalize, ledger.price и settlement",
+    "provider-contracts.test G08, provider-consistency.test G08",
+    "Раздельная тарификация попадания и записи, неизвестное значение сохраняется",
+    "Нет управляемой политики записи и проверки реального серверного кэша"
+  ],
+  "F096": [
+    "Частично",
+    "capabilityReport, validateControls, prepare и /profile",
+    "provider-contracts.test G07, provider-consistency.test G07",
+    "Контроль каталога, окна, поддержанных параметров и запрета probe до отправки",
+    "Базовые возможности протокола могут иметь статус unknown, окно по умолчанию оценочное"
+  ],
+  "F097": [
+    "Требует проверки",
+    "providers/index.list и probe",
+    "provider-contracts.test G07, локальный каталог",
+    "В локальной сети разделены учётные данные, модели и адреса",
+    "Платные API остальных поставщиков отложены по согласованному объёму"
+  ],
+  "F180": [
+    "Частично",
+    "intelligence/search.refresh, select, scanProject",
+    "intelligence.test F180, eval/intelligence.mjs",
+    "100 из 100 попаданий на 1000 и 10000 файлов, правка переиндексирована",
+    "На 100000 индексировано 14918, контрольная правка пропущена с пометкой partial"
+  ],
+  "F181": [
+    "Частично",
+    "intelligence/language.syntax, web-tree-sitter",
+    "intelligence.test F181",
+    "Реальные WASM-грамматики Python и Go нашли объявления, исключили комментарии и строки",
+    "Опциональные зависимости, нет инкрементального дерева изменений"
+  ],
+  "F182": [
+    "Частично",
+    "SnapshotServer.request и ts.createLanguageService",
+    "intelligence.test F182",
+    "Методы отделены от комментариев, импорт через псевдоним и одноимённый метод проверены",
+    "Ограниченный снимок TS и JS без внешних типов и конфигурации проекта"
+  ],
+  "F183": [
+    "Частично",
+    "SnapshotServer и lookup, локальные сообщения JSON-RPC",
+    "intelligence.test F183",
+    "Найдены определение и ссылки с координатами UTF-16, второй одноимённый метод исключён",
+    "Нет внешнего транспорта LSP и обработки несохранённых редакторских буферов"
+  ],
+  "F184": [
+    "Частично",
+    "search.related, select и ранжирование FTS5 BM25",
+    "intelligence.test F184",
+    "Запрос login нашёл authenticateUser без буквального совпадения",
+    "Небольшой локальный словарь, качество на реальных корпусах не измерено"
+  ],
+  "F185": [
+    "Частично",
+    "intelligence/image.imageInfo и png",
+    "intelligence.test F185",
+    "Прочитан RGB PNG, повреждённый блок с неверной CRC отклонён",
+    "Для JPEG, GIF, WebP только размеры, нет визуального diff или отправки пикселей"
+  ],
+  "F186": [
+    "Частично",
+    "document.pdf, опциональный PDF.js",
+    "intelligence.test F186",
+    "Текст из настоящего одностраничного PDF получен с номером страницы",
+    "Требуется дополнительный пакет, по 16 страниц, без OCR"
+  ],
+  "F187": [
+    "Частично",
+    "archive.archive и xml",
+    "intelligence.test F187",
+    "Текст минимальных DOCX и PPTX извлечён, DTD отклонён",
+    "Не охвачены все объекты Office и варианты вёрстки"
+  ],
+  "F188": [
+    "Частично",
+    "document.cells",
+    "intelligence.test F188",
+    "Обработаны запятая, кавычки, TSV и маскирование типовых чувствительных колонок",
+    "Не реализованы полный вывод типов и настраиваемые политики колонок"
+  ],
+  "F189": [
+    "Частично",
+    "archive.xml, выбор xl/worksheets",
+    "intelligence.test F189",
+    "Проверена выдача адреса ячейки, формулы и сохранённого значения без пересчёта",
+    "Нет выбора диапазона по имени листа и проверки Excel"
+  ],
+  "F190": [
+    "Частично",
+    "archive.archive, tar и valid",
+    "intelligence.test F190",
+    "Прочитаны ZIP и TAR, запись с выходом за корень отклонена, извлечения на диск нет",
+    "Только список архива, без произвольного чтения вложенных файлов"
+  ],
+  "F191": [
+    "Частично",
+    "document.extract, project, interactive /document",
+    "intelligence.test F191 и проверка CLI",
+    "Работают разделы Markdown, точечные пути JSON и YAML, доступ до доверия заблокирован",
+    "Нет специализированного разбора временной шкалы логов"
+  ],
+  "F252": [
+    "Полностью",
+    "protocol.normalize и metrics.Summary.add",
+    "providers.ledger.test и provider-contracts.e2e",
+    "Учтён итоговый usage при потоковой выдаче, пропущенные поля не подменены нулём",
+    "Для незавершённых запросов показан резерв"
+  ],
+  "F253": [
+    "Частично",
+    "normalize и usageTotals",
+    "provider-contracts.test G08, store.test A18",
+    "Различаются подтверждённый 0 и неизвестное значение, счётчик ограничен общим выводом",
+    "Некоторые API не сообщают детализацию"
+  ],
+  "F254": [
+    "Частично",
+    "normalize, price и settlement",
+    "provider-contracts.test G07 G08, provider-consistency.test G08",
+    "Сохранены cacheWrite=30 и неизвестное cached, учтены разные ставки",
+    "Поддержка полей конкретных поставщиков проверена локально"
+  ],
+  "F255": [
+    "Частично",
+    "Store.reserve, settle и charges",
+    "provider-contracts.e2e, providers.ledger.test",
+    "Сумма 130 микродолларов подтверждена по тестовому тарифу и полученному usage",
+    "Расчёт CLI не доказывает сумму в кабинете"
+  ],
+  "F256": [
+    "Частично",
+    "Store.stats и usageBreakdown с группировкой session",
+    "store.test A18 и provider-contracts.test",
+    "Общий счёт связанных веток подтверждён, детализация доступна отдельно",
+    "После удаления сеанса общие расходы анонимизируются, не проверены все переходы"
+  ],
+  "F257": [
+    "Частично",
+    "run.accounting.taskId и /stats taskId",
+    "provider-contracts.test G08 и workers.e2e",
+    "При резерве сохраняется идентификатор задачи, у сравнения общий turn",
+    "ID одиночного запуска без очереди может смениться при продолжении"
+  ],
+  "F258": [
+    "Частично",
+    "run.accounting.agentId и /stats agentId",
+    "provider-contracts.test G08",
+    "Атрибуция агента B пережила неизвестный исход запроса",
+    "Исторические вызовы не имеют идентификатора агента"
+  ],
+  "F259": [
+    "Частично",
+    "interactive.workers и usageBreakdown teamId",
+    "provider-contracts.test G08",
+    "Группа M объединила два обращения с раздельными валютами и удержанием",
+    "Привязка постоянных команд после повторного запуска требует проверки"
+  ],
+  "F260": [
+    "Частично",
+    "Store.stats с фильтром sessions.workspace",
+    "provider-contracts.test G08, provider-contracts.e2e",
+    "В CLI /stats role показан расход отдельного ранее созданного сеанса",
+    "Расходы вне текущего хранилища и удалённых отдельных сеансов недоступны"
+  ],
+  "F261": [
+    "Частично",
+    "usageBreakdown day и month, Store.reserve",
+    "provider-contracts.test G08",
+    "Дата UTC и ограничения обеих границ проверены при переносе удержания на следующий день",
+    "Часовой пояс UTC фиксирован, переходящий расход закрепляется за датой начала"
+  ],
+  "F262": [
+    "Частично",
+    "metrics.Summary.report.outputPerWallSecond",
+    "provider-contracts.test G08",
+    "20 токенов за 500 мс дали 40 токенов в секунду",
+    "Среднее по времени вызова с известным выводом, без отдельной скорости декодирования"
+  ],
+  "F263": [
+    "Частично",
+    "runAgent, probe, Summary.report",
+    "provider-contracts.test G08, providers.ledger.test",
+    "Сохраняются длительность и время до первого события",
+    "Первое событие может не содержать видимый текст"
+  ],
+  "F264": [
+    "Частично",
+    "Summary.calls, httpAttempts и retries",
+    "providers.ledger.test A08",
+    "Подтверждена дополнительная попытка HTTP 429 с сохранением счётчика",
+    "Оценка по резервам и известным повторам, каталог и потерянные при сбое попытки не учтены"
+  ],
+  "F265": [
+    "Частично",
+    "markChargeUnknown и Summary.errors",
+    "provider-contracts.test G08",
+    "Группа M содержит один вызов с completed=false",
+    "Потерянный до записи результата вызов учитывается как pending без диагноза"
+  ],
+  "F266": [
+    "Частично",
+    "transport.request, protocol.generate и Summary.retries",
+    "providers.ledger.test A08",
+    "Повтор после 429 попал в usage и данные пробы",
+    "Нет полного журнала отдельных HTTP-попыток"
+  ],
+  "F267": [
+    "Частично",
+    "providers/transport.track и lastLimits",
+    "provider-contracts.test G07",
+    "Проверены допустимые x-ratelimit, отклонены лишние поля и переход между адресатами",
+    "Только известные заголовки последнего наблюдения в процессе"
+  ],
+  "F268": [
+    "Требует проверки",
+    "interactive /limits явно показывает unknown",
+    "Статическая сверка lastLimits",
+    "Проверена телеметрия тестового сервера без доступа к кабинету",
+    "Денежный баланс провайдера не запрашивался"
+  ],
+  "F269": [
+    "Частично",
+    "interactive /usage и Store.usage",
+    "provider-contracts.e2e, store.test A18",
+    "Стоимость и токены показаны, пропуски отмечаются null",
+    "Группировки вынесены в /stats, данные кабинета отсутствуют"
+  ],
+  "F270": [
+    "Полностью",
+    "interactive /cost, Store.reconcileCharge и acknowledgeOverrun",
+    "store.test A18, provider-contracts.test G08",
+    "Неизвестный резерв сверяется один раз, подтверждение превышения не возвращает деньги",
+    "Нужна внешняя квитанция пользователя"
+  ],
+  "F271": [
+    "Полностью",
+    "interactive /limits, limits и lastLimits",
+    "commands.e2e, provider-contracts.test G07",
+    "Восстановлены локальные параметры и проверена изоляция последних метрик",
+    "Сведения поставщика отображаются только при наличии"
+  ],
+  "F272": [
+    "Частично",
+    "/budget, strictReservation, Store.reserve и budgetStatus",
+    "provider-contracts.test G08, provider-contracts.e2e",
+    "До отправки отклонена неподтверждённая граница, 120 при резерве 100 заморозили счёт, проверены UTC-периоды",
+    "Граница строгого режима удостоверяется оператором, отдельные аккаунты не делят единый глобальный лимит"
+  ],
+  "F273": [
+    "Частично",
+    "interactive /stats, usageBreakdown и Summary.report",
+    "provider-contracts.test G08 и provider-contracts.e2e",
+    "Проверены строки teamId, day и role с несколькими сеансами",
+    "Остальные измерения требуют сквозного теста на реальной долгой задаче"
+  ],
+  "F274": [
+    "Частично",
+    "interactive.catalog, providers/index.list, /models favorites",
+    "provider-contracts.test G07, provider-contracts.e2e",
+    "Получен каталог loopback, избранное читается без дополнительного обращения",
+    "Актуальность платных каталогов не проверена"
+  ]
+}
