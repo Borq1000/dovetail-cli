@@ -543,6 +543,8 @@ test("F161 F163 undo and interrupted move recovery survive real Node process exi
       ],
       { cwd: root, windowsHide: true, encoding: "utf8", timeout: 20_000 },
     );
+    assert.ifError(child.error);
+    assert.equal(child.signal, null, "Unexpected child signal " + child.signal);
     assert.equal(child.status, status, child.stderr);
   };
   run(["files.prepareTree(['delete','old'],()=>{}).apply();"]);
