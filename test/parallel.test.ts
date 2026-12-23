@@ -6,10 +6,12 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
+  statSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FileTools } from "../src/tools/index.js";
 import { compare, type Comparison } from "../src/parallel/index.js";
 
 test("A22 conflicting parallel workers, dirty base, explicit selection and real verification", async (t) => {
@@ -128,13 +130,16 @@ test("A22 repository-local Git must not be used, even as the only PATH entry", a
 
 test("A22 non-overlapping contributors merge once, conflicts stop before any writes", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "two-authors-"));
+  const home = mkdtempSync(join(tmpdir(), "two-authors-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const files = new FileTools(root, home, "two-authors");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q"], { cwd: root });
   let overlapping = false,
     commits = 0;
   const o: Comparison = {
     root,
-    home: join(root, "state"),
+    home,
     profiles: ["a", "b"],
     signal: new AbortController().signal,
     async run(path, profile) {
@@ -145,10 +150,18 @@ test("A22 non-overlapping contributors merge once, conflicts stop before any wri
     async choose() {
       return [0, 1];
     },
-    async apply(changes) {
+    async apply(changes, assertFresh) {
+      // The production writer commits new paths privately even with umask 022.
+      const patch = files.prepareMerge(changes);
+      assertFresh();
+      patch.apply();
       commits++;
-      for (const change of changes)
-        writeFileSync(join(root, change.path), change.after!);
+      for (const change of changes) {
+        const path = join(root, change.path);
+        assert.equal(readFileSync(path, "utf8"), change.after);
+        if (process.platform !== "win32")
+          assert.equal(statSync(path).mode & 0o777, 0o600);
+      }
     },
     async verify(integration: string) {
       assert.equal(
