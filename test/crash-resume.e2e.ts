@@ -297,22 +297,42 @@ test("F225 abrupt CLI exit after write: recover, reconcile once, recheck, settle
   const old = crashed.events.find((e) => e.type === "tool.result")!.data.check;
   assert.equal(old.revision, original);
   assert.equal(old.exitCode, 0);
-  const reject = await launch([["/continue"], ["/recover", "no"]], id);
+  // F240 and F246 also cover explicit resume by ID at both recovery boundaries.
+  const task = crashed.task!;
+  const goal = crashed.events.findLast((e) => e.type === "goal.updated")!.data;
+  assert.equal(goal.queueId, task.id);
+  assert.deepEqual(goal.acceptanceChecks, [check]);
+  assert(goal.attemptId && goal.plan.length);
+  const resume = "/goal resume " + task.id;
+  const reject = await launch([[resume], ["/continue"], ["/recover", "no"]], id);
+  assert.match(reject, /An effect is unknown/);
   assert.match(reject, /\/recover first/);
   assert.match(reject, /устарели/);
   assert.deepEqual(inspect().history, crashed.history);
-  const recovered = await launch(
+  const recovered = await launch([["/recover", "yes"], [resume]], id);
+  assert.match(recovered, /An effect is unknown/);
+  const refused = await launch(
     [
-      ["/recover", "yes"],
       ["/continue", "no"],
       ["/continue", "yes", "  "],
       ["/undo", "yes"],
     ],
     id,
   );
-  assert.match(recovered, /Эффект проверен вручную/);
-  assert.match(recovered, /An effect is unknown/);
+  assert.match(refused, /Эффект проверен вручную/);
+  assert.match(refused, /An effect is unknown/);
   const open = inspect();
+  // Neither opening the session nor accepting the patch reconciles the
+  // operation. A rejected resume must not even start a new queue attempt.
+  assert.deepEqual(open.task, task);
+  assert.deepEqual(
+    open.events.filter(
+      (e) => e.type === "task.queue" || e.type === "goal.updated",
+    ),
+    crashed.events.filter(
+      (e) => e.type === "task.queue" || e.type === "goal.updated",
+    ),
+  );
   assert.deepEqual(open.pending, crashed.pending);
   assert.equal(open.history.pending, undefined);
   assert.deepEqual(
@@ -392,6 +412,11 @@ test("F225 abrupt CLI exit after write: recover, reconcile once, recheck, settle
     ],
   );
   const receipt = events.findLast((e) => e.type === "task.queue")!.data;
+  const completed = events.findLast((e) => e.type === "goal.updated")!.data;
+  assert.notEqual(completed.attemptId, goal.attemptId);
+  assert.deepEqual(completed.plan, goal.plan);
+  assert.deepEqual(completed.constraints, goal.constraints);
+  assert.deepEqual(completed.acceptanceChecks, goal.acceptanceChecks);
   assert.equal(receipt.id, crashed.task!.id);
   assert.equal(receipt.state, "completed", final);
   const checks = receipt.receipt.checks;
