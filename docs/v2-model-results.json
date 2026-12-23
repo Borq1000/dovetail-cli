@@ -162,10 +162,10 @@
   ],
   "F180": [
     "Частично",
-    "intelligence/search.refresh, select, scanProject",
-    "intelligence.test F180, eval/intelligence.mjs",
-    "100 из 100 попаданий на 1000 и 10000 файлов, правка переиндексирована",
-    "На 100000 индексировано 14918, контрольная правка пропущена с пометкой partial"
+    "intelligence/search.refresh, observe, scanProject",
+    "intelligence-pages.test, intelligence.test F180, eval/intelligence.mjs",
+    "100 из 100 попаданий на 1000, 10000 и 100000 файлов. Ранняя правка видна на второй странице.",
+    "До 125000 записей, 12 МиБ, 512 наблюдаемых директорий. Догрузка по запросу, стенд на маленьких файлах."
   ],
   "F181": [
     "Частично",
