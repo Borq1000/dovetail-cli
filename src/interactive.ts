@@ -51,6 +51,7 @@ import {
 } from "./runner.js";
 import { sandboxStatus, type Permission, safePath } from "./security/index.js";
 import {
+  forgetHooks,
   attachHooks,
   hookCommand,
   fireHook,
@@ -147,7 +148,17 @@ export async function interactive(o: Options) {
       fail("Specialist outside the approved roster: " + name)
     );
   }
-  async function schedule(signal: AbortSignal) {
+  async function schedule(
+    signal: AbortSignal,
+    reviewersOnly = useTeam === "review",
+  ) {
+    if (
+      reviewersOnly &&
+      (board.list().length > 2 ||
+        board.list().some((j) => specialist(j.agent).mode !== "review"))
+    )
+      fail("Review mode allows at most two independent reviewers");
+    const generation = c.trustVersion;
     if (useTeam === "single")
       fail("Enable delegation with /team review or /team team");
     for (let i = 0; i < 12; i++) {
@@ -168,6 +179,10 @@ export async function interactive(o: Options) {
           signal,
           work,
         );
+        signal.throwIfAborted();
+        trusted();
+        if (c.trustVersion !== generation)
+          fail("Trust changed during delegation", 3);
         work.forEach((job, i) =>
           board.report(
             job,
@@ -234,6 +249,7 @@ export async function interactive(o: Options) {
       case "tell":
         writer();
         trusted();
+        assertPrompt(db, s.id, action);
         team.send(who, action);
         return true;
       case "trust":
@@ -260,7 +276,10 @@ export async function interactive(o: Options) {
         else {
           writer();
           if (who === "cancel") team.cancel(action);
-          else team.send(who, action);
+          else {
+            assertPrompt(db, s.id, action);
+            team.send(who, action);
+          }
         }
         return true;
       case "agent": {
@@ -304,6 +323,7 @@ export async function interactive(o: Options) {
     steer: (t) => {
       writer();
       if (!team.active.size) fail("Сейчас нет активного получателя");
+      assertPrompt(db, s.id, t);
       team.send(team.focus, t);
     },
     complete: (q) =>
@@ -365,7 +385,12 @@ export async function interactive(o: Options) {
       // A project grant made with one recipient may not silently follow a
       // workspace to another provider, model or account.
       request.action = hash(
-        JSON.stringify([request.action, s.profile, profile()]),
+        JSON.stringify([
+          request.action,
+          s.profile,
+          profile(),
+          process.env[profile()?.apiKeyEnv ?? ""],
+        ]),
       );
       const used = grants.consume(generation, request);
       if (used) {
@@ -835,16 +860,19 @@ export async function interactive(o: Options) {
         broker.permission !== "custom";
       const names = allowTeam
         ? eligible()
-            .filter(
-              (x) =>
-                x.mode !== "build" ||
-                (mode === "build" && broker.permission === "workspace"),
+            .filter((x) =>
+              chosen === "review"
+                ? x.mode === "review"
+                : x.mode !== "build" ||
+                  (mode === "build" && broker.permission === "workspace"),
             )
             .map((x) => x.name)
         : [];
       const management =
         allowTeam && names.length
-          ? coordinator(board, names, chosen, schedule)
+          ? coordinator(board, names, chosen, (sig) =>
+              schedule(sig, chosen === "review"),
+            )
           : undefined;
       if (useTeam !== "single")
         record("runtime.strategy", {
@@ -1104,6 +1132,24 @@ export async function interactive(o: Options) {
         } else status();
         break;
       case "approvals":
+        if (first === "history") {
+          trusted();
+          show(
+            db
+              .events(id)
+              .filter((e) => e.type === "permission.decision")
+              .slice(-100)
+              .map(({ seq, time, data }) => ({
+                seq,
+                time,
+                name: data.name,
+                effect: data.effect,
+                approved: data.approved,
+                request: data.request,
+              })),
+          );
+          break;
+        }
         if (first === "revoke") {
           writer();
           show({ revoked: grants.revoke(rest) });
@@ -1112,7 +1158,7 @@ export async function interactive(o: Options) {
           show({
             rules: grants.list(c.trustVersion),
             once: "Однократные решения не переиспользуются",
-            history: "/history",
+            history: "/approvals history",
             revoke: "/approvals revoke <id|all>",
           });
         } else fail("Use /approvals list or /approvals revoke <id|all>");
@@ -1133,7 +1179,7 @@ export async function interactive(o: Options) {
           approvals.clear();
           grants.clear("session");
           await broker.jobs?.close();
-          if (arg === "read-only" || arg === "custom") {
+          if (!["ask", "workspace"].includes(arg)) {
             await mcp?.close();
             mcp = undefined;
             broker.extension = undefined;
@@ -1512,8 +1558,9 @@ export async function interactive(o: Options) {
               }),
             )
           ) {
-            db.assertResolved();
+            db.assertProjectRemovable();
             registry.forgetAtRevision(rosterVersion);
+            forgetHooks(c, db);
             grants.revoke("all");
             db.forgetProject();
             c.trust(false);
@@ -2074,7 +2121,12 @@ export async function interactive(o: Options) {
                 url.href,
             ),
         });
-        broker.extension = mcp;
+        broker.extension =
+          c.trusted &&
+          s.mode === "build" &&
+          ["ask", "workspace"].includes(broker.permission)
+            ? mcp
+            : undefined;
         show(await mcp.command(arg, signal));
         break;
       }
@@ -2121,6 +2173,7 @@ export async function interactive(o: Options) {
         });
         break;
       case "board":
+        trusted();
         if (first === "retry") {
           const [job, change] = split(rest),
             [agent, feedback] = split(change);
@@ -2329,6 +2382,18 @@ export async function interactive(o: Options) {
     team.focus = "all";
     show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
     let sequence = 0;
+    let pending = Promise.resolve();
+    function prompts(msg: string) {
+      const response = pending.then(() => {
+        authorize();
+        return approve(msg);
+      });
+      pending = response.then(
+        () => {},
+        () => {},
+      );
+      return response;
+    }
     try {
       const result = await compare({
         profiles,
@@ -2360,6 +2425,7 @@ export async function interactive(o: Options) {
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
           let workerStatus = "failed";
+          let disconnect: (() => Promise<void>) | undefined;
           try {
             inheritHooks(db, s.id, store, session.id);
             fireHook(db, s.id, "SubagentStart", { agent: agentId, role });
@@ -2370,6 +2436,34 @@ export async function interactive(o: Options) {
               async () => false,
               mode === "build" ? "workspace" : "read-only",
             );
+            if (spec?.mcp?.length) {
+              if (mode !== "build")
+                fail(
+                  "MCP is only available to explicitly scoped build specialists",
+                  3,
+                );
+              disconnect = await (
+                await import("./runtime/worker-mcp.js")
+              ).attachServers(
+                broker,
+                worker,
+                spec,
+                agentId,
+                signal,
+                (msg) => prompts(msg),
+                () => {
+                  signal.throwIfAborted();
+                  trusted();
+                  writer();
+                  if (
+                    c.trustVersion !== granted ||
+                    s.mode !== "build" ||
+                    broker.permission !== "workspace"
+                  )
+                    fail("Delegated server access revoked", 3);
+                },
+              );
+            }
             const start = performance.now();
             const steps = new Set<unknown>();
             const channel = team.start(
@@ -2489,7 +2583,11 @@ export async function interactive(o: Options) {
                 status: signal.aborted ? "cancelled" : workerStatus,
               });
             } finally {
-              store.close();
+              try {
+                await disconnect?.();
+              } finally {
+                store.close();
+              }
             }
           }
         },

@@ -223,6 +223,11 @@ export async function hookCommand(broker: Broker, arg: string) {
   return { enabled: policy.rules.length, digest: hash(text) };
 }
 
+export function forgetHooks(c: Config, db: Store) {
+  if (lstatSync(policyPath(c), { throwIfNoEntry: false }))
+    atomic(policyPath(c), { version: 1, rules: [] });
+  installed.delete(db);
+}
 export function assertPrompt(db: Store, id: string, prompt: string) {
   if (
     installed

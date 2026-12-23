@@ -342,3 +342,82 @@ test("MCP project override, agent allowlist, explicit tool scope, consent to rel
   await f.cmd("connect lab"); // no project override
   assert.equal(f.mcp.tools.length, 1);
 });
+
+import { Config } from "../src/config.js";
+import { Store } from "../src/store/index.js";
+import { Broker } from "../src/broker.js";
+import { attachServers } from "../src/runtime/worker-mcp.js";
+test("MCP delegation requires both agent and tool scope, logs parent effect, and revokes before dispatch", async (t) => {
+  const f = await fixture(t);
+  const c = new Config(f.home, f.home);
+  c.trust(true);
+  const db = new Store(f.home, ":memory:");
+  t.after(() => db.close());
+  const parent = new Broker(
+    c,
+    db,
+    db.create("lead").id,
+    async () => false,
+    "workspace",
+  );
+  const isolated = new Store(f.home,":memory:");
+  t.after(()=>isolated.close());
+  const child = new Broker(
+    c,
+    isolated,
+    isolated.create("worker").id,
+    async () => false,
+    "workspace",
+  );
+  const ask: string[] = [];
+  const attach = () =>
+    attachServers(
+      parent,
+      child,
+      {
+        name: "author",
+        description: "author",
+        role: "author",
+        mode: "build",
+        instructions: "edit",
+        tools: ["mcp_lab__observe"],
+        mcp: ["lab"],
+      },
+      "a1",
+      signal(),
+      async (msg) => {
+        ask.push(msg);
+        return true;
+      },
+      () => {
+        if (!c.trusted) throw Error("revoked");
+      },
+    );
+  f.configure({ agents: ["other"] });
+  await assert.rejects(attach);
+  f.configure({ agents: ["author"] });
+  const close = await attach();
+  try {
+    const req = {
+      name: "mcp_lab__observe",
+      id: "a",
+      arguments: { text: "test" },
+    };
+    assert.equal((await child.execute(req, "build", signal())).ok, true);
+    assert.ok(ask.every((msg) => msg.startsWith("a1 (author)")));
+    assert.ok(ask.some((msg) => msg.includes("external side effects")));
+    assert.equal(f.count(), 1);
+    assert.ok(
+      db
+        .events(parent.id)
+        .some((e) => JSON.stringify(e.data).includes("mcp_lab__observe")),
+    );
+    assert.equal(await child.approve("host"), false);
+    c.trust(false);
+    await assert.rejects(() => child.extension!.call(req, signal()));
+    assert.equal(f.count(), 1);
+  } finally {
+    await close();
+  }
+  assert.equal(child.extension, undefined);
+});

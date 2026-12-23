@@ -99,10 +99,18 @@ export function validateNote(field: string, text: string) {
 
 export function memoryRecipient(
   id: string,
-  p?: { model: string; baseURL: string; protocol: string },
+  p?: { model: string; baseURL: string; protocol: string; apiKeyEnv?: string },
 ) {
   return createHash("sha256")
-    .update(JSON.stringify([id, p?.model, p?.baseURL, p?.protocol]))
+    .update(
+      JSON.stringify([
+        id,
+        p?.model,
+        p?.baseURL,
+        p?.protocol,
+        ...(p?.apiKeyEnv ? [process.env[p.apiKeyEnv] ?? null] : []),
+      ]),
+    )
     .digest("hex");
 }
 export class Knowledge {

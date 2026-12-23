@@ -76,6 +76,7 @@ function effectOf(name: string): Effect {
 export class Broker {
   files: FileTools;
   extension?: Extension;
+  approveExtension?: Approval;
   jobs?: JobSupervisor;
   enableJobs() {
     this.jobs ??= new JobSupervisor(
@@ -92,7 +93,7 @@ export class Broker {
       },
     );
   }
-  previewDiff?: (diff:string)=>void;
+  previewDiff?: (diff: string) => void;
   constructor(
     public config: Config,
     public db: Store,
@@ -319,7 +320,11 @@ export class Broker {
                 ? "Auto • isolated process, inspect inputs and arguments"
                 : "Auto • sensitive effect, manual decision required") + "\n"
           : "";
-      const approved = await this.approve(
+      const approval =
+        effect === "external" && this.approveExtension
+          ? this.approveExtension
+          : this.approve;
+      const approved = await approval(
         recommendation + preview,
         scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
         request,

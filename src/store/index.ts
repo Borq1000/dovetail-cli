@@ -539,6 +539,15 @@ export class Store {
         throw Error("Resolve incomplete effects first");
       this.assertResolved();
       this.assertMailHandled(id);
+      const board = this.runtimeEvents(id).findLast(
+        (e) => e.type === "runtime.board",
+      );
+      if (
+        board?.data.jobs.some((j: { state: string }) => j.state !== "reported")
+      )
+        throw Error(
+          "Finish the current task board or /board discard before transfer",
+        );
       const { seq } = this.record(
         id,
         "context.reset",
@@ -788,20 +797,23 @@ export class Store {
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
     });
   }
+  assertProjectRemovable() {
+    if (this.inFlight.size || this.list().some((s) => s.readOnly))
+      throw Error("Workspace in use");
+    for (const row of this.list()) this.assertMailHandled(row.id);
+    this.assertResolved();
+    if (
+      this.db
+        .prepare(
+          "SELECT 1 FROM ledger l JOIN sessions s ON s.id=l.session WHERE s.workspace=? AND l.finished IS NULL",
+        )
+        .get(this.root)
+    )
+      throw Error("Reconcile pending charges before forgetting a project");
+  }
   forgetProject() {
     this.transaction(() => {
-      if (this.inFlight.size || this.list().some((s) => s.readOnly))
-        throw Error("Workspace in use");
-      for (const row of this.list()) this.assertMailHandled(row.id);
-      this.assertResolved();
-      if (
-        this.db
-          .prepare(
-            "SELECT 1 FROM ledger l JOIN sessions s ON s.id=l.session WHERE s.workspace=? AND l.finished IS NULL",
-          )
-          .get(this.root)
-      )
-        throw Error("Reconcile pending charges before forgetting a project");
+      this.assertProjectRemovable();
       this.db
         .prepare(
           "DELETE FROM budget_limits WHERE account IN (SELECT account FROM budget_members JOIN sessions ON session=id WHERE workspace=?)",

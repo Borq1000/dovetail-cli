@@ -94,3 +94,29 @@ test("strategy stays single under insufficient resources and scales with indepen
   assert.equal(strategy("parallel frontend and backend", 100, 5000), "single");
   assert.equal(strategy("parallel frontend and backend", 10000, 0), "single");
 });
+
+import { memoryRecipient } from "../src/store/memory.js";
+test("unfinished assignments survive rejected transfer, explicit discard permits a new recipient", (t) => {
+  const { board, store, id } = fixture(t);
+  board.plan([task("a")]);
+  assert.throws(() => store.transfer(id, "new", "handoff"), /board/);
+  assert.equal(new Board(store, id).list().length, 1);
+  board.discard();
+  assert.equal(store.transfer(id, "new", "handoff").profile, "new");
+});
+test("recipient grant changes when a provider key rotates in place", () => {
+  const profile = {
+    model: "m",
+    protocol: "chat",
+    baseURL: "https://example.invalid",
+    apiKeyEnv: "DT_KEY_ROTATION_TEST",
+  };
+  try {
+    process.env.DT_KEY_ROTATION_TEST = "first";
+    const recipient = memoryRecipient("p", profile);
+    process.env.DT_KEY_ROTATION_TEST = "second";
+    assert.notEqual(recipient, memoryRecipient("p", profile));
+  } finally {
+    delete process.env.DT_KEY_ROTATION_TEST;
+  }
+});

@@ -29,7 +29,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "approvals",
-    "[revoke ID|all]",
+    "[list|history|revoke ID|all]",
     "Просмотр и отзыв правил",
     "Inspect and revoke grants",
   ],
@@ -228,7 +228,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "jobs",
-    "[log|stop ID]",
+    "[list|lost|log ID|stop ID|input ID]",
     "Управление процессами",
     "Inspect or stop background processes",
   ],
