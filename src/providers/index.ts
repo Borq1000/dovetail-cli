@@ -170,17 +170,21 @@ async function probe(
     const started = performance.now();
     let firstMs: number | undefined,
       retries = 0;
-    const settle = (usage: Usage, completed: boolean) => {
-      if (hooks && key !== undefined)
-        hooks.settle(key, usage, {
-          probe: true,
-          model: p.model,
-          durationMs: performance.now() - started,
-          firstMs,
-          ...(retries ? { retries } : {}),
-          completed,
-          ...(!completed ? { rejected: true as const } : {}),
-        });
+    const receipt = (usage: Usage | undefined, completed: boolean) => {
+      if (!hooks || key === undefined) return;
+      const timing = {
+        durationMs: performance.now() - started,
+        firstMs,
+        ...(retries ? { retries } : {}),
+        completed,
+      };
+      if (!usage) return hooks.unknown?.(key, timing);
+      hooks.settle(key, usage, {
+        ...timing,
+        probe: true,
+        model: p.model,
+        ...(!completed ? { rejected: true as const } : {}),
+      });
     };
     const calls: Call[] = [];
     const msg: Message = { role: "assistant", content: "", calls };
@@ -194,15 +198,15 @@ async function probe(
       if (e.type === "text.delta") msg.content += e.text;
       if (e.type === "tool.complete") calls.push(e.call);
       if (e.type === "completed") msg.native = e.native;
-      if (e.type === "error") {
-        if (e.rejected) settle({ input: 0, output: 0 }, false);
-        throw new Error(e.message);
+      if (e.type === "error" || e.type === "cancelled") {
+        receipt(e.rejected ? { input: 0, output: 0 } : undefined, false);
+        if (e.type === "error") throw new Error(e.message);
+        signal.throwIfAborted();
       }
-      if (e.type === "cancelled") signal.throwIfAborted();
     }
+    receipt(usage, true);
     if (!usage) metered = false;
     else {
-      settle(usage, true);
       const charge = settlement(usage, p.tariff);
       billedMicros += charge.cost ?? 0;
       conservative ||= charge.unclassifiedInput !== undefined;

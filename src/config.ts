@@ -5,6 +5,8 @@ import { createPrivateStateDir } from "./security/acl.js";
 import { join, resolve, dirname, relative, isAbsolute, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import {
   parseProfiles,
   type Profiles,
@@ -95,6 +97,9 @@ const validateSettings = new Ajv({ ownProperties: true }).compile(
 );
 export class Config {
   profiles: Profiles | undefined;
+  // Keep the last disk snapshot separate from the staged /connect profile
+  // and from profiles inherited into an ephemeral home.
+  private persisted?: Profiles;
   path: string;
   trustFile: string;
   private openedIdentity: string;
@@ -117,8 +122,10 @@ export class Config {
         "Invalid settings.json at " +
           (validateSettings.errors?.[0]?.instancePath || "/"),
       );
-    if (fs.existsSync(this.path))
+    if (fs.existsSync(this.path)) {
       this.profiles = parseProfiles(read(this.path, null));
+      this.persisted = structuredClone(this.profiles);
+    }
   }
   private parent?: Config;
   inheritConfiguration(parent: Config) {
@@ -203,13 +210,31 @@ export class Config {
   }
   save(id: string, p: Profile, activate = true) {
     if (id === "demo" || !/^[\w.-]+$/.test(id)) fail("Invalid profile name");
-    const next = parseProfiles({
-      version: 1,
-      defaultProfile: activate ? id : this.profiles?.defaultProfile || id,
-      profiles: { ...this.profiles?.profiles, [id]: p },
-    });
-    atomic(this.path, next);
-    this.profiles = next;
+    // Atomic rename alone can still lose a different CLI's edits. Serialize
+    // cooperating writers and compare the selected profile before merging.
+    const lock = new DatabaseSync(this.path + ".sqlite");
+    try {
+      lock.exec("PRAGMA busy_timeout=3000; BEGIN IMMEDIATE");
+      const disk = fs.existsSync(this.path)
+        ? parseProfiles(read(this.path, null))
+        : undefined;
+      if (
+        (this.persisted && !disk) ||
+        !isDeepStrictEqual(disk?.profiles[id], this.persisted?.profiles[id])
+      )
+        fail("Profile changed in another process. Reopen before editing.");
+      const current = disk ?? this.parent?.profiles;
+      const next = parseProfiles({
+        version: 1,
+        defaultProfile: activate ? id : current?.defaultProfile || id,
+        profiles: { ...current?.profiles, [id]: p },
+      });
+      atomic(this.path, next);
+      this.persisted = JSON.parse(JSON.stringify(next));
+      this.profiles = next;
+    } finally {
+      lock.close();
+    }
   }
   clean(text: string) {
     for (const p of Object.values(this.profiles?.profiles || {})) {

@@ -59,7 +59,7 @@
 `/export [path]` | Экспорт без секретов | Export redacted history | —
 `/stats [strategy\|profile\|session\|agentId\|taskId\|teamId\|attemptId\|goalId\|role\|day\|month]` | Статистика проекта | Workspace usage breakdown | —
 `/usage` | Расход токенов | Inspect token usage | —
-`/cost [review ID\|reconcile ID input output [cached reasoning]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
+`/cost [review ID\|reconcile ID input output [cached reasoning cacheWrite]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
 `/budget [amount currency [strict] \| day amount \| month amount]` | Лимит расходов | Set spending limit | —
 `/limits [steps actions minutes]` | Пределы запуска | Set run limits | —
 `/goals` | Все цели | List goals | —

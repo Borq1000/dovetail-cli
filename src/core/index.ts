@@ -465,9 +465,19 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         signal.throwIfAborted();
         change("generating", stepId);
         for await (const event of o.adapter.generate(request, signal)) {
-          signal.throwIfAborted();
+          // Keep the transport receipt even if cancellation interrupted a
+          // retry delay. No model content may be consumed after cancellation.
           if ("retries" in event && typeof event.retries === "number")
             retries = event.retries;
+          if (event.type === "error" || event.type === "cancelled")
+            rejected =
+              event.rejected === true &&
+              !ended &&
+              !usage &&
+              !calls.length &&
+              !content &&
+              !fragments.size;
+          signal.throwIfAborted();
           firstMs ??= performance.now() - start;
           if (ended) throw fault(5, "Event after completion");
           switch (event.type) {
@@ -500,8 +510,6 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             case "cancelled":
               throw fault(130, "Cancelled");
             case "error":
-              rejected =
-                event.rejected === true && !usage && !calls.length && !content;
               throw fault(5, event.message);
           }
         }

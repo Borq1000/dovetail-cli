@@ -155,7 +155,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["usage", "", "Расход токенов", "Inspect token usage"],
   [
     "cost",
-    "[review ID|reconcile ID input output [cached reasoning]]",
+    "[review ID|reconcile ID input output [cached reasoning cacheWrite]]",
     "Стоимость и сверка резерва",
     "Inspect cost or reconcile a pending charge",
   ],

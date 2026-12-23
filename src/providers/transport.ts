@@ -116,7 +116,15 @@ export async function request(
       (code === 429 || (!body && code >= 500)) &&
       ms <= 2000
     ) {
-      await delay(ms, undefined, { signal });
+      try {
+        await delay(ms, undefined, { signal });
+      } catch (error) {
+        // The rejected POST was the only attempt. An interruption during
+        // backoff cannot turn that refusal into a possibly accepted retry.
+        if (code === 429 && signal.aborted)
+          throw new RequestRefused("HTTP 429 retry cancelled before dispatch");
+        throw error;
+      }
       continue;
     }
     const reason =

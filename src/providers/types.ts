@@ -88,7 +88,7 @@ export type ModelEvent =
   | { type: "usage"; usage: Usage; retries?: number }
   | { type: "completed"; native?: unknown[]; retries?: number }
   | { type: "error"; message: string; rejected?: true; retries?: number }
-  | { type: "cancelled"; retries?: number };
+  | { type: "cancelled"; retries?: number; rejected?: true };
 export interface ModelDescriptor {
   id: string;
   capabilities?: Partial<Capabilities>;
@@ -105,19 +105,22 @@ export interface Probe extends Capabilities {
   currency?: string;
   time: string;
 }
+interface ProbeTiming {
+  durationMs: number;
+  firstMs?: number;
+  completed: boolean;
+  retries?: number;
+}
 export interface ProbeHooks {
   beforeDispatch?(key: string): void;
   reserve(estimate: TokenEstimate): string;
+  unknown?(key: string, meta: ProbeTiming): void;
   settle(
     key: string,
     usage: Usage,
-    meta: {
+    meta: ProbeTiming & {
       probe: true;
       model: string;
-      durationMs: number;
-      firstMs?: number;
-      completed: boolean;
-      retries?: number;
       rejected?: true;
     },
   ): void;

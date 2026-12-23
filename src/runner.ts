@@ -512,6 +512,10 @@ export async function meteredProbe(
       beforeDispatch(key) {
         db.assertDispatch(id, key);
       },
+      unknown(key, timing) {
+        db.markChargeUnknown(id, key, { ...timing, recipient: p.baseURL });
+        pending.delete(key);
+      },
       settle(key, usage, meta) {
         db.settle(key, usage, { ...meta, recipient: p.baseURL });
         pending.delete(key);

@@ -494,12 +494,14 @@ export async function* generate(
   } catch (e) {
     // Intermediate cumulative counters are not final receipts. Keep the
     // reservation open if completion was lost or the response is malformed.
-    if (external.aborted) yield { type: "cancelled", ...attempts };
+    const refusal =
+      e instanceof RequestRefused ? { rejected: true as const } : {};
+    if (external.aborted) yield { type: "cancelled", ...attempts, ...refusal };
     else
       yield {
         type: "error",
         ...attempts,
-        ...(e instanceof RequestRefused ? { rejected: true as const } : {}),
+        ...refusal,
         message: signal.aborted
           ? "Provider timeout"
           : e instanceof ProtocolError
