@@ -142,6 +142,19 @@ async function runInner(o: Run) {
   };
   const verifyInput = (request: ModelRequest) => {
     verifyGrant();
+    // Revocation during a send prompt or a transport retry invalidates the
+    // reviewed packet. Never silently substitute a new registration by name.
+    if (
+      externalByName.size &&
+      request.tools?.some((tool) => externalByName.has(tool.name))
+    ) {
+      const active = new Set(broker.extension?.tools);
+      for (const { name } of request.tools) {
+        const registered = externalByName.get(name);
+        if (registered && !active.has(registered))
+          fail("MCP registration changed before model dispatch", 3);
+      }
+    }
     // A one-shot approval only covers the packet that was reviewed. A newer
     // instruction must survive for the next turn rather than ride a stale send.
     if (o.channel?.pending())
@@ -189,6 +202,11 @@ async function runInner(o: Run) {
   const tools = registrations
     .filter(({ tool }) => !o.only || o.only.includes(tool.name))
     .map((entry) => entry.tool);
+  const externalByName = new Map(
+    registrations
+      .filter((entry) => entry.effect === "external")
+      .map(({ tool }) => [tool.name, tool]),
+  );
   const control =
     p &&
     capabilities(p).tools !== "no" &&
@@ -260,7 +278,13 @@ async function runInner(o: Run) {
       o.channel?.event("tool.result", result);
       o.channel?.event("goal.updated", { ...goal });
     }),
-    tools,
+    get tools() {
+      if (!externalByName.size) return tools;
+      const active = new Set(broker.extension?.tools);
+      return tools.filter(
+        (tool) => !externalByName.has(tool.name) || active.has(tool),
+      );
+    },
     adapter: adapter || demoAdapter(mode),
     goal: {
       ...o.goal,

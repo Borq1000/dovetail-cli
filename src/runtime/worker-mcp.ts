@@ -22,6 +22,9 @@ export async function attachServers(
   exclusive: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
 ) {
   guard();
+  // The unqualified server principal "main" belongs only to the operator.
+  if (role.name === "main")
+    throw Error("MCP principal main is reserved. Use another specialist name.");
   if (
     parent.db === child.db ||
     parent.permission !== "workspace" ||
@@ -56,6 +59,7 @@ export async function attachServers(
     agent: role.name,
     project: parent.config.root,
     servers: [...role.mcp],
+    tools: role.tools?.slice(),
     guard: check,
     reviewResults: true,
   });

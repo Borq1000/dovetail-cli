@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { Mcp } from "../src/mcp/index.js";
+import { run } from "../src/runner.js";
 
 const pixel = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -19,6 +20,8 @@ const signal = () => AbortSignal.timeout(15000);
 async function fixture(t: TestContext, kind = "normal") {
   const home = mkdtempSync(join(tmpdir(), "dovetail-contract-"));
   let calls = 0;
+  const received: unknown[] = [];
+  let schemaChanged = false;
   const methods: string[] = [];
   const server = createServer(async (req, res) => {
     if (req.method !== "POST") return res.writeHead(405).end();
@@ -70,13 +73,16 @@ async function fixture(t: TestContext, kind = "normal") {
           name,
           inputSchema: {
             type: "object",
-            properties: { text: { type: "string" } },
+            properties: {
+              text: schemaChanged ? { type: "number" } : { type: "string" },
+            },
             required: ["text"],
           },
         })),
       });
     if (method === "tools/call") {
       calls++;
+      received.push(params.arguments);
       if (kind === "media")
         return respond({
           content: [
@@ -184,6 +190,10 @@ async function fixture(t: TestContext, kind = "normal") {
     mcp,
     cmd,
     invoke,
+    received,
+    changeSchema() {
+      schemaChanged = true;
+    },
     methods,
     url,
     configure,
@@ -453,6 +463,94 @@ test("MCP rechecks current trust at RPC boundary and before returning an externa
   assert.equal(reviews, 1);
 });
 
+test("F118 MCP exact argument variants intersect the tool list and cannot be changed during discovery", async (t) => {
+  const f = await fixture(t);
+  const args = { text: "ok", filters: [true, null, 3, { count: 2 }] };
+  const allowArguments = { observe: [args, { text: "other" }] };
+  f.configure({ allowArguments, allowTools: ["observe"] });
+  await f.cmd("connect lab");
+  assert.doesNotMatch(await f.cmd("status lab"), /filters/);
+  const previous = f.methods.length;
+  for (const other of [
+    { text: "ok" },
+    { ...args, unexpected: 0 },
+    { ...args, filters: [true, null, 3, { count: "2" }] },
+    { ...args, filters: [null, true, 3, { count: 2 }] },
+  ])
+    await assert.rejects(f.invoke(other), /outside allowed scope/);
+  await assert.rejects(f.invoke(args, "hidden"), /unavailable/);
+  assert.equal(f.methods.length, previous);
+  const request = structuredClone({ filters: args.filters, text: "ok" });
+  const pending = f.invoke(request);
+  request.filters.pop();
+  await pending;
+  await f.invoke({ text: "other" });
+  assert.deepEqual(f.received, [args, { text: "other" }]);
+  f.changeSchema();
+  await assert.rejects(f.invoke(args), /changed/);
+  assert.equal(f.count(), 2);
+  assert.deepEqual(f.mcp.tools, []);
+});
+
+test("F118 missing, empty and malformed MCP argument grants fail closed", async (t) => {
+  const f = await fixture(t);
+  for (const options of [
+    { allowArguments: {} },
+    { allowArguments: { observe: [] } },
+    { allowArguments: { observe: [{ text: "ok" }] }, allowTools: [] },
+  ]) {
+    f.configure(options);
+    await f.cmd("connect lab");
+    assert.deepEqual(f.mcp.tools, []);
+    await assert.rejects(f.invoke({ text: "ok" }), /unavailable/);
+  }
+  for (const allowArguments of [
+    null,
+    [],
+    { observe: {} },
+    { observe: [null] },
+    { observe: [[]] },
+    { observe: [{ nested: { password: "example" } }] },
+    { observe: [{ text: "Bearer example" }] },
+  ])
+    await assert.rejects(
+      f.cmd("edit lab " + JSON.stringify({ url: f.url, allowArguments })),
+    );
+  await assert.rejects(
+    f.cmd(
+      'edit lab {"url":"' +
+        f.url +
+        '","allowArguments":{"observe":[{"count":1e999}]}}',
+    ),
+    /numeric argument/,
+  );
+  assert.equal(f.count(), 0);
+});
+
+test("F118 MCP rechecks argument policy while a returned result is being reviewed", async (t) => {
+  const f = await fixture(t);
+  f.configure({ allowArguments: { observe: [{ text: "ok" }] } });
+  const client = new Mcp(
+    f.home,
+    async (text) => {
+      if (text.startsWith("Release untrusted"))
+        f.configure({ allowArguments: {} });
+      return true;
+    },
+    { reviewResults: true },
+  );
+  t.after(() => client.close());
+  await client.command("connect lab", signal());
+  const request = {
+    name: "mcp_lab__observe",
+    id: "c",
+    arguments: { text: "ok" },
+  };
+  await assert.rejects(client.call(request, signal()), /changed/);
+  await assert.rejects(client.call(request, signal()), /unavailable/);
+  assert.equal(f.count(), 1);
+});
+
 test("modern SSE and indirect protected arguments", async (t) => {
   const f = await fixture(t, "sse");
   await f.cmd("connect lab");
@@ -506,6 +604,56 @@ import { Store } from "../src/store/index.js";
 import { Broker } from "../src/broker.js";
 import { attachServers } from "../src/runtime/worker-mcp.js";
 import { Team } from "../src/runtime/team.js";
+test("F118 reconnect during schema transmission consent blocks the old model packet", async (t) => {
+  const f = await fixture(t);
+  const config = new Config(f.home, f.home);
+  config.trust(true);
+  const db = new Store(f.home, ":memory:");
+  t.after(() => db.close());
+  await f.cmd("connect lab");
+  let approvals = 0;
+  const broker = new Broker(
+    config,
+    db,
+    db.create("lead", "build").id,
+    async (text) => {
+      assert.match(text, /MCP schemas:.*mcp_lab__observe/);
+      await f.cmd("reconnect lab");
+      approvals++;
+      return true;
+    },
+    "workspace",
+  );
+  broker.extension = f.mcp;
+  const result = await run({
+    broker,
+    profileId: "lead",
+    profile: {
+      provider: "custom",
+      protocol: "chat-completions",
+      model: "lead",
+      baseURL: f.url,
+      capabilities: {
+        tools: "yes",
+        streaming: "no",
+        contextTokens: 65536,
+        maxOutputTokens: 1024,
+      },
+    },
+    mode: "build",
+    task: "check",
+    context: "",
+    limits: { maxSteps: 2, maxActions: 1, timeoutMs: 15000 },
+    signal: signal(),
+    emit: () => {},
+  });
+  assert.equal(approvals, 1, result.next);
+  assert.match(result.next, /registration changed before model dispatch/);
+  assert.equal(db.charges(broker.id).length, 0);
+  assert.equal(f.methods.filter((method) => method === "initialize").length, 2);
+  assert.equal(f.count(), 0);
+});
+
 test("N06 mail superseding an approved worker in the MCP queue leaves no unknown effect", async (t) => {
   const f = await fixture(t);
   const config = new Config(f.home, f.home);
@@ -600,12 +748,12 @@ test("MCP delegation requires both agent and tool scope, logs parent effect, and
     "workspace",
   );
   const ask: string[] = [];
-  const attach = () =>
+  const attach = (name = "author") =>
     attachServers(
       parent,
       child,
       {
-        name: "author",
+        name,
         description: "author",
         role: "author",
         mode: "build",
@@ -623,6 +771,10 @@ test("MCP delegation requires both agent and tool scope, logs parent effect, and
         if (!c.trusted) throw Error("revoked");
       },
     );
+  f.configure({ agents: ["main"] });
+  await assert.rejects(attach("main"), /reserved/);
+  assert.equal(ask.length, 0);
+  assert.equal(f.methods.length, 0);
   f.configure({ agents: ["other"] });
   await assert.rejects(attach);
   f.configure({ agents: ["author"] });

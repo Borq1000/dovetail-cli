@@ -32,6 +32,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Ajv } from "ajv";
 import type { Extension } from "../broker.js";
 import type { Call } from "../providers/index.js";
@@ -47,6 +48,7 @@ type Server = (Endpoint | {
   revision?: string;
   disabled?: boolean;
   allowTools?: string[];
+  allowArguments?: Record<string, Record<string, unknown>[]>;
   agents?: string[];
 };
 type Remote = {
@@ -79,6 +81,7 @@ type Scope = {
   project?: string;
   agent?: string;
   servers?: string[];
+  tools?: string[];
   guard?: () => void;
   trustVersion?: () => string;
   reviewResults?: boolean;
@@ -171,6 +174,23 @@ function validate(s: Server) {
     browserSource(s.browser);
     browserPermissions(s.browserPermissions);
     return;
+  }
+  keys.push("allowArguments");
+  if (s.allowArguments !== undefined) {
+    const rules = s.allowArguments;
+    assert(rules && typeof rules === "object" && !Array.isArray(rules));
+    for (const [name, variants] of Object.entries(rules)) {
+      assert(/^[a-zA-Z0-9_-]{1,64}$/.test(name) && Array.isArray(variants));
+      for (const args of variants) {
+        assert(args && typeof args === "object" && !Array.isArray(args));
+        checkArguments(args);
+      }
+    }
+    const encoded = JSON.stringify(rules);
+    assert(
+      encoded.length <= 16000 && redact(encoded) === encoded,
+      "Oversized MCP argument policy or inline credentials",
+    );
   }
   if ("url" in s) {
     assert(
@@ -315,6 +335,12 @@ function schema(x: any, depth = 0) {
     assert(typeof x.additionalProperties === "boolean");
   if (x.items) schema(x.items, depth + 1);
 }
+// A configured map is exhaustive. An omitted method or an empty list grants
+// no calls, even if allowTools or the remote schema is more permissive.
+function permittedArguments(server: Server, method: string) {
+  const rules = server.allowArguments;
+  if (rules) return Object.hasOwn(rules, method) ? rules[method] : [];
+}
 const limit = (signal: AbortSignal) => ({
   signal,
   timeout: 15000,
@@ -361,6 +387,7 @@ async function discover(
   remote: Remote,
   signal: AbortSignal,
   server: Server,
+  toolsInScope?: string[],
 ) {
   if (!remote.modern && !remote.client.getServerCapabilities()?.tools)
     return [];
@@ -388,7 +415,9 @@ async function discover(
         );
       if (
         (chrome && t.name !== "list_pages") ||
-        (server.allowTools && !server.allowTools.includes(t.name))
+        (server.allowTools && !server.allowTools.includes(t.name)) ||
+        permittedArguments(server, t.name)?.length === 0 ||
+        (toolsInScope && !toolsInScope.includes(prefix + t.name))
       )
         continue;
       const name = prefix + t.name;
@@ -546,6 +575,8 @@ async function listPage(
 }
 function checkArguments(value: unknown, depth = 0) {
   if (depth >= 12) throw new McpNotDispatched("MCP arguments too deep");
+  if (typeof value === "number" && !Number.isFinite(value))
+    throw new McpNotDispatched("Invalid MCP numeric argument");
   if (value && typeof value === "object")
     for (const [k, v] of Object.entries(value)) {
       if (
@@ -996,6 +1027,7 @@ export class Mcp implements Extension {
               remote,
               AbortSignal.any([signal, AbortSignal.timeout(8000)]),
               server,
+              this.scope.tools,
             );
             remote.check();
             this.check(name, link.source, signal);
@@ -1041,6 +1073,11 @@ export class Mcp implements Extension {
               tools: link?.tools.length ?? 0,
               ...(link?.profile ? { profile: link.profile.tab } : {}),
               allowTools: s.allowTools,
+              ...(s.allowArguments && {
+                argumentVariants: Object.fromEntries(
+                  Object.entries(s.allowArguments).map(([k, v]) => [k, v.length]),
+                ),
+              }),
               agents: s.agents,
               scope:
                 this.scope.project && Object.hasOwn(this.load(true), name)
@@ -1254,7 +1291,11 @@ export class Mcp implements Extension {
       const tools = browserTools(
         "mcp_" + id + "__",
         server.browserPermissions,
-      ).filter((t) => !server.allowTools || server.allowTools.includes("inspect"));
+      ).filter(
+        (t) =>
+          (!server.allowTools || server.allowTools.includes("inspect")) &&
+          (!this.scope.tools || this.scope.tools.includes(t.name)),
+      );
       assert(
         await this.approve(
           "Expose local measurement tools to model " + JSON.stringify(tools),
@@ -1351,7 +1392,7 @@ export class Mcp implements Extension {
         pending.connecting = client;
         await client.connect(channel, limit(signal));
       }
-      const tools = await discover(id, remote, signal, server);
+      const tools = await discover(id, remote, signal, server, this.scope.tools);
       const encoded = JSON.stringify(tools);
       assert(
         encoded === clean(encoded, secrets),
@@ -1412,11 +1453,21 @@ export class Mcp implements Extension {
     }
   }
   async call(call: Call, signal: AbortSignal, current?: () => void) {
+    // Keep the exact method and arguments checked here across rediscovery.
+    call = structuredClone(call);
     const id = call.name.slice(4).split("__")[0];
     const link = this.live(id),
       tool = link?.tools.find((t) => t.name === call.name);
     if (!link || !tool) throw new McpNotDispatched("MCP tool unavailable");
     checkArguments(call.arguments);
+    const server: Server = JSON.parse(link.source);
+    const method = call.name.slice(id.length + 6);
+    const variants = permittedArguments(server, method);
+    if (
+      variants &&
+      !variants.some((args) => isDeepStrictEqual(args, call.arguments))
+    )
+      throw new McpNotDispatched("MCP arguments outside allowed scope");
     if (signal.aborted && link.profile) await link.profile.close();
     signal.throwIfAborted();
     if (
@@ -1477,7 +1528,6 @@ export class Mcp implements Extension {
       // SDK fetch and OAuth capture the original connection at setup. Carry
       // this call's guard through their awaits without mutating shared state.
       const remote = link.remote!;
-      const server: Server = JSON.parse(link.source);
       const operation = {
         remote,
         check: () => {
@@ -1486,7 +1536,7 @@ export class Mcp implements Extension {
         },
       };
       const catalogue = await activeRpc.run(operation, () =>
-        discover(id, remote, signal, server),
+        discover(id, remote, signal, server, this.scope.tools),
       );
       assert(
         JSON.stringify(catalogue) === JSON.stringify(link.tools),
@@ -1499,7 +1549,7 @@ export class Mcp implements Extension {
         rpc(
           remote,
           "tools/call",
-          { name: call.name.slice(id.length + 6), arguments: call.arguments },
+          { name: method, arguments: call.arguments },
           api.CallToolResultSchema,
           signal,
         ),

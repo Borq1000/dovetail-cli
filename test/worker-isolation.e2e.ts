@@ -330,11 +330,14 @@ async function scenario(t: test.TestContext, image?: string) {
           !view.includes(probe(peer)),
       );
     }
-    for (const packet of packets[role]) {
+    for (const [step, packet] of packets[role].entries()) {
       assert.equal(packet.model, "shared");
+      const revoked = role === "bravo" && step > 2;
       assert.deepEqual(
         packet.tools.map((t) => t.function.name).sort(),
-        tools(role).sort(),
+        tools(role)
+          .filter((name) => !revoked || name !== probe(role))
+          .sort(),
       );
       const messages = JSON.stringify(packet.messages);
       for (const field of ["OBJECTIVE", "INSTRUCTIONS", "MEMORY", "VALUE"])
