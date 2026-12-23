@@ -23,16 +23,18 @@ import {
 } from "./capabilities.js";
 
 // A request-local callback is never serialized or included in a replay.
-const dispatchGuards = new WeakMap<ModelRequest, () => void>();
-const observers = new WeakMap<ModelRequest, HttpObserver>();
+const dispatchGuards = new WeakMap<ModelRequest, {
+  check: () => void;
+  observe?: HttpObserver;
+  contract?: string;
+}>();
 export function beforeDispatch(
   request: ModelRequest,
   check: () => void,
   observe?: HttpObserver,
+  contract?: string,
 ) {
-  if (observe) observers.set(request, observe);
-  else observers.delete(request);
-  dispatchGuards.set(request, check);
+  dispatchGuards.set(request, { check, observe, contract });
 }
 export function scope(p: Profile) {
   return createHash("sha256")
@@ -278,13 +280,19 @@ export async function* generate(
   ]);
   let usage: Usage | undefined;
   const attempts: { retries?: number } = {};
-  const observe = observers.get(r);
+  const guard = dispatchGuards.get(r);
+  const observe = guard?.observe;
   let accepted: Parameters<HttpObserver>[0] | undefined;
   try {
     signal.throwIfAborted();
     const account = scope(p);
     const contract = JSON.stringify(capabilities(p));
-    const guard = dispatchGuards.get(r);
+    // A listener can refresh the catalogue between reservation and generation.
+    // Withhold the request before serialization so the hold can settle at zero.
+    if (guard?.contract !== undefined && guard.contract !== contract)
+      throw new RequestRefused(
+        "Model capabilities changed after reservation. Review /profile and retry.",
+      );
     const { suffix, body } = prepare(p, r);
     const output = requestedOutput(p, r);
     if (inputEstimate(p, r, body) + output > contextLimit(p))
@@ -299,7 +307,7 @@ export async function* generate(
       },
       !r.image,
       () => {
-        guard?.();
+        guard?.check();
         // A 429 backoff or a slow ledger write can outlive an observation.
         // Never retry a serialized request under a different model contract.
         if (scope(p) !== account || JSON.stringify(capabilities(p)) !== contract)

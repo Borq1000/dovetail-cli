@@ -231,6 +231,7 @@ export function capabilityReport(p: Profile, live = true) {
   return {
     model: p.model,
     protocol: p.protocol,
+    outputLimit: runnerOutput(effective),
     effective,
     sources,
     restrictedBy,
@@ -244,19 +245,28 @@ export function capabilityReport(p: Profile, live = true) {
 export const capabilities = (p: Profile) => capabilityReport(p).effective;
 export const contextLimit = (p?: Profile) =>
   (p && capabilities(p).contextTokens) ?? defaultLimits.contextTokens;
-export function defaultOutput(p?: Profile) {
+function runnerOutput(cap: Partial<Capabilities>) {
   return Math.max(
     1,
     Math.min(
-      (p && capabilities(p).maxOutputTokens) ?? defaultLimits.maxOutputTokens,
-      Math.floor(contextLimit(p) / 4),
+      cap.maxOutputTokens ?? defaultLimits.maxOutputTokens,
+      Math.floor((cap.contextTokens ?? defaultLimits.contextTokens) / 4),
     ),
   );
 }
+export function defaultOutput(p?: Profile) {
+  return p ? capabilityReport(p).outputLimit : runnerOutput(defaultLimits);
+}
 export function requestedOutput(p: Profile, r: ModelRequest) {
+  if (
+    r.maxOutputTokens !== undefined &&
+    (!Number.isSafeInteger(r.maxOutputTokens) || r.maxOutputTokens < 1)
+  )
+    throw new ProtocolError("maxOutputTokens must be a positive safe integer");
+  const { effective, outputLimit } = capabilityReport(p);
   return Math.min(
-    r.maxOutputTokens ?? Math.min(2048, defaultOutput(p)),
-    capabilities(p).maxOutputTokens ?? Infinity,
+    r.maxOutputTokens ?? Math.min(2048, outputLimit),
+    effective.maxOutputTokens ?? Infinity,
   );
 }
 export function validateControls(
@@ -267,12 +277,18 @@ export function validateControls(
   // Loading profiles or refreshing a catalog must remain possible when an
   // observation narrows a saved control. Revalidate it at serialization time.
   const cap = capabilityReport(p, source === "request").effective;
+  if (p.thinking !== undefined) {
+    if (typeof p.thinking !== "boolean")
+      throw new ProtocolError(path + ".thinking must be boolean");
+    if (p.effort !== undefined)
+      throw new ProtocolError(path + ".thinking conflicts with effort");
+    if (cap.thinking !== "yes")
+      throw new ProtocolError(path + ".thinking unsupported");
+  }
   if (p.provider === "zai" && p.effort)
     throw new ProtocolError(
       path + ".effort unsupported, configure thinking explicitly",
     );
-  if (p.thinking !== undefined && cap.thinking !== "yes")
-    throw new ProtocolError(path + ".thinking unsupported");
   if (
     p.effort &&
     !cap.effort.includes(p.effort) &&

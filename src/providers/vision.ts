@@ -180,10 +180,15 @@ export async function askImage(
     protocol: p.protocol,
     baseURL: p.baseURL,
   });
-  beforeDispatch(request, () => {
-    db.assertDispatch(id, key);
-    verifyApproval();
-  },observeHttp(db,id,"vision",p.model,key));
+  beforeDispatch(
+    request,
+    () => {
+      db.assertDispatch(id, key);
+      verifyApproval();
+    },
+    observeHttp(db, id, "vision", p.model, key),
+    contract,
+  );
   const clock = new RequestClock(request);
   let answer = "",
     usage: Usage | undefined,

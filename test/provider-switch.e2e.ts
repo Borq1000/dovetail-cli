@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-test("F084 F085 F088 F089 F096 F141 /models → /effort → restart → empty handoff → return on one account", async (t) => {
+test("F084 F085 F087 F088 F089 F096 F141 /models → /effort → restart → empty handoff → return on one account", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "dt-model-switch-"));
   const home = join(temp, "state");
   const cwd = join(temp, "root");
@@ -32,6 +32,7 @@ test("F084 F085 F088 F089 F096 F141 /models → /effort → restart → empty ha
             {
               id: "rich",
               max_context_length: 8192,
+              max_output_tokens: 37,
               capabilities: {
                 function_calling: true,
                 streaming: true,
@@ -94,7 +95,13 @@ test("F084 F085 F088 F089 F096 F141 /models → /effort → restart → empty ha
       version: 1,
       defaultProfile: "rich",
       profiles: {
-        rich: { ...common, model: "rich", params, effort: "high" },
+        rich: {
+          ...common,
+          model: "rich",
+          capabilities: { ...common.capabilities, maxOutputTokens: 100 },
+          params,
+          effort: "high",
+        },
         plain: { ...common, model: "plain" },
       },
     }),
@@ -178,6 +185,10 @@ test("F084 F085 F088 F089 F096 F141 /models → /effort → restart → empty ha
   assert.deepEqual(rich.effective.parameters, ["top_p", "seed"]);
   assert.equal(plain.effective.tools, "no");
   assert.equal(plain.effective.contextTokens, 2048);
+  assert.equal(plain.outputLimit, 512);
+  assert.equal(rich.outputLimit, 37);
+  assert.deepEqual(rich.restrictedBy.maxOutputTokens, ["catalog"]);
+  assert.equal(read().rich.capabilities.maxOutputTokens, 100);
   assert.deepEqual(plain.sources.contextTokens, ["profile", "catalog"]);
   assert.deepEqual(plain.effective.parameters, []);
   assert.equal(plain.effective.temperature, "no");
@@ -192,6 +203,7 @@ test("F084 F085 F088 F089 F096 F141 /models → /effort → restart → empty ha
     ["rich", "plain", "rich"],
   );
   for (const p of [posts[0], posts[2]]) {
+    assert.equal(p.max_tokens, rich.outputLimit);
     assert.equal(p.reasoning_effort, "low");
     assert.equal(p.stream, true);
     for (const [k, v] of Object.entries(params)) assert.equal(p[k], v);

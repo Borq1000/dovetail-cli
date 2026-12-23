@@ -154,6 +154,7 @@ async function probe(
     maxOutputTokens: 512,
   };
   const cap = capabilities(p);
+  const contract = JSON.stringify(cap);
   if (cap.tools === "no")
     throw new ProtocolError(
       "Profile or catalogue excludes tools. Choose another profile before probing.",
@@ -172,9 +173,11 @@ async function probe(
   async function turn() {
     signal.throwIfAborted();
     credential(p);
+    if (JSON.stringify(capabilities(p)) !== contract)
+      throw new ProtocolError("Model capabilities changed during probe");
     const estimate = {
       input: Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 64,
-      output: Math.min(512, cap.maxOutputTokens ?? Infinity),
+      output: requestedOutput(p, r),
     };
     if (estimate.input + estimate.output > (cap.contextTokens ?? 32768))
       throw new Error("Probe context exceeds model window");
@@ -186,6 +189,7 @@ async function probe(
         if (key !== undefined) hooks?.beforeDispatch?.(key);
       },
       key === undefined ? undefined : hooks?.observeHttp?.(key),
+      contract,
     );
     const clock = new RequestClock(r);
     let retries = 0;

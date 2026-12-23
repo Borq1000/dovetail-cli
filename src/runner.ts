@@ -66,18 +66,33 @@ export function ensureFits(
   request: ModelRequest,
   adapter = createAdapter(p),
 ) {
+  return reservationEstimate(p, request, adapter).input;
+}
+function reservationEstimate(
+  p: Profile,
+  request: ModelRequest,
+  adapter: ReturnType<typeof createAdapter>,
+) {
   // Builtins count the actual encoded protocol (including params, native packets
   // and schemas). The internal call objects duplicate native arguments.
   const { input: wire, output } = adapter.estimate(request);
-  const size = ["responses", "chat-completions", "ollama"].includes(p.protocol)
+  const builtin = ["responses", "chat-completions", "ollama"].includes(
+    p.protocol,
+  );
+  const size = builtin
     ? wire + 512
     : Math.max(estimate(JSON.stringify(request)) + 512, wire);
-  // An empty handoff previews the runner default. Explicit requests use
-  // the adapter's actual output limit, including catalogue caps.
-  const reserved = request.maxOutputTokens === undefined ? outputOf(p) : output;
+  // An empty handoff previews the runner default. Only builtins enforce
+  // catalogue caps in the serialized body. Keep plugin reservations conservative.
+  const reserved =
+    request.maxOutputTokens === undefined
+      ? outputOf(p)
+      : builtin
+        ? output
+        : Math.max(output, request.maxOutputTokens);
   if (size + reserved > windowOf(p))
     fail("Context too large • /compact, /drop or use an empty handoff", 4);
-  return size;
+  return { input: size, output: reserved };
 }
 export async function run(o: Run) {
   const channel = o.channel;
@@ -352,7 +367,13 @@ async function runInner(o: Run) {
       const added = clean.messages.slice(previous);
       previous = clean.messages.length;
       const contract = JSON.stringify(capabilities(p));
-      const size = ensureFits(p, clean, adapter);
+      // The window can shrink after the run starts. Never raise the original
+      // ceiling or reserve a fresh default in place of the prepared request.
+      clean.maxOutputTokens = Math.min(
+        clean.maxOutputTokens ?? Infinity,
+        outputOf(p),
+      );
+      const { input: size, output } = reservationEstimate(p, clean, adapter);
       if (send !== "workspace") {
         if (
           !send ||
@@ -379,7 +400,9 @@ async function runInner(o: Run) {
               recipient +
                 " • " +
                 size +
-                " bytes (upper estimate) • possible charge\n" +
+                " bytes (upper estimate) • max output " +
+                output +
+                " tokens • possible charge\n" +
                 detail,
               "send:" +
                 hash(
@@ -414,19 +437,24 @@ async function runInner(o: Run) {
         profileId,
         {
           input: size,
-          output: outputOf(p),
+          output,
         },
         p.tariff,
         o.budget,
         { ...accounting, stepId },
         { quota: o.quota, ancestors: o.ancestors, completion },
       );
-      beforeDispatch(clean, () => {
-        db.assertDispatch(id, reservation);
-        // SQLite may have waited for a prior batch. Recheck the live grant last.
-        verifyInput(clean);
-        checkDeadline(signal);
-      },observeHttp(db,id,"generation",p.model,reservation));
+      beforeDispatch(
+        clean,
+        () => {
+          db.assertDispatch(id, reservation);
+          // SQLite may have waited for a prior batch. Recheck the live grant last.
+          verifyInput(clean);
+          checkDeadline(signal);
+        },
+        observeHttp(db, id, "generation", p.model, reservation),
+        contract,
+      );
       try {
         // The adapter's reservation includes protocol overhead and a safety
         // margin. Folding compares the internal request against a byte target.
@@ -434,6 +462,7 @@ async function runInner(o: Run) {
           recipient,
           stepId,
           size,
+          maxOutputTokens: output,
           turnBytes: turn?.after,
           threshold: turn?.target,
           folded: turn?.folded,
