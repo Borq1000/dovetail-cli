@@ -140,6 +140,57 @@ test("F172–174 git pagination and untracked diff preserve index and filter hid
   assert.doesNotMatch(diff, /do not send/);
   assert.deepEqual(git("ls-files", "-s"), index);
 });
+test("F174 commit summaries require visible paths and a commit object in the selected workspace", (t) => {
+  const { root, write } = project(t);
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "user.name=Tools",
+        "-c",
+        "user.email=tools@localhost",
+        ...args,
+      ],
+      { cwd: root, windowsHide: true, encoding: "utf8" },
+    ).trim();
+  git("init", "-q", "--template=");
+  const nested = join(root, "sub");
+  mkdirSync(nested);
+  write("sub/index.ts", "visible source");
+  write("outside.txt", "private sibling contents");
+  git("add", "--", "sub/index.ts", "outside.txt");
+  git("commit", "-qm", "visible commit");
+  const visible = git("rev-parse", "HEAD");
+  write("sub/secrets.txt", "private contents");
+  git("add", "--", "sub/secrets.txt");
+  git("commit", "-qm", "hide this summary");
+  const hidden = git("rev-parse", "HEAD");
+  write("sub/.dovetailignore", "secrets.txt");
+  write("outside.txt", "private sibling update");
+  git("add", "--", "outside.txt");
+  git("commit", "-qm", "sibling only");
+  const blob = git("rev-parse", "HEAD:outside.txt");
+  const files = new FileTools(nested, join(root, "sibling-state"), "fixture");
+  const show = (commit: string) => files.read("git_show", { commit });
+  assert.match(show(visible), /visible commit/);
+  assert.match(show(visible), /index\.ts/);
+  assert.doesNotMatch(show(visible), /outside\.txt/);
+  assert.throws(() => show("HEAD"));
+  assert.throws(() => show(blob));
+  assert.throws(() => show(hidden));
+  const log = files.read("git_log", {});
+  assert.match(log, /visible commit/);
+  assert.doesNotMatch(log, /sibling only|hide this summary/);
+  write("outside.txt", "new sibling change");
+  write("sub/index.ts", "new visible change");
+  assert.match(files.read("git_status", {}), /index\.ts/);
+  assert.doesNotMatch(files.read("git_status", {}), /outside/);
+  assert.doesNotMatch(files.read("git_diff", {}), /new sibling change/);
+});
+
 test("F156 large UTF-8 window is read-only, end is bounded and secret is filtered", (t) => {
   const { write, files } = project(t);
   const path = "report.txt";

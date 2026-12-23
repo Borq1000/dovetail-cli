@@ -71,37 +71,61 @@ export function git(root: string, name: string, a: Args) {
     }
   };
   const offset = Number(a.offset ?? 0);
-  if (name === "git_log" || name === "git_log_page")
-    return redact(
-      run(
-        root,
-        "log",
-        "--format=%h %s",
-        "--skip=" + offset,
-        "-" + Number(a.limit ?? 20),
-        "--",
-        ".",
-      ),
+  // Commit messages are repository-wide. Expose one only when a permitted
+  // path actually changed inside this workspace. Keep names and messages in
+  // one Git response so moving HEAD cannot swap the validated commit.
+  const historyArgs = [
+    "--relative",
+    "--name-only",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "-z",
+  ];
+  function visible(record: string) {
+    const [summary, ...paths] = record.split("\0");
+    if (paths[0]?.startsWith("\n")) paths[0] = paths[0].slice(1);
+    return { summary, paths: paths.filter((path) => path && allowed(path)) };
+  }
+  if (name === "git_log" || name === "git_log_page") {
+    const records = run(
+      root,
+      "log",
+      "--format=%x00%h %s",
+      ...historyArgs,
+      "--skip=" + offset,
+      "-" + Number(a.limit ?? 20),
+      "--",
+      ".",
     );
+    return redact(
+      records
+        .replace(/^\0/, "")
+        .split("\0\0")
+        .map(visible)
+        .filter((item) => item.paths.length)
+        .map((item) => item.summary + "\n")
+        .join(""),
+    );
+  }
   if (name === "git_show") {
     const commit = String(a.commit);
     if (!/^(HEAD|[0-9a-f]{4,64})$/i.test(commit))
       throw Error("Invalid revision");
-    const summary = run(root, "show", "-s", "--format=%H%n%ad%n%B", commit);
-    const paths = run(
+    // git show also accepts blobs and tags. Resolve to a commit first.
+    const oid = run(
       root,
-      "show",
-      "--format=",
-      "--relative",
-      "--name-only",
-      "--no-renames",
-      "-z",
-      commit,
-      "--",
-      ".",
-    )
-      .split("\0")
-      .filter(allowed);
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      commit + "^{commit}",
+    ).trim();
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid))
+      throw Error("Invalid commit");
+    const { summary, paths } = visible(
+      run(root, "show", "--format=%H%n%ad%n%B", ...historyArgs, oid, "--", "."),
+    );
+    if (!paths.length) throw Error("No permitted changes in this revision");
     return redact(summary + "\n" + paths.join("\n"));
   }
   // Git status and diff can invoke clean filters even without external diff.
