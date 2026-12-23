@@ -107,10 +107,14 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
       const append=Store.prototype.append;
       const controller=new AbortController();
       let seen=0;
+      const appendStep=Store.prototype.appendStep;
+      Store.prototype.appendStep=function(...args){
+        const result=appendStep.apply(this,args);
+        if(++seen===Number(process.env.DT_AFTER)) process.exit(93);
+        return result;
+      };
       Store.prototype.append=function(...args){
         const result=append.apply(this,args);
-        if(args[1]==="tool.result") seen++;
-        if(args[1]==="goal.updated" && seen && seen===Number(process.env.DT_AFTER)) process.exit(93);
         if(args[1]==="state.changed" && args[2].state==="generating" && process.env.DT_INTERRUPT)
           controller.abort(process.env.DT_INTERRUPT);
         return result;
@@ -275,3 +279,64 @@ for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
     t.diagnostic(scenario + " requests " + packets.length);
   });
 }
+
+test("F235 kill between tool and snapshot inserts rolls back both rows", async (t) => {
+  const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-step-")));
+  const root = join(tmp, "repo"),
+    home = join(tmp, "home");
+  mkdirSync(root);
+  mkdirSync(home, { mode: 0o700 });
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+  const init = new Store(root, home);
+  const { id } = init.create("fixture", "build");
+  init.append(id, "goal.updated", { objective: "prior" });
+  init.close();
+  const child = join(tmp, "interrupt.mjs");
+  writeFileSync(
+    child,
+    `
+    import {Store} from "${new URL("../src/store/index.js", import.meta.url).href}";
+    const [root,home,id]=process.argv.slice(2);
+    const db=new Store(root,home);
+    db.resume(id);
+    const record=db.record;
+    db.record=function(...args){
+      const event=record.apply(this,args);
+      if(event.type==="tool.result") process.exit(93);
+      return event;
+    };
+    db.appendStep(id,"crash",{name:"read_file",ok:false,content:"not_found"},{objective:"not committed"});
+  `,
+  );
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [child, root, home, id], {
+      windowsHide: true,
+      timeout: 20000,
+    }),
+    { code: 93 },
+  );
+  const db = new Store(root, home);
+  try {
+    db.resume(id);
+    assert(!db.events(id).some((e) => e.turnId === "crash"));
+    assert.equal(db.currentGoal(id)?.objective, "prior");
+    const goal = db.currentGoal(id)!;
+    const { observation, snapshot } = db.appendStep(
+      id,
+      "retry",
+      { name: "read_file", ok: false, content: "not_found" },
+      { ...goal, failures: { marker: 1 } },
+    );
+    assert.equal(observation.seq + 1, snapshot.seq);
+    assert.deepEqual(
+      db
+        .events(id)
+        .filter((e) => e.turnId === "retry")
+        .map((e) => e.type),
+      ["tool.result", "goal.updated"],
+    );
+    assert.equal(db.currentGoal(id)?.failures?.marker, 1);
+  } finally {
+    db.close();
+  }
+});

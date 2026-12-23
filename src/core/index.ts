@@ -72,6 +72,7 @@ export interface AgentOptions {
   tools: Tool[];
   signal: AbortSignal;
   emit(type: string, data: Record<string, unknown>): void;
+  emitStep?(result: Record<string, unknown>, snapshot: Goal): void;
   execute(
     call: Call,
     signal: AbortSignal,
@@ -302,11 +303,20 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     state = to;
   }
   const observations = new Observations(goal.readProgress);
-  function save() {
+  let uncommitted = false;
+  function save(result?: Record<string, unknown>) {
     const progress = observations.snapshot();
     if (progress) goal.readProgress = progress;
     else delete goal.readProgress;
-    o.emit("goal.updated", structuredClone({ ...goal }));
+    const snapshot = structuredClone({ ...goal });
+    if (result && o.emitStep) {
+      uncommitted = true;
+      o.emitStep(result, snapshot);
+      uncommitted = false;
+    } else {
+      if (result) o.emit("tool.result", result);
+      o.emit("goal.updated", snapshot);
+    }
   }
   function finish(code: number, status: State, next: string): Outcome {
     save();
@@ -526,8 +536,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         ? await o.prepare(raw, stepId, signal, stats)
         : raw;
       const clock = new RequestClock(request);
-      let usage: Usage | undefined,
-        native: Message["native"];
+      let usage: Usage | undefined, native: Message["native"];
       let ended = false,
         completed = false,
         adapterStarted = false,
@@ -791,7 +800,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           : "fresh";
         if (!result.ok || result.paths?.length) observations.clear();
         stalled = seen === "repeat";
-        o.emit("tool.result", {
+        const observation = {
           ...result,
           ...(revised ? { operatorRevised: true } : {}),
           content: clipped,
@@ -799,7 +808,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           callId: call.id,
           name: call.name,
           untrusted: true,
-        });
+        };
         messages.push({
           role: "tool",
           callId: call.id,
@@ -813,39 +822,42 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         // The first goal snapshot after a failed result must carry its count.
         // A restart may occur immediately after that journal entry commits.
         let count = 0;
-        if (
-          !result.denied &&
-          (!result.ok || (result.check && result.check.exitCode !== 0))
-        ) {
-          let revision = "";
-          if (strict && !result.check && o.currentRevision) {
-            signal.throwIfAborted();
-            revision = o.withEvidence
-              ? await serialized(o.currentRevision)
-              : o.currentRevision();
+        try {
+          if (
+            !result.denied &&
+            (!result.ok || (result.check && result.check.exitCode !== 0))
+          ) {
+            let revision = "";
+            if (strict && !result.check && o.currentRevision) {
+              signal.throwIfAborted();
+              revision = o.withEvidence
+                ? await serialized(o.currentRevision)
+                : o.currentRevision();
+            }
+            const key = result.check
+              ? JSON.stringify([
+                  result.check.command,
+                  result.check.exitCode,
+                  result.check.revision,
+                ])
+              : JSON.stringify([
+                  call.name,
+                  orderedArguments(actualArgs),
+                  clipped.slice(0, 1024),
+                ]);
+            const fingerprint = createHash("sha256")
+              .update(key)
+              .update(revision)
+              .digest("hex");
+            count = (failures.get(fingerprint) ?? 0) + 1;
+            failures.set(fingerprint, count);
+            if (failures.size > 100)
+              failures.delete(failures.keys().next().value!);
+            goal.failures = Object.fromEntries(failures);
           }
-          const key = result.check
-            ? JSON.stringify([
-                result.check.command,
-                result.check.exitCode,
-                result.check.revision,
-              ])
-            : JSON.stringify([
-                call.name,
-                orderedArguments(actualArgs),
-                clipped.slice(0, 1024),
-              ]);
-          const fingerprint = createHash("sha256")
-            .update(key)
-            .update(revision)
-            .digest("hex");
-          count = (failures.get(fingerprint) ?? 0) + 1;
-          failures.set(fingerprint, count);
-          if (failures.size > 100)
-            failures.delete(failures.keys().next().value!);
-          goal.failures = Object.fromEntries(failures);
+        } finally {
+          save(observation);
         }
-        save();
         signal.throwIfAborted();
         if (seen === "pause")
           return finish(
@@ -917,6 +929,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     }
     return finish(4, "paused", "Step limit · /continue");
   } catch (error) {
+    // Never persist the in-memory half of a rolled-back step via finish().
+    if (uncommitted) throw error;
     const code = (error as any)?.code;
     if (o.signal.aborted || code === 130)
       return finish(130, "cancelled", "/diff · /continue");

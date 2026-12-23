@@ -41,6 +41,9 @@ function emit(type: string, data: Record<string, unknown>) {
   );
   if (db && session && !session.readOnly)
     db.append(session.id, type, clean, turnId);
+  presentEvent(type, clean);
+}
+function presentEvent(type: string, clean: Record<string, any>) {
   if (json)
     console.log(
       JSON.stringify({
@@ -294,6 +297,11 @@ async function main() {
       task,
       signal: abort.signal,
       emit,
+      emitStep(result, goal) {
+        const {observation,snapshot}=execStore.appendStep(execSession, turnId, result, goal);
+        presentEvent(observation.type, observation.data);
+        presentEvent(snapshot.type, snapshot.data);
+      },
       limits,
       budget,
       send: v.send,

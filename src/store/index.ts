@@ -650,6 +650,17 @@ export class Store {
       return this.record(id, type, data, turnId);
     });
   }
+  /** Never expose a tool result without the corresponding recovery state. */
+  appendStep(
+    id: string, turnId: string, result: Record<string, unknown>, goal: Goal,
+    type: "goal.updated" | "plan.updated" | "review.updated" | "ask.updated" | "build.updated" = "goal.updated",
+  ) {
+    return this.transaction(() => {
+      const observation = this.record(id, "tool.result", result, turnId);
+      const snapshot = this.record(id, type, goal, turnId);
+      return { observation, snapshot };
+    });
+  }
   private assertMailHandled(id: string) {
     const pending = new Set<string>();
     for (const { type, data } of this.runtimeEvents(id)) {

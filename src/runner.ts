@@ -42,6 +42,7 @@ export type Run = {
   task: string;
   signal: AbortSignal;
   emit: Emit;
+  emitStep?: import("./core/index.js").AgentOptions["emitStep"];
   steer?: () => string | { user?: string; peers?: string } | undefined;
   goal?: Partial<Goal>;
   limits: Limits;
@@ -254,6 +255,11 @@ async function runInner(o: Run) {
     task: o.task,
     signal,
     emit,
+    emitStep: o.emitStep && ((result, goal) => {
+      o.emitStep!(result, goal);
+      o.channel?.event("tool.result", result);
+      o.channel?.event("goal.updated", { ...goal });
+    }),
     tools,
     adapter: adapter || demoAdapter(mode),
     goal: {

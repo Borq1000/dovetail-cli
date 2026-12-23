@@ -762,6 +762,9 @@ export async function interactive(o: Options) {
     if (type === "text.delta")
       return output.push(String(data.text), !runningGoal?.detached);
     db.append(s.id, type, data, turn);
+    presentEvent(type, data);
+  }
+  function presentEvent(type: string, data: Record<string, unknown>) {
     if (type === "state.changed") {
       step = data.state + " " + data.step;
       ui.refresh();
@@ -1462,6 +1465,12 @@ export async function interactive(o: Options) {
             ].join("\n")
           : systemPreferences,
         signal,
+        emitStep(result, goal) {
+          const { observation } = db.appendStep(
+            s.id, turn, result, goal, side ? `${mode}.updated` : "goal.updated",
+          );
+          presentEvent("tool.result", observation.data);
+        },
         emit: (type, data) =>
           record(
             side && type === "goal.updated" ? mode + ".updated" : type,
@@ -3659,6 +3668,10 @@ export async function interactive(o: Options) {
                   : undefined,
               control,
               signal,
+              emitStep(result, goal) {
+                store.appendStep(session.id, turn, result, goal);
+                observed.observe(result);
+              },
               emit: (type, data) => {
                 if (type === "request.reserved") steps.add(data.stepId);
                 if (type === "tool.result") observed.observe(data);
