@@ -47,7 +47,7 @@
 `/stop` | Прервать выполнение | Cancel current action | —
 `/log` | Последние события терминала | Show recent terminal output | —
 `/last` | Последний активный сеанс | Last active session | —
-`/history [text]` | Поиск сообщений | Search messages | —
+`/history [--before SEQ] [text]` | Поиск сообщений | Search messages | —
 `/archive [on\|off]` | Архивирование сеанса | Archive or unarchive | —
 `/rewind SEQ` | Ответвить диалог без правки файлов | Branch conversation, preserve files | —
 `/sessions [query]` | Поиск сеансов | Search sessions | —
@@ -101,3 +101,5 @@
 Enter отправляет текст, Alt+Enter или Ctrl+J вставляет перенос строки. В буфере /editor Enter создаёт строку, Ctrl+S завершает редактирование, Esc отменяет. Ctrl+L очищает экран. Ctrl+C прерывает работу. На пустой строке в режиме ожидания Ctrl+C закрывает терминал.
 
 Для защиты от случайного запуска команд при вставке используйте терминал с поддержкой bracketed paste. Для буфера обмена в простом режиме используйте /editor.
+
+См. [поиск в истории, возврат к диалогу и удаление](history56.md) для примеров `/history --before`, `/rewind` и `/forget`.

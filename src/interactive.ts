@@ -2928,22 +2928,19 @@ export async function interactive(o: Options) {
         await reset(db.resume(), "resume");
         break;
       case "history": {
-        const query = arg.toLowerCase();
-        const matches = db
-          .events(id)
-          .filter(
-            (e) =>
-              ["message.user", "message.assistant"].includes(e.type) &&
-              String(e.data.content).toLowerCase().includes(query),
-          );
-        show(
-          matches.slice(-100).map((e) => ({
-            seq: e.seq,
-            time: e.time,
-            role: e.type,
-            text: e.data.content,
-          })),
+        const [cursor, filter] = split(rest);
+        const paged = first === "--before";
+        if (paged && !/^\d+$/.test(cursor))
+          fail("Use /history [--before SEQ] [text]");
+        const query = paged ? filter : first === "--" ? rest : arg;
+        const page = db.messageHistory(
+          id,
+          query,
+          paged ? Number(cursor) : undefined,
         );
+        show(page.items);
+        if (page.earlier)
+          show(("/history --before " + page.items[0]!.seq + " " + query).trim());
         break;
       }
       case "archive":
@@ -2955,9 +2952,11 @@ export async function interactive(o: Options) {
         if (!/^\d+$/.test(arg)) fail("/rewind SEQ • /history");
         if (
           await approve(
-            "Создать ветку диалога до сообщения " +
-              arg +
-              "? Файлы, цель и внешние действия не откатываются.",
+            fmt(db.previewRewind(id, Number(arg))) +
+              tr(
+                "\nСоздать ветку диалога, включая это сообщение? Расходы общие. Файлы, цель и внешние действия не откатываются.",
+                "\nBranch through this message? Costs stay shared. Files, goals and external actions are not rolled back.",
+              ),
           )
         )
           await reset(db.rewind(id, Number(arg)));
@@ -3020,16 +3019,21 @@ export async function interactive(o: Options) {
                 memory: db.memory().length,
                 notes: db.knowledge.count(),
                 paths,
-                action:
-                  "Delete project history, anonymous cost totals, memory and trust. Local backups remain.",
+                action: tr(
+                  "Удалить историю проекта, снимки, обезличенные суммы расходов, память, реестр агентов, хуки и разрешения. Отозвать доверие. Рабочие файлы и резервные копии сохранятся.",
+                  "Delete project history, snapshots, anonymous cost totals, memory, agent registry, hooks, grants and trust. Workspace files and backups remain.",
+                ),
               }),
             )
           ) {
-            db.assertProjectRemovable();
-            registry.forgetAtRevision(rosterVersion);
-            forgetHooks(c, db);
-            grants.revoke("all");
-            db.forgetProject();
+            db.forgetProject({
+              sessions,
+              clearPolicies() {
+                registry.forgetAtRevision(rosterVersion);
+                forgetHooks(c, db);
+                grants.revoke("all");
+              },
+            });
             c.trust(false);
             for (const path of paths)
               fs.rmSync(path, { recursive: true, force: true });
@@ -3046,7 +3050,15 @@ export async function interactive(o: Options) {
             hash(workspaceKey(home, root)),
             hash(target.id),
           );
-          if (await approve(fmt(db.previewForget(target.id)) + "\n" + path)) {
+          const preview = {
+            ...db.previewForget(target.id),
+            path,
+            action: tr(
+              "Удалить этот сеанс и его снимки. Копии в других ветках, рабочие файлы и резервные копии сохранятся.",
+              "Delete this session and its snapshots. Branch copies, workspace files and backups remain.",
+            ),
+          };
+          if (await approve(fmt(preview))) {
             db.forget(target.id);
             ui.clearHistory();
             fs.rmSync(path, { recursive: true, force: true });

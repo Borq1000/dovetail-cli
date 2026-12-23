@@ -269,14 +269,65 @@ export class Store {
         [s.name, s.profile, s.id].some((x) => x.toLowerCase().includes(text)),
     );
   }
+  messageHistory(id: string, query: string, before = Number.MAX_SAFE_INTEGER) {
+    if (!Number.isSafeInteger(before) || before < 1)
+      throw Error("Use /history [--before SEQ] [text]");
+    return this.transaction(() => {
+      const reset = Number(this.get(id).reset);
+      const needle = query.toLowerCase();
+      const items = [];
+      let earlier = false;
+      // Scan only dialogue rows. Stop after the first extra match so the
+      // terminal never loads an entire log just to display a page.
+      const rows = this.db.prepare(`
+        SELECT seq,time,type,json_extract(data,'$.content') AS content FROM events
+        WHERE session=? AND seq<? AND type IN ('message.user','message.assistant')
+        ORDER BY seq DESC`);
+      for (const row of rows.iterate(id, before)) {
+        const text = String(row.content ?? "");
+        if (!text.toLowerCase().includes(needle)) continue;
+        if (items.length === 100) {
+          earlier = true;
+          break;
+        }
+        const seq = Number(row.seq);
+        items.push({
+          seq,
+          time: String(row.time),
+          role: String(row.type),
+          text,
+          rewindable: seq > reset,
+        });
+      }
+      return { items: items.reverse(), earlier };
+    }, "read");
+  }
+  previewRewind(id: string, until: number) {
+    this.display?.fence();
+    const reset = Number(this.get(id, true).reset);
+    this.assertIdle(id);
+    this.assertGoalReady(id);
+    if (Number.isSafeInteger(until) && until > reset) {
+      const row = this.db
+        .prepare(`
+          SELECT type,json_extract(data,'$.content') AS content FROM events
+          WHERE session=? AND seq=? AND type IN ('message.user','message.assistant')`)
+        .get(id, until);
+      if (row)
+        return {
+          session: id,
+          through: until,
+          role: row.type,
+          preview: String(row.content ?? "").slice(0, 500),
+        };
+    }
+    throw Error("Choose a visible message sequence from /history");
+  }
   rewind(id: string, until: number) {
     return this.transaction(() => {
-      this.assertResolved();
+      this.previewRewind(id, until);
       const session = this.get(id, true);
-      this.assertIdle(id);
-      const messages = this.visibleMessages(id).filter((e) => e.seq <= until);
-      if (!Number.isSafeInteger(until) || messages.at(-1)?.seq !== until)
-        throw Error("Choose a visible message sequence from /history");
+      const messages = this.visibleMessages(id, until);
       const next = this.insert(String(session.profile), "plan", id);
       const turn = randomUUID();
       this.record(
@@ -1004,10 +1055,15 @@ export class Store {
   }
   // Local history can span profiles. A fresh handoff or rewind may only use
   // individual messages from the current side of the transfer boundary.
-  visibleMessages(id: string) {
-    return this.events(id, Number(this.get(id).reset)).filter(
-      (e) => e.type === "message.user" || e.type === "message.assistant",
-    );
+  visibleMessages(id: string, until = Number.MAX_SAFE_INTEGER) {
+    this.display?.fence();
+    return this.db
+      .prepare(`
+        SELECT seq,turnId,time,type,data FROM events
+        WHERE session=? AND seq>? AND seq<=? AND type IN ('message.user','message.assistant')
+        ORDER BY seq`)
+      .all(id, this.get(id).reset!, until)
+      .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
   }
   transfer(
     id: string,
@@ -1406,6 +1462,12 @@ export class Store {
         : "retain only anonymous workspace cost and call totals by currency",
     };
   }
+  private assertPatchRemovable(id: string) {
+    // Older manual operation receipts can coexist with an unfinished patch.
+    // Deleting that journal would also delete the only recovery snapshots.
+    if (this.patchHome && Journal.hasPending(this.patchHome, this.workspace, id))
+      throw Error("Interrupted patch • /resume " + id + " and inspect /recover");
+  }
   forget(id: string) {
     this.transaction(() => {
       this.get(id, true);
@@ -1415,6 +1477,7 @@ export class Store {
         throw Error(
           "Reconcile unknown operations before forgetting this session",
         );
+      this.assertPatchRemovable(id);
       if (
         this.db
           .prepare("SELECT 1 FROM ledger WHERE session=? AND finished IS NULL")
@@ -1428,16 +1491,6 @@ export class Store {
         )
         .get(account, id);
       if (peer) {
-        if (
-          this.db
-            .prepare(
-              "SELECT 1 FROM ledger WHERE session=? AND finished IS NULL LIMIT 1",
-            )
-            .get(id)
-        )
-          throw Error(
-            "Reconcile pending charges before forgetting a shared session",
-          );
         // Keep the shared charge, dispatch counters and gate state. Never
         // transfer free-form review evidence, worker IDs or provider details.
         this.db
@@ -1469,10 +1522,16 @@ export class Store {
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
     });
   }
-  assertProjectRemovable() {
-    if (this.inFlight.size || this.list().some((s) => s.readOnly))
+  assertProjectRemovable(reviewed?: readonly Session[]) {
+    const sessions = this.list();
+    if (this.inFlight.size || sessions.some((s) => s.readOnly))
       throw Error("Workspace in use");
-    for (const row of this.list()) this.assertMailHandled(row.id);
+    if (reviewed && !isDeepStrictEqual(reviewed, sessions))
+      throw Error("Session list changed. Review /forget --project again.");
+    for (const row of sessions) {
+      this.assertMailHandled(row.id);
+      this.assertPatchRemovable(row.id);
+    }
     this.assertResolved();
     if (
       this.db
@@ -1483,9 +1542,16 @@ export class Store {
     )
       throw Error("Reconcile pending charges before forgetting a project");
   }
-  forgetProject() {
+  forgetProject(review?: {
+    sessions: readonly Session[];
+    clearPolicies: () => void;
+  }) {
     this.transaction(() => {
-      this.assertProjectRemovable();
+      // Another terminal may have created and closed a session during the
+      // prompt. Fence the reviewed list before revoking any project policy
+      // and keep the writer lock through deletion.
+      this.assertProjectRemovable(review?.sessions);
+      review?.clearPolicies();
       this.db
         .prepare(
           "DELETE FROM budget_limits WHERE account IN (SELECT account FROM budget_members JOIN sessions ON session=id WHERE workspace=?)",
