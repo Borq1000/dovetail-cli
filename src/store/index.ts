@@ -1,3 +1,4 @@
+import { WorkspaceBinding } from "../security/workspace.js";
 import { fireHook } from "../extensions/hooks.js";
 import { Knowledge } from "./memory.js";
 import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
@@ -65,6 +66,10 @@ function alive(pid: number) {
 
 export class Store {
   readonly root: string;
+  private readonly binding: WorkspaceBinding;
+  private get workspace() {
+    return this.binding.check();
+  }
   private readonly owner = randomUUID();
   // Only reservations dispatched by this writer can still be active. A new
   // writer must first acquire the session after the previous writer exits.
@@ -91,10 +96,11 @@ export class Store {
     private readonly redact: (s: string) => string = (s) => s,
   ) {
     this.root = realpathSync.native(root);
+    this.binding = new WorkspaceBinding(this.root, home);
     this.db = open(this.root, home);
     this.knowledge = new Knowledge(
       this.db,
-      this.root,
+      () => this.workspace,
       (id, write) => ({ reset: Number(this.get(id, write).reset) }),
       (value) => this.encode(value),
       (fn) => this.transaction(fn),
@@ -131,7 +137,7 @@ export class Store {
   private get(id: string, write = false) {
     const row = this.db
       .prepare("SELECT * FROM sessions WHERE workspace=? AND id=?")
-      .get(this.root, id);
+      .get(this.workspace, id);
     if (!row) throw Error("Unknown session for this workspace");
     if (write && row.owner !== this.owner)
       throw Error("Read-only session. Fork to continue.");
@@ -155,7 +161,7 @@ export class Store {
       .prepare(
         "SELECT *, (SELECT json_extract(data,'$.archived') FROM events WHERE session=sessions.id AND type='session.archive' ORDER BY seq DESC LIMIT 1) archived FROM sessions WHERE workspace=? ORDER BY updated DESC,rowid DESC",
       )
-      .all(this.root)
+      .all(this.workspace)
       .map((r) => this.view(r));
   }
   archive(id: string, archived: boolean) {
@@ -168,7 +174,7 @@ export class Store {
     const messages = this.db.prepare(
       "SELECT session, data FROM events JOIN sessions ON session=id WHERE workspace=? AND type IN ('message.user','message.assistant','decision') ORDER BY updated DESC",
     );
-    for (const row of messages.iterate(this.root)) {
+    for (const row of messages.iterate(this.workspace)) {
       if (String(row.data).toLowerCase().includes(text))
         found.add(String(row.session));
     }
@@ -216,7 +222,7 @@ export class Store {
       )
       .run(
         id,
-        this.root,
+        this.workspace,
         "",
         profile,
         mode,
@@ -359,12 +365,12 @@ export class Store {
               .prepare(
                 "SELECT * FROM sessions WHERE workspace=? AND meaningful=1 AND NOT coalesce((SELECT json_extract(data,'$.archived') FROM events WHERE session=sessions.id AND type='session.archive' ORDER BY seq DESC LIMIT 1),0) ORDER BY updated DESC,rowid DESC LIMIT 1",
               )
-              .all(this.root)
+              .all(this.workspace)
           : this.db
               .prepare(
                 "SELECT * FROM sessions WHERE workspace=? AND substr(id,1,length(?))=? LIMIT 2",
               )
-              .all(this.root, prefix, prefix);
+              .all(this.workspace, prefix, prefix);
       if (!rows.length) throw Error("No matching session in this workspace");
       if (rows.length !== 1) throw Error("Ambiguous session ID");
       const s = this.view(rows[0]);
@@ -449,7 +455,7 @@ export class Store {
   ) {
     if (!this.patchHome) return;
     const patches = join(this.patchHome, "patches");
-    const project = join(patches, sha(this.root));
+    const project = join(patches, sha(this.workspace));
     const source = join(project, sha(parent));
     const destination = join(project, sha(child));
     for (const dir of [patches, project, source]) {
@@ -787,18 +793,18 @@ export class Store {
   memory() {
     return this.db
       .prepare("SELECT text FROM memory WHERE workspace=? ORDER BY rowid")
-      .all(this.root)
+      .all(this.workspace)
       .map((r) => String(r.text));
   }
   remember(text: string) {
     this.db
       .prepare("INSERT OR IGNORE INTO memory VALUES(?,?)")
-      .run(this.root, this.redact(text));
+      .run(this.workspace, this.redact(text));
   }
   forgetMemory(text: string) {
     this.db
       .prepare("DELETE FROM memory WHERE workspace=? AND text=?")
-      .run(this.root, text);
+      .run(this.workspace, text);
   }
   export(id: string) {
     return this.encode({
@@ -891,7 +897,7 @@ export class Store {
         .prepare(
           "SELECT 1 FROM ledger l JOIN sessions s ON s.id=l.session WHERE s.workspace=? AND l.finished IS NULL",
         )
-        .get(this.root)
+        .get(this.workspace)
     )
       throw Error("Reconcile pending charges before forgetting a project");
   }
@@ -902,9 +908,13 @@ export class Store {
         .prepare(
           "DELETE FROM budget_limits WHERE account IN (SELECT account FROM budget_members JOIN sessions ON session=id WHERE workspace=?)",
         )
-        .run(this.root);
-      this.db.prepare("DELETE FROM sessions WHERE workspace=?").run(this.root);
-      this.db.prepare("DELETE FROM memory WHERE workspace=?").run(this.root);
+        .run(this.workspace);
+      this.db
+        .prepare("DELETE FROM sessions WHERE workspace=?")
+        .run(this.workspace);
+      this.db
+        .prepare("DELETE FROM memory WHERE workspace=?")
+        .run(this.workspace);
       this.knowledge.forgetProject();
     });
   }
@@ -913,7 +923,7 @@ export class Store {
       .prepare(
         "SELECT session, operationId, started FROM ops JOIN sessions ON sessions.id=ops.session WHERE workspace=? AND finished IS NULL ORDER BY started",
       )
-      .all(this.root);
+      .all(this.workspace);
   }
   assertResolved() {
     const unresolved = this.outstanding()[0];
@@ -1233,7 +1243,7 @@ export class Store {
             ? this.encode({
                 ...attribution,
                 accountId: this.account(id),
-                projectId: sha(this.root),
+                projectId: sha(this.workspace),
                 sessionId: id,
                 strict,
                 localEstimateMicros: localEstimate,
@@ -1435,7 +1445,7 @@ export class Store {
         .prepare(
           "SELECT ledger.* FROM ledger JOIN sessions ON sessions.id=ledger.session WHERE workspace=? ORDER BY started",
         )
-        .iterate(this.root),
+        .iterate(this.workspace),
       group,
     );
   }

@@ -1,3 +1,4 @@
+import { workspaceKey } from "../src/security/workspace.js";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Store, BudgetError, price } from "../src/store/index.js";
@@ -150,7 +151,7 @@ test("A16 fork shares immutable snapshots, not the undo stack, and survives pare
   const { id } = db.create("glm");
   const parent = new FileTools(db.root, home, id);
   const folder = (session: string) =>
-    join(home, "patches", sha(db.root), sha(session));
+    join(home, "patches", sha(workspaceKey(home, db.root)), sha(session));
   const path = "demo.ts";
   const source = join(root, path);
   try {
@@ -205,7 +206,7 @@ test("A16 fork rejects pending or corrupt patch state and rolls back child", (t)
     parent
       .prepare("create_file", { path: "demo.ts", content: "original" })
       .apply();
-    const project = join(home, "patches", sha(db.root));
+    const project = join(home, "patches", sha(workspaceKey(home, db.root)));
     const before = readdirSync(project);
     const manifest = join(project, sha(id), "history.json");
     const history = JSON.parse(readFileSync(manifest, "utf8"));

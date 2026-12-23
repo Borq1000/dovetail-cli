@@ -1,3 +1,4 @@
+import { WorkspaceBinding } from "./workspace.js";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
@@ -79,17 +80,23 @@ function binding(request: GrantRequest, sources: string[]) {
 export class ApprovalBook {
   private local = new Map<string, Grant>();
   private path: string;
+  private readonly workspace: WorkspaceBinding;
   constructor(
     home: string,
     root: string,
     private now = Date.now,
   ) {
-    this.path = join(home, "approvals-" + digest(root) + ".sqlite");
+    this.workspace = new WorkspaceBinding(root, home);
+    this.path = join(
+      home,
+      "approvals-" + digest(this.workspace.key) + ".sqlite",
+    );
   }
 
   // Re-read every persistent decision from disk so concurrent CLI instances
   // cannot spend the same final repeat, or reuse a revoked rule after restart.
   private persistent<T>(fn: (db: DatabaseSync) => T): T {
+    this.workspace.check();
     const db = new DatabaseSync(this.path);
     try {
       db.exec(
@@ -157,6 +164,7 @@ export class ApprovalBook {
 
   private guard(item: Grant, request: GrantRequest) {
     request.beforeStart = () => {
+      this.workspace.check();
       const stillExists =
         item.scope === "project"
           ? existsSync(this.path) &&
@@ -175,6 +183,7 @@ export class ApprovalBook {
     request: GrantRequest,
     sources: string[],
   ) {
+    this.workspace.check();
     if (!generation) throw Error("No project trust");
     const bound = binding(request, sources);
     if (!bound)
@@ -207,6 +216,7 @@ export class ApprovalBook {
     return item.id;
   }
   consume(generation: string, request: GrantRequest): string | undefined {
+    this.workspace.check();
     if (!generation) return;
     const matches = (item: Grant) =>
       this.valid(item, generation) &&

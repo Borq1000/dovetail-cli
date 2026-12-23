@@ -4,6 +4,7 @@ import {
   type OAuth,
   type Notify,
 } from "./oauth.js";
+import { WorkspaceBinding } from "../security/workspace.js";
 import { atomic, hash } from "../config.js";
 import { redact } from "../security/path.js";
 import {
@@ -450,11 +451,15 @@ function toolResult(
 
 export class Mcp implements Extension {
   private links = new Map<string, Link>();
+  private readonly binding?: WorkspaceBinding;
+  private get projectKey() {
+    return this.binding?.check() ?? this.scope.project;
+  }
   private denied = new Set<string>();
   private sessions = new Map<string, OAuthSession>();
   private session(id: string, s: Server) {
     if (!("url" in s) || !s.oauth) return;
-    const scope = JSON.stringify([id, this.scope.project, this.scope.agent]);
+    const scope = JSON.stringify([id, this.projectKey, this.scope.agent]);
     const key = hash(JSON.stringify([scope, s.url, s.oauth]));
     if (!this.sessions.has(key))
       this.sessions.set(
@@ -467,7 +472,10 @@ export class Mcp implements Extension {
     private home: string,
     private approve: (detail: string) => Promise<boolean>,
     private scope: Scope = {},
-  ) {}
+  ) {
+    if (scope.project && isAbsolute(scope.project))
+      this.binding = new WorkspaceBinding(scope.project, home);
+  }
   get tools() {
     this.scope.guard?.();
     const active = this.servers();
@@ -479,7 +487,7 @@ export class Mcp implements Extension {
     if (project) assert(this.scope.project, "A project is required");
     return join(
       this.home,
-      project ? "mcp-" + hash(this.scope.project!) + ".json" : "mcp.json",
+      project ? "mcp-" + hash(this.projectKey!) + ".json" : "mcp.json",
     );
   }
   private load(project = false): Record<string, Server> {

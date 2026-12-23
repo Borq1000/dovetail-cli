@@ -1,3 +1,4 @@
+import {workspaceKey} from "./security/workspace.js";
 import {
   Board,
   ownsPath,
@@ -1717,7 +1718,7 @@ export async function interactive(o: Options) {
           if (sessions.some((item) => item.readOnly))
             fail("Other sessions active", 3);
           const paths = sessions.map((item) =>
-            join(home, "patches", hash(root), hash(item.id)),
+            join(home, "patches", hash(workspaceKey(home,root)), hash(item.id)),
           );
           if (
             await approve(
@@ -1747,7 +1748,7 @@ export async function interactive(o: Options) {
         }
         const target = arg ? db.resume(arg) : s;
         try {
-          const path = join(home, "patches", hash(root), hash(target.id));
+          const path = join(home, "patches", hash(workspaceKey(home,root)), hash(target.id));
           if (await approve(fmt(db.previewForget(target.id)) + "\n" + path)) {
             db.forget(target.id);
             ui.clearHistory();

@@ -1,3 +1,4 @@
+import { workspaceIdentity, legacyOwner } from "./security/workspace.js";
 import fs from "node:fs";
 import { Ajv } from "ajv";
 import { createPrivateStateDir } from "./security/acl.js";
@@ -96,6 +97,7 @@ export class Config {
   profiles: Profiles | undefined;
   path: string;
   trustFile: string;
+  private openedIdentity: string;
   settings: {
     bindings?: Record<string, string>;
     custom?: Record<string, "allow" | "deny" | "ask">;
@@ -106,6 +108,7 @@ export class Config {
     public root: string,
     public credentialHome: string = home,
   ) {
+    this.openedIdentity = workspaceIdentity(root);
     this.path = join(home, "profiles.json");
     this.trustFile = join(home, "trust-" + hash(root) + ".json");
     this.settings = read(join(home, "settings.json"), {});
@@ -138,10 +141,14 @@ export class Config {
     child.lease = { issuer: this, granted, identity: child.identity() };
   }
   private identity() {
-    const stat = fs.statSync(this.root, { bigint: true });
-    return hash([this.root, stat.dev, stat.ino, stat.birthtimeNs].join("|"));
+    return workspaceIdentity(this.root);
   }
   get trustVersion(): string {
+    try {
+      if (this.identity() !== this.openedIdentity) return "";
+    } catch {
+      return "";
+    }
     if (this.lease)
       return this.lease.issuer.trustVersion === this.lease.granted &&
         this.identity() === this.lease.identity
@@ -151,7 +158,7 @@ export class Config {
       return this.parent.trustVersion;
     const record = read<unknown>(this.trustFile, "");
     if (!record) return "";
-    const identity = this.identity();
+    const identity = this.openedIdentity;
     // Legacy files used the file-system identity without a generation.
     if (record === identity) return identity;
     if (
@@ -174,9 +181,18 @@ export class Config {
       this.lease.granted = "";
       return;
     }
+    if (this.identity() !== this.openedIdentity)
+      fail("Project identity changed. Reopen this workspace.", 3);
+    const original = legacyOwner(read<unknown>(this.trustFile, null));
     atomic(
       this.trustFile,
-      on ? { identity: this.identity(), generation: randomUUID() } : "",
+      on
+        ? {
+            identity: this.openedIdentity,
+            generation: randomUUID(),
+            legacyOwner: original,
+          }
+        : { legacyOwner: original },
     );
   }
   profile(id: string) {

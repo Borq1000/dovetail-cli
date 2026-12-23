@@ -1,3 +1,4 @@
+import { workspaceKey } from "../security/workspace.js";
 import { DatabaseSync } from "node:sqlite";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative, isAbsolute, sep } from "node:path";
@@ -278,7 +279,10 @@ export class AgentRegistry {
       (lstatSync(canonical).mode & 0o077) !== 0
     )
       throw Error("Expected private state permissions");
-    const file = join(canonical, "roster-" + hash(project) + ".sqlite");
+    const file = join(
+      canonical,
+      "roster-" + hash(workspaceKey(canonical, project)) + ".sqlite",
+    );
     const initial: Snapshot = {
       revision: 0,
       roster: { version: 1, agents: [], teams: [] },

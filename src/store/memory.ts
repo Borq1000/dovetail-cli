@@ -132,11 +132,14 @@ export interface MemorySnapshot {
 export class Knowledge {
   constructor(
     private readonly db: DatabaseSync,
-    private readonly root: string,
+    private readonly workspace: () => string,
     private readonly access: SessionAccess,
     private readonly encode: (value: unknown) => string,
     private readonly atomic: <T>(fn: () => T) => T,
   ) {}
+  private get root() {
+    return this.workspace();
+  }
   list(id: string): Fact[] {
     this.access(id);
     return this.db

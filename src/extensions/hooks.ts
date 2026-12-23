@@ -1,3 +1,4 @@
+import { workspaceKey } from "../security/workspace.js";
 import type { Store } from "../store/index.js";
 import type { Broker } from "../broker.js";
 import { Config, atomic, hash } from "../config.js";
@@ -51,7 +52,10 @@ const before = new Set<Event>([
 ]);
 const installed = new WeakMap<Store, Map<string, Policy>>();
 const policyPath = (c: Config) =>
-  join(c.home, "approved-hooks-" + hash(c.root) + ".json");
+  join(
+    c.home,
+    "approved-hooks-" + hash(workspaceKey(c.home, c.root)) + ".json",
+  );
 function parse(text: string): Policy {
   const data = JSON.parse(text);
   if (

@@ -1,3 +1,4 @@
+import { WorkspaceBinding } from "../security/workspace.js";
 import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
 import { join, dirname, relative, isAbsolute } from "node:path";
@@ -147,6 +148,7 @@ function save(path: string, text: string) {
 }
 
 export class Journal {
+  private binding: WorkspaceBinding;
   private folder: string;
   private manifest: string;
   constructor(
@@ -154,11 +156,13 @@ export class Journal {
     state: string,
     session: string,
   ) {
-    this.folder = join(state, "patches", sha(root), sha(session));
+    this.binding = new WorkspaceBinding(root, state);
+    this.folder = join(state, "patches", sha(this.binding.key), sha(session));
     this.manifest = join(this.folder, "history.json");
     fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
   }
   history(): History {
+    this.binding.check();
     try {
       return JSON.parse(fs.readFileSync(this.manifest, "utf8"));
     } catch (error) {
@@ -186,6 +190,7 @@ export class Journal {
     return text;
   }
   private check(path: string, expected: Version) {
+    this.binding.check();
     const now = objectAt(this.root, path);
     if (!same(now.version, expected))
       throw Error(
