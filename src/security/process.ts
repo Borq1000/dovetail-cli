@@ -163,6 +163,11 @@ export function fingerprint(root: string, spec: ProcessSpec) {
     .update(readFileSync(host.executable))
     .digest("hex");
 }
+type OutputObserver = (
+  key: "stdout" | "stderr",
+  content: string,
+  truncated: boolean,
+) => void;
 export type ProcessObserver = (pid: number, container?: string) => void;
 async function hostRun(
   executable: string,
@@ -173,6 +178,7 @@ async function hostRun(
   timeout: number,
   max: number,
   onStart?: ProcessObserver,
+  onOutput?: OutputObserver,
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   const child = spawn(executable, argv, {
@@ -195,6 +201,17 @@ async function hostRun(
         const c = b.subarray(0, max - size);
         chunks[key].push(c);
         size += c.length;
+        if (onOutput && c.includes(10)) {
+          try {
+            onOutput(
+              key,
+              Buffer.concat(chunks[key]).toString("utf8"),
+              truncated,
+            );
+          } catch {
+            terminate();
+          }
+        }
       }
     });
   let termination: Promise<void> | undefined;
@@ -567,6 +584,7 @@ export async function runProcess(
   guard?: () => void,
   expected?: SandboxInputs,
   beforeStart?: () => void,
+  onOutput?: OutputObserver,
 ): Promise<ProcessResult> {
   const coldGo =
     isolated &&
@@ -651,7 +669,14 @@ export async function runProcess(
       ]),
       id,
       "-ec",
-      prepareContainer,
+      // A detached Docker daemon outlives a crashed client. Keep a second
+      // deadline inside background containers. No fallback if timeout is missing.
+      onOutput
+        ? prepareContainer.replace(
+            'exec "$@"',
+            "exec /usr/bin/timeout -k 2 " + Math.ceil(timeout / 1000) + ' "$@"',
+          )
+        : prepareContainer,
       "dovetail",
       sdk,
       seed,
@@ -670,6 +695,7 @@ export async function runProcess(
       timeout,
       max,
       onStart ? (pid) => onStart(pid, name) : undefined,
+      onOutput,
     );
     if (result.cancelled || result.timedOut) {
       try {

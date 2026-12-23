@@ -294,6 +294,7 @@ export async function interactive(o: Options) {
   let broker = new Broker(c, db, s.id, approve, o.permission);
   let systemPreferences = "";
   const assigned = new Map<string, string[]>();
+  broker.enableJobs();
   function record(type: string, data: Record<string, unknown>) {
     if (type === "text.delta") return output.push(String(data.text));
     db.append(s.id, type, data, turn);
@@ -375,6 +376,7 @@ export async function interactive(o: Options) {
         ...(nextBudget.strict || o.budget.strict ? { strict: true } : {}),
       };
     }
+    await broker.jobs?.close();
     await mcp?.close();
     mcp = undefined;
     if (s.id !== next.id) {
@@ -407,6 +409,7 @@ export async function interactive(o: Options) {
       approve,
       broker.permission === "workspace" ? "ask" : broker.permission,
     );
+    broker.enableJobs();
     limits = { ...(latest("limits") || o.limits), ...o.overrides };
     if (canRead()) {
       const pending = broker.files.inspectRecovery();
@@ -957,6 +960,7 @@ export async function interactive(o: Options) {
             fail("Invalid permissions");
           approvals.clear();
           grants.clear("session");
+          await broker.jobs?.close();
           if (arg === "read-only" || arg === "custom") {
             await mcp?.close();
             mcp = undefined;
@@ -1170,6 +1174,29 @@ export async function interactive(o: Options) {
           trusted();
           show(await broker.effect({ name }, async () => broker.files[name]()));
           refreshEvidence();
+        }
+        break;
+      case "background": {
+        if(!arg){control(line);break;}
+        writer();
+        const [executable, ...argv] = parseCommand(arg);
+        const result = await broker.execute(
+          { name: "start_process", arguments: { executable, argv }, id: turn },
+          s.mode as Mode,
+          signal,
+        );
+        show(result.content);
+        break;
+      }
+      case "jobs":
+        if (first === "stop") {
+          writer();
+          show(await broker.jobs!.stop(rest));
+        } else {
+          trusted();
+          if (first === "log") show(broker.jobs!.log(rest));
+          else if (!arg || first === "list") show(broker.jobs!.list());
+          else fail("Use /jobs [log|stop <id>]");
         }
         break;
       case "run":
@@ -1849,7 +1876,6 @@ export async function interactive(o: Options) {
         break;
       }
       case "agent":
-      case "background":
       case "mail":
         control(line);
         break;
@@ -2298,6 +2324,7 @@ export async function interactive(o: Options) {
   } finally {
     if (!s.readOnly) fireHook(db, s.id, "SessionEnd", { kind: "close" });
     ui.close();
+    await broker.jobs?.close();
     await mcp?.close();
   }
 }

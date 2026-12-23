@@ -1,3 +1,5 @@
+import { webSearch, searchRequest, parseSearch } from "./security/search.js";
+import { JobSupervisor, jobTools } from "./security/jobs.js";
 import { canVarySource, type GrantRequest } from "./security/approvals.js";
 import { fireHook } from "./extensions/hooks.js";
 import { rules } from "./extensions/index.js";
@@ -59,7 +61,9 @@ function effectOf(name: string): Effect {
   )
     return "protected";
   if (name === demoTool.name) return "read";
-  if (name === httpTool.name) return "network";
+  if (name === httpTool.name || name === webSearch.name) return "network";
+  if (name === "process_status") return "read";
+  if (name === "start_process" || name === "stop_process") return "process";
   if (processToolNames.some((n) => n === name)) return "process";
   return fileTools.find((t) => t.name === name)?.effect ?? "external";
 }
@@ -67,6 +71,15 @@ function effectOf(name: string): Effect {
 export class Broker {
   files: FileTools;
   extension?: Extension;
+  jobs?: JobSupervisor;
+  enableJobs() {
+    this.jobs ??= new JobSupervisor(
+      (value) => this.config.clean(value),
+      (kind, data) => {
+        this.db.append(this.id, kind, data);
+      },
+    );
+  }
   constructor(
     public config: Config,
     public db: Store,
@@ -85,6 +98,8 @@ export class Broker {
       else
         tools.push(
           httpTool,
+          ...(process.env.DOVETAIL_SEARCH_URL ? [webSearch] : []),
+          ...(this.jobs ? jobTools : []),
           ...processToolNames.map((name) => ({
             name,
             parameters: processSchema,
@@ -318,6 +333,22 @@ export class Broker {
     )
       return denied;
     guard();
+    if (name === "process_status" || name === "stop_process") {
+      if (
+        !this.jobs ||
+        !(await check(effect, "Background process in this session", true))
+      )
+        return denied;
+      guard();
+      const result =
+        name === "stop_process"
+          ? await this.jobs.stop(String(a.id))
+          : a.id
+            ? this.jobs.log(String(a.id))
+            : this.jobs.list();
+      guard();
+      return { ok: true, content: config.clean(JSON.stringify(result)) };
+    }
     if (action?.effect === "read" || name === "demo_test") {
       if (!(await check("read"))) return denied;
       guard();
@@ -381,25 +412,38 @@ export class Broker {
         },
       );
     }
-    if (name === httpTool.name) {
-      if (!(await check("network", "External HTTP GET • no credentials")))
+    if (name === httpTool.name || name === webSearch.name) {
+      if (name === webSearch.name && !process.env.DOVETAIL_SEARCH_URL)
+        return denied;
+      const url =
+        name === webSearch.name
+          ? searchRequest(process.env.DOVETAIL_SEARCH_URL!, String(a.query))
+          : String(a.url);
+      if (
+        !(await check("network", "External HTTP GET • no credentials • " + url))
+      )
         return denied;
       guard();
-      return this.effect({ name, url: a.url }, async () => {
-        const content = await httpGet(String(a.url), signal, guard);
+      return this.effect({ name, url }, async () => {
+        const raw = await httpGet(url, signal, guard);
+        const content = name === webSearch.name ? parseSearch(raw) : raw;
         guard();
         return { ok: true, content: config.clean(content) };
       });
     }
-    if (processToolNames.some((n) => n === name)) {
+    if (name === "start_process" || processToolNames.some((n) => n === name)) {
+      if (name === "start_process" && !this.jobs) return denied;
       const spec = a as unknown as ProcessSpec;
       const sandbox = await sandboxStatus(signal);
       guard();
-      if (!sandbox.available && permission === "custom")
+      if (
+        !sandbox.available &&
+        (permission === "custom" || name === "start_process")
+      )
         return {
           ...denied,
           content:
-            "Custom policy requires verified isolation: " + sandbox.reason,
+            "This operation requires verified isolation: " + sandbox.reason,
         };
       if (requireIsolation && !sandbox.available)
         throw Error("Required script isolation unavailable");
@@ -432,6 +476,23 @@ export class Broker {
         fail("Executable changed", 3);
       if (before !== revision(config.root))
         fail("Project changed after approval", 3);
+      if (name === "start_process") {
+        const jobs = this.jobs!;
+        return this.effect({ name, spec, before }, async (operationId) => {
+          const info = await jobs.start(
+            operationId,
+            config.root,
+            spec,
+            signal,
+            sandbox,
+            current,
+            guard,
+            inputs,
+            request?.beforeStart,
+          );
+          return { ok: true, content: JSON.stringify(info) };
+        });
+      }
       return this.effect(
         { name, spec, key, before },
         async (operationId) => {

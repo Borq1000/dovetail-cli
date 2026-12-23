@@ -226,7 +226,8 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Доставка инструкций",
     "Send or inspect queued instructions",
   ],
-  ["background", "", "Активные задачи", "Active tasks"],
+  ["jobs","[log|stop ID]","Управление процессами","Inspect or stop background processes"],
+  ["background", "[command args...]", "Активные задачи и запуск в Docker", "Active tasks or isolated command"],
   ["agents", "", "Роли и исполнители", "Show roles and agents"],
   [
     "delegate",
