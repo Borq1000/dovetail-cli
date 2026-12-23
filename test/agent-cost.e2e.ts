@@ -342,11 +342,22 @@ test(
       spentMicros: 340,
       reservedMicros: hold,
     });
-    const second = await visit([
+    // Reassignment takes effect when the board is saved. The old discussion
+    // and log must already be inaccessible before the next worker starts.
+    const waiting = await visit([
       "/team team",
       "/board retry right reviewer RETRY_258",
-      "/board run",
+      "/agent " + right + " log",
+      "/agent " + right + " open",
+      "/agent main",
     ]);
+    assert.match(waiting.stdout, /Agent session unavailable/);
+    assert.doesNotMatch(waiting.stdout, /audit value 258/);
+    assert.deepEqual(waiting.history, []);
+    assert.ok(!waiting.members.some((m) => m.id === right));
+    assert.deepEqual(waiting.jobs.map((j) => j.state), ["reported", "waiting"]);
+    assert.equal(traffic.length, 3);
+    const second = await visit(["/team team", "/board run"]);
     assert.deepEqual(traffic.slice(3), ["reviewer"]);
     assert.deepEqual(second.jobs[0], first.jobs[0]);
     assert.equal(second.jobs[1].state, "reported");
@@ -387,6 +398,45 @@ test(
       final.http.find((a) => a.charge === lost.charge),
       { ...lost, costMicros: 45, reservedMicros: null },
     );
+  },
+);
+
+test(
+  "F007 F014 rejected delivery across a role change preserves retry capacity, old mail and the history boundary",
+  { timeout: 120000 },
+  async (t) => {
+    const { visit, traffic, right } = await fixture(t, "stop");
+    const first = await visit(["/team team", "/board run"], true);
+    assert.equal(first.mail.length, 1);
+    for (let i = 0; i < 2; i++) {
+      const refused = await visit([
+        "/team team",
+        ...(i ? [] : [
+          "/board retry right reviewer RETRY_258",
+          "/board retry left qa Verify independently",
+        ]),
+        "/board run",
+      ]);
+      assert.deepEqual(traffic.slice(3), ["qa"]);
+      assert.equal(refused.jobs[0].state, "reported");
+      assert.equal(refused.jobs[0].tries, 2);
+      assert.deepEqual(refused.mail, first.mail);
+      assert.equal(refused.jobs[1].tries, 1);
+      assert.equal(refused.jobs[1].state, "waiting");
+      assert.match(refused.stdout, /different role/);
+      assert.deepEqual(refused.history, []);
+    }
+    const recovered = await visit([
+      "/team team",
+      "/board retry right critic RETRY_014",
+      "/board run",
+    ]);
+    assert.deepEqual(traffic.slice(3), ["qa", "critic"]);
+    assert.deepEqual(recovered.mail, []);
+    assert.equal(recovered.jobs[1].tries, 2);
+    assert.equal(recovered.jobs[1].state, "reported");
+    assert.ok(recovered.members.some((m) => m.id === right));
+    assert.doesNotMatch(JSON.stringify(recovered.history), /audit value 258/);
   },
 );
 

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { assertPrompt, fireHook } from "../extensions/hooks.js";
 import type { Store } from "../store/index.js";
+import type { Job } from "./board.js";
 
 type Receipt = "queued" | "delivered" | "dispatched" | "accepted" | "cancelled";
 type TaskSource = "user" | "coordinator";
@@ -127,6 +128,7 @@ export class Team {
   ) {
     for (const e of db.runtimeEvents(session)) {
       const data = e.data;
+      if (e.type === "runtime.board") this.observeBoard(data.jobs, e.seq);
       if (
         data.id &&
         ["runtime.member", "runtime.metrics", "runtime.activity"].includes(
@@ -171,15 +173,30 @@ export class Team {
         entry.tool = undefined;
       }
   }
+  // A board reassignment commits before the replacement worker starts. The
+  // previous role's log must disappear even if the new launch is refused.
+  observeBoard(jobs: readonly Job[], seq: number) {
+    for (const job of jobs) {
+      const id = job.board + "-" + job.key;
+      const old = this.members.get(id);
+      if (old && old.role !== job.agent) {
+        this.activity.delete(id);
+        this.members.delete(id);
+        this.observed.delete(id);
+        this.historyStart.set(id, seq);
+      }
+    }
+  }
   private replace(member: Member, seq: number) {
     const old = this.members.get(member.id);
     // Board retries reuse an address. Keep the operator's complete audit
     // trail, but never mix previous owners into this agent's log or panel.
     if (
-      old &&
-      (old.profile !== member.profile ||
-        old.role !== member.role ||
-        old.historyScope !== member.historyScope)
+      old
+        ? old.profile !== member.profile ||
+          old.role !== member.role ||
+          old.historyScope !== member.historyScope
+        : this.historyStart.has(member.id)
     ) {
       this.activity.delete(member.id);
       this.historyStart.set(member.id, seq);
@@ -231,6 +248,21 @@ export class Team {
       attempt,
     );
   }
+  checkRecipient(id: string, profile: string, role: string, policy?: string) {
+    const pending = this.inbox(id);
+    if (pending.some((x) => x.profile !== profile))
+      throw Error("Undelivered mail belongs to a different profile");
+    if (pending.some((x) => (x.role ?? this.members.get(id)?.role) !== role))
+      throw Error(
+        "Undelivered mail belongs to a different role. Review via /mail before reassigning.",
+      );
+    const recipient = this.audience?.(profile);
+    if (pending.some((m) => m.audience !== recipient || m.policy !== policy))
+      throw Error(
+        "Mailbox recipient changed. Inspect /mail and cancel undelivered instructions before reassigning.",
+      );
+    return recipient;
+  }
   start(
     id: string,
     profile: string,
@@ -255,18 +287,7 @@ export class Team {
     )
       throw Error("Invalid or inactive agent parent");
     if (upstream) parent = AbortSignal.any([parent, upstream.signal]);
-    const pending = this.inbox(id);
-    if (pending.some((x) => x.profile !== profile))
-      throw Error("Undelivered mail belongs to a different profile");
-    if (pending.some((x) => (x.role ?? this.members.get(id)?.role) !== role))
-      throw Error(
-        "Undelivered mail belongs to a different role. Review via /mail before reassigning.",
-      );
-    const recipient = this.audience?.(profile);
-    if (pending.some((m) => m.audience !== recipient || m.policy !== policy))
-      throw Error(
-        "Mailbox recipient changed. Inspect /mail and cancel undelivered instructions before reassigning.",
-      );
+    const recipient = this.checkRecipient(id, profile, role, policy);
     if (taskSource === "user") assertPrompt(this.db, this.session, task);
     const attempt = randomUUID();
     const entry = this.db.append(
@@ -458,6 +479,7 @@ export class Team {
     });
   }
   history(id: string) {
+    if (!this.members.has(id) && this.historyStart.has(id)) return [];
     const start = this.historyStart.get(id) ?? 0;
     return this.db
       .runtimeEvents(this.session)

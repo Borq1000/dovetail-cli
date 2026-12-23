@@ -159,7 +159,9 @@ export async function interactive(o: Options) {
     routes = new Map<string, string>();
 
   const registry = new AgentRegistry(c);
-  let board = new Board(db, s.id);
+  const openBoard = () =>
+    new Board(db, s.id, (jobs, seq) => team.observeBoard(jobs, seq));
+  let board = openBoard();
   let useTeam: Strategy | "auto" = "single";
   let teamDepth = 1;
   let roster = "";
@@ -171,6 +173,10 @@ export async function interactive(o: Options) {
     );
   }
   const integrated = new Set<string>();
+  const workerProfileId = (job: Job, spec: Specialist) =>
+    spec.profile || job.profile || routes.get(spec.mode) || s.profile;
+  const workerPolicy = (spec: Specialist, revision?: number) =>
+    hash(JSON.stringify([spec, revision]));
   async function schedule(
     signal: AbortSignal,
     reviewersOnly = useTeam === "review",
@@ -189,10 +195,31 @@ export async function interactive(o: Options) {
       trusted();
       writer();
       db.assertResolved();
+      let mailError: unknown;
       const work = board.claim(
         useTeam === "review" || teamDepth > 1 ? 1 : 3,
-        (j) => specialist(j.agent).mode,
+        (job) => {
+          const spec = specialist(job.agent);
+          const address = job.board + "-" + job.key;
+          // A recovered mailbox mismatch must not spend an attempt or
+          // block an independent assignment. Check again at actual start.
+          if (team.inbox(address).length) {
+            try {
+              team.checkRecipient(
+                address,
+                workerProfileId(job, spec),
+                spec.name,
+                workerPolicy(spec, registry.revision()),
+              );
+            } catch (error) {
+              mailError ??= error;
+              return undefined;
+            }
+          }
+          return spec.mode;
+        },
       );
+      if (!work.length && mailError) throw mailError;
       if (!work.length) break;
       try {
         const outcomes = await workers(
@@ -857,7 +884,7 @@ export async function interactive(o: Options) {
     grants.clear("session");
     attached.clear();
     team = openTeam();
-    board = new Board(db, s.id);
+    board = openBoard();
     useTeam = "single";
     teamDepth = 1;
     roster = "";
@@ -3076,8 +3103,7 @@ export async function interactive(o: Options) {
         job,
         spec,
         task,
-        profile:
-          spec.profile || job.profile || routes.get(spec.mode) || s.profile,
+        profile: workerProfileId(job, spec),
         agent: job.board + "-" + job.key,
       };
     });
@@ -3493,7 +3519,7 @@ export async function interactive(o: Options) {
               detail?.job.objective ?? text,
               signal,
               parentId,
-              spec ? hash(JSON.stringify([spec, revisionAtStart])) : undefined,
+              spec ? workerPolicy(spec, revisionAtStart) : undefined,
               detail ? "coordinator" : "user",
             );
             const attribution = {

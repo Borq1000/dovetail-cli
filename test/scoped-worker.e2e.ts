@@ -44,7 +44,7 @@ function verify(packets: Packet[], role: Role, allowed: string | undefined) {
   const [initial, reply] = packets;
   const wire = JSON.stringify(packets);
   const leak = wire.match(
-    /SCOPE_(?:SIBLING|PREFIX|RULE|MEMORY|HISTORY|PARENT)/,
+    /SCOPE_(?:SIBLING|PREFIX|RULE|MEMORY|HISTORY|PARENT|SKILL)/,
   );
   assert.ok(!leak, role + " received " + leak?.[0]);
   assert.ok(
@@ -123,6 +123,7 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     "left/report.txt.bak": "SCOPE_SIBLING_048",
     "rightside/outside.txt": "SCOPE_PREFIX_048",
     "AGENTS.md": "SCOPE_RULE_048",
+    ".agents/skills/trace/SKILL.md": "SCOPE_SKILL_142",
   })) {
     const path = join(root, name);
     mkdirSync(dirname(path), { recursive: true });
@@ -294,7 +295,14 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     return stdout;
   }
 
-  const start = await visit(["/team team", "/board run"]);
+  const start = await visit([
+    "/team team",
+    "/skills assign review project:trace",
+    "/skills assign agent:alpha project:trace",
+    "/board run",
+  ]);
+  assert.match(start, /SCOPE_SKILL_142/);
+  assert.match(start, /path-restricted specialist cannot receive workspace skills/);
   assert.match(start, /DECISION .*delegation/);
   assert.match(start, /"readPaths"/);
   assert.equal(packets.length, 4, start);

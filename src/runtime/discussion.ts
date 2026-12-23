@@ -1,5 +1,6 @@
 import type { Store } from "../store/index.js";
 import type { AgentRegistry, Specialist } from "./registry.js";
+import type { Job } from "./board.js";
 import { hash, type Config } from "../config.js";
 import { memoryRecipient } from "../store/memory.js";
 
@@ -101,7 +102,8 @@ export function discussion(
 ): Discussion {
   if (!id || ["main", "all", "user"].includes(id))
     throw Error("Choose a worker session");
-  const events = db.runtimeEvents(session).filter((e) => e.data.id === id);
+  const runtime = db.runtimeEvents(session);
+  const events = runtime.filter((e) => e.data.id === id);
   const last = events.findLast((e) => e.type === "runtime.member");
   const receipt: Receipt | undefined = events.findLast(
     (e) => e.type === "runtime.discussion",
@@ -111,7 +113,16 @@ export function discussion(
     !last ||
     last.data.attempt !== receipt.attempt ||
     receipt.role !== last.data.role ||
-    receipt.profile !== last.data.profile
+    receipt.profile !== last.data.profile ||
+    runtime.some(
+      (e) =>
+        e.seq > last.seq &&
+        e.type === "runtime.board" &&
+        e.data.jobs.some(
+          (j: Job) =>
+            j.board + "-" + j.key === id && j.agent !== receipt.role,
+        ),
+    )
   )
     throw Error("Agent session unavailable. Use /board retry or /agent main");
   const spec = validateDiscussion(c, registry, receipt);

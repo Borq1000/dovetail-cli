@@ -147,6 +147,7 @@ export class Board {
   constructor(
     private db: Store,
     private session: string,
+    private onSaved?: (jobs: readonly Job[], seq: number) => void,
   ) {
     const snapshot = db
       .runtimeEvents(session)
@@ -172,6 +173,7 @@ export class Board {
     const event = this.db.saveBoard(this.session, this.version, next);
     this.version = event.seq;
     this.jobs = event.data.jobs;
+    this.onSaved?.(this.jobs, this.version);
   }
   plan(entries: Assignment[]) {
     if (this.jobs.some((x) => x.state !== "reported"))
@@ -198,7 +200,7 @@ export class Board {
       throw Error("Active tasks");
     this.save([]);
   }
-  claim(width: number, group: (x: Job) => string = () => "default") {
+  claim(width: number, group: (x: Job) => string | undefined = () => "default") {
     if (!Number.isInteger(width) || width < 1 || width > 3)
       throw Error("Expected concurrency from 1 to 3");
     const jobs = this.list();
@@ -216,6 +218,7 @@ export class Board {
     for (const job of ready) {
       if (result.length === width) break;
       const lane = group(structuredClone(job));
+      if (lane === undefined) continue;
       if (result.length && selectedGroup !== lane) continue;
       if (result.some((other) => conflicts(job.paths, other.paths))) continue;
       if (job.tries >= 3) throw Error("Attempt limit for " + job.key);
