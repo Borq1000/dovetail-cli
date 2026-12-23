@@ -635,6 +635,8 @@ function toolResult(
 
 export class Mcp implements Extension {
   private links = new Map<string, Link>();
+  // Keep the shutdown barrier until close or explicit reconnection.
+  private retired = new Map<string, Promise<void>>();
   // Only local descriptions of failures, scoped to this configuration.
   private failures = new Map<string, { config: string; reason: string }>();
   private async failed(id: string, link: Link, reason: string) {
@@ -652,7 +654,7 @@ export class Mcp implements Extension {
       return "missing credential";
     }
     const config = JSON.stringify(s);
-    if (link && link.source !== config)
+    if (this.retired.has(id) || (link && link.source !== config))
       return "configuration changed, reconnect";
     const failure = this.failures.get(id);
     return !link && failure?.config === hash(config)
@@ -783,20 +785,29 @@ export class Mcp implements Extension {
       lock.close();
     }
   }
-  private servers() {
+  private servers(projectOnly = false) {
     const global = this.load();
-    if (!this.scope.project) return global;
-    const project = this.configuration(true);
+    const project = this.scope.project ? this.configuration(true) : undefined;
+    if (projectOnly) assert(project, "A project is required");
     // In-memory only. Bind inherited approvals to the absence of an override,
     // even if another CLI added and removed it between consecutive checks.
     // The prefix also distinguishes identical legacy entries in both scopes.
     for (const [id, server] of Object.entries(global)) {
-      if (Object.hasOwn(project.servers, id)) continue;
+      if (!project || Object.hasOwn(project.servers, id)) continue;
       const removed = project.removedRevisions?.[hash(id)];
       server.revision =
         "global:" + (server.revision ?? "") + ":" + (removed ?? "");
     }
-    return { ...global, ...project.servers };
+    const active = project ? { ...global, ...project.servers } : global;
+    // A hand-edited registration can later be restored byte for byte. Once
+    // drift is observed, retire even idle and pending approvals permanently.
+    for (const [id, link] of this.links) {
+      if (link.source === JSON.stringify(active[id])) continue;
+      const shutdown = this.disconnect(id);
+      this.retired.set(id, shutdown);
+      void shutdown.catch(() => {}); // disconnect/close will await it
+    }
+    return projectOnly ? project!.servers : active;
   }
   private check(id: string, source: string, signal?: AbortSignal) {
     this.scope.guard?.();
@@ -818,6 +829,11 @@ export class Mcp implements Extension {
     assert(!this.denied.has(id), "MCP logged out");
   }
   private async disconnect(id: string) {
+    const shutdown = this.retired.get(id);
+    if (shutdown) {
+      this.retired.delete(id);
+      return shutdown;
+    }
     const link = this.links.get(id);
     this.links.delete(id);
     link?.cancel?.abort();
@@ -907,7 +923,8 @@ export class Mcp implements Extension {
     }
   }
   async close() {
-    await Promise.all([...this.links.keys()].map((id) => this.disconnect(id)));
+    const ids = [...this.links.keys(), ...this.retired.keys()];
+    await Promise.all(ids.map((id) => this.disconnect(id)));
   }
   async command(args: string, signal: AbortSignal) {
     const project = /^--project\s+/.test(args.trim());
@@ -991,7 +1008,7 @@ export class Mcp implements Extension {
         "MCP " + action + " " + id + " • " + (project ? "project" : "global")
       );
     }
-    const servers = project ? this.load(true) : this.servers();
+    const servers = this.servers(project);
     if (id) assert(Object.hasOwn(servers, id), "Unknown MCP server");
     if (action === "tools")
       return JSON.stringify(
@@ -1100,13 +1117,15 @@ export class Mcp implements Extension {
                 ? "disabled"
                 : this.denied.has(name)
                   ? "logged out"
-                  : !link
-                    ? "disconnected"
-                    : !link.browser && !link.remote && !link.tools.length
-                      ? "connecting"
-                      : link.source === JSON.stringify(s)
-                        ? "connected"
-                        : "reconnect required",
+                  : this.retired.has(name)
+                    ? "reconnect required"
+                    : !link
+                      ? "disconnected"
+                      : !link.browser && !link.remote && !link.tools.length
+                        ? "connecting"
+                        : link.source === JSON.stringify(s)
+                          ? "connected"
+                          : "reconnect required",
               tools: link?.tools.length ?? 0,
               ...(link?.profile ? { profile: link.profile.tab } : {}),
               allowTools: s.allowTools,
