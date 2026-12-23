@@ -412,12 +412,16 @@ export class BrowserProbe {
     parent: AbortSignal,
     current?: () => void,
   ) {
-    const signal = AbortSignal.any([
-      parent,
-      AbortSignal.timeout(30000),
-      this.stop.signal,
-    ]);
+    const deadline = AbortSignal.timeout(30000);
+    const signal = AbortSignal.any([parent, deadline, this.stop.signal]);
+    let phase = "browser startup";
     const check = () => {
+      if (deadline.aborted && signal.reason === deadline.reason) {
+        throw new BrowserFailure(
+          "Local browser inspection timed out during " + phase +
+          ". Check local app state before retrying.",
+        );
+      }
       signal.throwIfAborted();
       current?.();
       this.guard();
@@ -428,7 +432,7 @@ export class BrowserProbe {
     this.image = undefined;
     const source = snapshot(this.origin, this.root, check);
     const browser = await launchIsolatedChrome(check);
-    let phase = "context creation";
+    phase = "context creation";
     const stop = () => void browser.close().catch(() => {});
     signal.addEventListener("abort", stop, { once: true });
     try {
@@ -560,7 +564,12 @@ export class BrowserProbe {
       );
     } finally {
       signal.removeEventListener("abort", stop);
-      await browser.close();
+      try {
+        await browser.close();
+      } catch {
+        this.image = undefined;
+        throw new BrowserFailure("Local browser shutdown failed after " + phase + ". Check the isolated browser before retrying.");
+      }
     }
   }
 }

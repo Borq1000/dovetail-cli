@@ -36,11 +36,12 @@ const fields = [
   '<div role="spinbutton">PRIVATE</div>',
 ];
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, onRequest?: () => void) {
   const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-screen-")));
   const home = join(tmp, "home");
   mkdirSync(home, { mode: 0o700 });
   const server = createServer((_, res) => {
+    onRequest?.();
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><style>
       body {margin:0; background:#123456}
@@ -202,5 +203,32 @@ test(
     await assert.rejects(f.save(id), /changed/);
     for (const dir of [original, f.home])
       assert.deepEqual(readdirSync(dir), ["mcp.json"]);
+  },
+);
+
+test(
+  "F125 browser deadline names only the failed phase and drops unfinished screenshots",
+  chrome,
+  async (t) => {
+    const timeout = new AbortController();
+    const f = await fixture(t, () =>
+      timeout.abort(Error("PRIVATE cancellation reason")),
+    );
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    let replaced = false;
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      if (!replaced && ms === 30000) {
+        replaced = true;
+        return timeout.signal;
+      }
+      return original(ms);
+    });
+    await assert.rejects(f.capture(), {
+      message:
+        "Local browser inspection timed out during local app load. Check local app state before retrying.",
+    });
+    assert.equal(replaced, true);
+    assert.equal(timeout.signal.aborted, true);
+    assert.deepEqual(readdirSync(f.home), ["mcp.json"]);
   },
 );

@@ -57,7 +57,7 @@
 `/clear` | Начать чистую сессию | Start fresh session | —
 `/forget [id\|--project]` | Удалить выбранную историю | Forget selected history | —
 `/export [path]` | Экспорт без секретов | Export redacted history | —
-`/stats [http\|strategy\|profile\|session\|agentId\|taskId\|teamId\|attemptId\|goalId\|role\|day\|month]` | Статистика проекта | Workspace usage breakdown | —
+`/stats [http\|strategy\|strategyRun\|project\|profile\|session\|agentId\|taskId\|teamId\|attemptId\|goalId\|role\|day\|month]` | Статистика проекта | Workspace usage breakdown | —
 `/usage` | Расход токенов | Inspect token usage | —
 `/cost [review ID\|reconcile ID input output [cached reasoning cacheWrite]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
 `/budget [amount currency [strict] \| day amount \| month amount]` | Лимит расходов | Set spending limit | —
