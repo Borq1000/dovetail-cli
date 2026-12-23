@@ -743,9 +743,6 @@ export class Store {
     // A competing writer can commit between the queue's last check and
     // BEGIN IMMEDIATE. Approval must stay bound to the reviewed evidence
     // even when the user has no TaskCompleted hook installed.
-    const manual = completion.type === "task.queue" && completion.data.receipt?.approvedAt;
-    if (!policy && !manual)
-      return this.append(id, type, data, turn);
     return this.transaction(() => {
       const event = this.record(id, type, data, turn ?? randomUUID());
       const evidence = completionEvidence(

@@ -158,3 +158,45 @@ test("F234 reject inaccessible evidence, ambiguous Unicode and conflicting exact
     parseProposal("create ../out.txt", '[{"part":1,"checks":["review:look"]}]'),
   );
 });
+
+test("F234 automatic acceptance also checks the tree inside the writer transaction", (t) => {
+  const { root, db, id, queue } = draft(t);
+  const item = queue.add("Create out.txt containing the exact text OK");
+  const path = join(root, "out.txt");
+  queue.start(item.id, "attempt");
+  writeFileSync(path, "OK");
+  const goal = {
+    ...item,
+    queueId: item.id,
+    attemptId: "attempt",
+    mode: "build" as const,
+    artifacts: ["out.txt"],
+    plan: [],
+    doneEvidence: [],
+    runLimits: {},
+    verification: evaluate(
+      { ...item, doneEvidence: [] },
+      revision(root),
+      () => root,
+    ),
+  };
+  db.append(id, "goal.updated", goal, "attempt");
+  db.append(id, "state.changed", { state: "completed" }, "attempt");
+  const commit = () =>
+    queue.finish(item.id, { status: "completed", goal }, "attempt");
+  const append = db.appendCompletion.bind(db);
+  const race = t.mock.method(
+    db,
+    "appendCompletion",
+    (...args: Parameters<typeof append>) => {
+      writeFileSync(path, "WRONG");
+      return append(...args);
+    },
+  );
+  assert.throws(commit, /evidence/);
+  race.mock.restore();
+  assert.equal(queue.list()[0].state, "active");
+  writeFileSync(path, "OK");
+  assert.equal(commit().state, "completed");
+  assert.equal(db.hookEvents(id).length, 0);
+});

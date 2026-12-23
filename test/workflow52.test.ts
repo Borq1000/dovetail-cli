@@ -62,6 +62,7 @@ function fixture(t: TestContext, steps: ReturnType<typeof step>[]) {
       ...item,
       queueId: item.id,
       attemptId: turn,
+      mode: "build" as const,
       runLimits: {},
       artifacts: [],
       plan: [],
