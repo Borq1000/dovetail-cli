@@ -15,6 +15,8 @@ export type Entry = {
 export type BoardMember = ContextMetrics & {
   id: string;
   attempt?: string;
+  boardAttempt?: string;
+  retry?: { key: string; exhausted: boolean };
   parent?: string;
   profile: string;
   role: string;
@@ -142,6 +144,74 @@ function wrap(text: string, columns: number, max = 6001) {
   out.push({ text: clean.slice(start), start });
   return out;
 }
+
+// Keep the owner receiving the answer first, even if an in-flight result
+// review has overtaken queued requests. Only tool names belong in the list.
+export function approvalRows(
+  requests: NonNullable<Board["decisions"]>,
+  owner: string | undefined,
+  columns: number,
+  capacity: number,
+  lang: "ru" | "en" = "ru",
+) {
+  if (!requests.length || capacity < 1) return [];
+  const heading =
+    (lang === "en" ? "Approvals " : "Разрешения ") + requests.length;
+  const current = requests.find((x) => x.agent === (owner ?? "main"));
+  const queue = current
+    ? [current, ...requests.filter((x) => x !== current)]
+    : requests;
+  const lines = queue.map(
+    (item) =>
+      (item === current ? "→ " : "  ") +
+      line(item.agent) +
+      " " +
+      line(item.action),
+  );
+  if (capacity === 1) return [fit(heading + " · " + lines[0], columns)];
+  const rows = [fit(heading, columns)];
+  for (const text of lines) {
+    for (const row of wrap(text, columns)) {
+      if (rows.length >= capacity) return rows;
+      rows.push(fit(row.text, columns));
+    }
+  }
+  return rows;
+}
+
+function problemDetails(member: BoardMember, en: boolean) {
+  const rows: string[] = [];
+  if (member.attempt)
+    rows.push((en ? "Attempt " : "Попытка ") + member.attempt);
+  if (member.boardAttempt)
+    rows.push(
+      (en ? "Board attempt " : "Попытка задания ") + member.boardAttempt,
+    );
+  const inspect = ["/agent " + member.id + " log"];
+  if (
+    member.problem?.startsWith("Permission required:") ||
+    member.problem?.startsWith("Denied by project rule ")
+  )
+    inspect.unshift("/approvals history");
+  if (/^(?:Error: )?HTTP \d{3} /.test(member.problem ?? ""))
+    inspect.unshift("/stats http");
+  if (member.holds?.length) inspect.unshift("/cost");
+  if (member.pending) inspect.unshift("/mail");
+  rows.push((en ? "Check " : "Проверить ") + inspect.join(" · "));
+  if (member.retry)
+    rows.push(
+      member.retry.exhausted
+        ? en
+          ? "Attempt limit reached · /board"
+          : "Попытки исчерпаны · /board"
+        : `/board retry ${member.retry.key} ${member.role} ` +
+          (en
+            ? "<feedback> · then /board run"
+            : "<уточнение> · затем /board run"),
+    );
+  return rows;
+}
+
 function money(micros: number, currency?: string) {
   if (!Number.isSafeInteger(micros) || micros < 0) return "?";
   const digits = String(micros).padStart(7, "0");
@@ -470,7 +540,8 @@ export class Dashboard {
         ...(m.permissions ?? []).map(
           (x) => (en ? "Approval " : "Разрешение ") + x,
         ),
-        ...(m.problem ? ["! " + m.problem] : []),
+        ...(m.problem ? ["! " + line(m.problem)] : []),
+        ...(m.problem && this.panel === "card" ? problemDetails(m, en) : []),
         (en ? "Task " : "Задача ") + m.task,
         (m.tool ?? "—") + " · " + m.requests + " API · " + usageLabel(m),
         ...(m.holds ?? []).map(

@@ -3806,7 +3806,7 @@ export async function interactive(o: Options) {
     }
     function prompts(
       msg: string,
-      owner: string,
+      { agent: owner, attemptId }: { agent: string; attemptId: string },
       action: WorkerApproval | "File edit" | "Process" | "Git operation" | "Network" | "Reference",
       operation?: string,
       denyProject?: () => string,
@@ -3839,6 +3839,7 @@ export async function interactive(o: Options) {
         record("runtime.approval", {
           batch,
           agent: owner,
+          attempt: attemptId,
           name: action,
           effect: action === "File edit" ? "write"
             : action === "Process" ? "process"
@@ -3855,8 +3856,11 @@ export async function interactive(o: Options) {
       };
       // Only a result for the currently journalled operation re-enters.
       // Queuing it behind itself would block every subsequent decision.
-      const response = team.decision(owner, action, () =>
-        operation ? ask() : exclusive(ask),
+      const tool = team.active.get(owner)?.member.tool;
+      const response = team.decision(
+        owner,
+        tool ? action + " " + tool : action,
+        () => (operation ? ask() : exclusive(ask)),
       );
       ui.refresh();
       return response;
@@ -4044,7 +4048,7 @@ export async function interactive(o: Options) {
               if (reader) worker.reference = {
                 reader,
                 approve: (message, _s, _r, _e, deny) =>
-                  prompts(message, agentId, "Reference", undefined, deny),
+                  prompts(message, identity, "Reference", undefined, deny),
                 verify: () => {
                   verifyWorker();
                   const active = team.active.get(agentId);
@@ -4059,7 +4063,7 @@ export async function interactive(o: Options) {
                 worker.network = {
                   tools,
                   approve: (message, _s, _r, _e, deny) =>
-                    prompts(message, agentId, "Network", undefined, deny),
+                    prompts(message, identity, "Network", undefined, deny),
                   verify: () => {
                     verifyWorker();
                     const active = team.active.get(agentId);
@@ -4070,7 +4074,7 @@ export async function interactive(o: Options) {
             }
             if (mode === "build" && child.gitPolicy()) {
               worker.approveGit = (message, _s, _r, _e, deny) =>
-                prompts(message, agentId, "Git operation", undefined, deny);
+                prompts(message, identity, "Git operation", undefined, deny);
               if (workerPermission === "workspace")
                 worker.publishGit = (publish) =>
                   exclusive(async () => {
@@ -4082,16 +4086,16 @@ export async function interactive(o: Options) {
             // when no file or process rule has been installed by the parent.
             if (mode === "build" && (child.fileRules?.length || workerPermission === "ask"))
               worker.approveFile = (message, _s, _r, _e, deny) =>
-                prompts(message, agentId, "File edit", undefined, deny);
+                prompts(message, identity, "File edit", undefined, deny);
             if (mode === "build" && (child.processRules?.length || workerPermission === "ask"))
               worker.approveProcess = (message, _s, _r, _e, deny) =>
-                prompts(message, agentId, "Process", undefined, deny);
+                prompts(message, identity, "Process", undefined, deny);
             if (tty && mode === "build" && spec?.mode === "build" &&
                 spec.tools?.includes("deps_test"))
               worker.dependencyReview = {
                 session: () => session,
                 approve: (message, _s, _r, _e, deny) =>
-                  prompts(message, agentId, "Process", undefined, deny),
+                  prompts(message, identity, "Process", undefined, deny),
                 verify: () => {
                   verifyWorker();
                   for (const verify of skillChecks[index]) verify();
@@ -4113,7 +4117,7 @@ export async function interactive(o: Options) {
                 agentId,
                 signal,
                 (msg, action, operation, deny) =>
-                  prompts(msg, agentId, action, operation, deny),
+                  prompts(msg, identity, action, operation, deny),
                 verifyWorker,
                 exclusive,
               );

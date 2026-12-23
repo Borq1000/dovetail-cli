@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Result } from "../core/index.js";
 import { assertPrompt, fireHook } from "../extensions/hooks.js";
 import type { Store } from "../store/index.js";
-import type { Job } from "./board.js";
+import { MAX_BOARD_ATTEMPTS, type Job } from "./board.js";
 import type { ContextMetrics } from "./context-metrics.js";
 
 type Receipt = "queued" | "delivered" | "dispatched" | "accepted" | "cancelled";
@@ -35,6 +35,7 @@ type Member = ContextMetrics & {
   role: string;
   task: string;
   attempt: string;
+  boardAttempt?: string;
   started: number;
   stepId?: string;
   pausedAt?: number;
@@ -153,6 +154,7 @@ export class Team {
       decisions: this.awaiting(),
       members: members.map((m) => ({
         ...m,
+        retry: this.retryFor(m),
         holds: this.holds.get(this.members.get(m.id)!),
         active: this.active.has(m.id),
         events: this.activity.get(m.id) ?? [],
@@ -299,11 +301,29 @@ export class Team {
       }
     }
   }
+  private assignments = new Map<
+    string,
+    Pick<Job, "key" | "agent" | "attempt" | "state" | "tries">
+  >();
+  private retryFor(member: Member) {
+    const job = this.assignments.get(member.id);
+    if (
+      job?.state === "blocked" &&
+      job.attempt &&
+      job.attempt === member.boardAttempt &&
+      job.agent === member.role &&
+      !this.active.size
+    )
+      return { key: job.key, exhausted: job.tries >= MAX_BOARD_ATTEMPTS };
+  }
   // A board reassignment commits before the replacement worker starts. The
   // previous role's log must disappear even if the new launch is refused.
   observeBoard(jobs: readonly Job[], seq: number) {
+    this.assignments.clear();
     for (const job of jobs) {
       const id = job.board + "-" + job.key;
+      const { key, agent, attempt, state, tries } = job;
+      this.assignments.set(id, { key, agent, attempt, state, tries });
       const old = this.members.get(id);
       if (old && old.role !== job.agent) {
         this.activity.delete(id);
@@ -423,6 +443,8 @@ export class Team {
     if (upstream) parent = AbortSignal.any([parent, upstream.signal]);
     const recipient = this.checkRecipient(id, profile, role, policy);
     if (taskSource === "user") assertPrompt(this.db, this.session, task);
+    // Correlate this worker with the board lease only on coordinator dispatch.
+    const job = taskSource === "coordinator" ? this.assignments.get(id) : undefined;
     const entry = this.save(
       "runtime.member",
       {
@@ -441,6 +463,10 @@ export class Team {
         state: "running",
         requests: 0,
         attempt,
+        boardAttempt:
+          job?.state === "running" && job.agent === role
+            ? job.attempt
+            : undefined,
       },
       attempt,
     );

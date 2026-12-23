@@ -10,6 +10,7 @@ import {
 import type { Event, Store } from "../store/index.js";
 import type { Tool } from "../core/index.js";
 import type { Call } from "../providers/index.js";
+export const MAX_BOARD_ATTEMPTS = 3;
 export interface Assignment {
   key: string;
   agent: string;
@@ -184,7 +185,7 @@ export class Board {
         for (const child of job.consultations ?? [])
           if (child.state === "running") child.state = "interrupted";
         if (job.state === "running") job.state = "interrupted";
-        if (job.state === "waiting" && job.tries >= 3) {
+        if (job.state === "waiting" && job.tries >= MAX_BOARD_ATTEMPTS) {
           job.state = "blocked";
           job.feedback = "Attempt limit reached";
         }
@@ -262,7 +263,8 @@ export class Board {
       if (lane === undefined) continue;
       if (result.length && selectedGroup !== lane) continue;
       if (result.some((other) => conflicts(job.paths, other.paths))) continue;
-      if (job.tries >= 3) throw Error("Attempt limit for " + job.key);
+      if (job.tries >= MAX_BOARD_ATTEMPTS)
+        throw Error("Attempt limit for " + job.key);
       selectedGroup = lane;
       job.state = "running";
       job.attempt = randomUUID();
@@ -421,7 +423,7 @@ export class Board {
       !/^[a-z][a-z0-9_-]{0,62}$/.test(agent) ||
       !feedback.trim() ||
       feedback.length > 2000 ||
-      job.tries >= 3
+      job.tries >= MAX_BOARD_ATTEMPTS
     )
       throw Error("Unknown assignment, invalid feedback or attempt limit");
     if (job.agent !== agent) delete job.profile;
@@ -435,7 +437,7 @@ export class Board {
       if (stale.has(item.key)) {
         // Reworking a parent must not make an exhausted downstream lease
         // runnable. A blocked descendant leaves independent branches usable.
-        item.state = item.tries >= 3 ? "blocked" : "waiting";
+        item.state = item.tries >= MAX_BOARD_ATTEMPTS ? "blocked" : "waiting";
         if (item.state === "blocked")
           item.feedback = "Attempt limit after dependency changed";
         item.attempt = "";

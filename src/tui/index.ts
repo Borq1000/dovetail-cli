@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import width from "string-width";
 import { BufferLine, Decoder, fit, line, sanitize, type Key } from "./input.js";
 import { menu, statusLine, type Widget } from "./menu.js";
-import { Dashboard, type Board } from "./dashboard.js";
+import { approvalRows, Dashboard, type Board } from "./dashboard.js";
 export type Theme = "plain" | "dark" | "light";
 export { commands } from "./registry.js";
 export { help, suggest, reference } from "./menu.js";
@@ -85,6 +85,7 @@ export class Terminal {
   private done?: () => void;
   private paused = false;
   private plainPrefix = "";
+  private plainApprovals = "";
   private dashboard?: Dashboard;
   private clock?: NodeJS.Timeout;
   private drafts = new Map<string, BufferLine>();
@@ -523,7 +524,22 @@ export class Terminal {
             : fit(this.target, Math.max(1, Math.floor(columns / 3))) + " › "
           : "› ";
     const state = this.options.status();
+    const rows = Math.max(1, this.output.rows || 24);
+    const requests = p ? this.options.dashboard?.().decisions ?? [] : [];
+    const approvals = approvalRows(
+      requests,
+      p?.approval?.owner,
+      columns,
+      this.plain ? Infinity : rows - 2,
+      this.options.lang,
+    );
     if (this.plain) {
+      const current = approvals.join("\n");
+      if (current && current !== this.plainApprovals) {
+        this.output.write((this.plainPrefix ? "\n" : "") + current + "\n");
+        this.plainPrefix = "";
+      }
+      this.plainApprovals = current;
       if (this.plainPrefix !== prefix) {
         this.plainPrefix = prefix;
         this.output.write(
@@ -536,7 +552,6 @@ export class Terminal {
       }
       return;
     }
-    const rows = Math.max(1, this.output.rows || 24);
     const menuSize = Math.max(0, Math.min(rows - 2, 6));
     const offset = Math.max(0, this.selected - menuSize + 1);
     const frame = this.items
@@ -544,21 +559,7 @@ export class Terminal {
       .map((item, i) =>
         fit((i + offset === this.selected ? "› " : "  ") + item.label, columns),
       );
-    if (p && this.options.dashboard && rows >= 4) {
-      const requests = this.options.dashboard().decisions ?? [];
-      if (requests.length)
-        frame.push(
-          fit(
-            this.tr("Разрешения ", "Approvals ") +
-              requests.length +
-              " · " +
-              requests
-                .map((x) => line(x.agent) + " " + line(x.action))
-                .join(" / "),
-            columns,
-          ),
-        );
-    }
+    frame.push(...approvals);
     if (this.dashboard && !p && this.options.dashboard) {
       try {
         const board = this.options.dashboard();
