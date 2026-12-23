@@ -1,3 +1,4 @@
+import { assessStrategy, forecastRequest } from "./runtime/strategy.js";
 import { workspaceKey } from "./security/workspace.js";
 import {
   bindDiscussion,
@@ -10,7 +11,6 @@ import {
   ownsPath,
   commandTool,
   coordinator,
-  strategy,
   type Strategy,
   type Job,
   type Report,
@@ -991,46 +991,56 @@ export async function interactive(o: Options) {
     const measure = performance.now();
     let rework = false;
     try {
-      const chosen =
-        useTeam === "auto"
-          ? strategy(
-              text,
-              windowOf(p) - outputOf(p) - size,
-              showBudget()?.remainingMicros,
-            )
-          : useTeam;
-      const allowTeam =
-        !!p &&
-        chosen !== "single" &&
-        mode !== "ask" &&
-        canRead() &&
-        broker.permission !== "custom";
-      const names = allowTeam
-        ? eligible()
-            .filter((x) =>
-              chosen === "review"
-                ? x.mode === "review"
-                : x.mode !== "build" ||
-                  (mode === "build" && broker.permission === "workspace"),
-            )
-            .map((x) => x.name)
-        : [];
-      let boardUsed = false;
-      const management =
-        allowTeam && names.length
-          ? coordinator(board, names, chosen, (sig) =>
-              schedule(sig, chosen === "review"),
-            )
+      const base = context(goal?.queueId);
+      const account = showBudget();
+      const scope =
+        !!p && capabilities(p).tools !== "no" &&
+        mode !== "ask" && canRead() && broker.permission !== "custom";
+      const namesFor = (policy: Strategy) =>
+        scope && policy !== "single"
+          ? eligible().filter((x) =>
+            policy === "review"
+              ? x.mode === "review"
+              : x.mode !== "build" ||
+                (mode === "build" && broker.permission === "workspace"),
+          ).map((x) => x.name)
+          : [];
+      const resources = {
+        room: Math.min(base.capacity.remainingInput,
+          windowOf(p) - outputOf(p) - size) - estimate(JSON.stringify([extra,text])),
+        remainingMicros: account?.remainingMicros,
+        requestMicros: forecastRequest(p,account),
+        maxSteps:limits.maxSteps,
+        maxActions:limits.maxActions,
+      };
+      const initial = assessStrategy(text,resources);
+      const strategy = useTeam === "auto" ? initial.arrangement : useTeam;
+      const candidates = namesFor(strategy);
+      const controls = candidates.length
+          ? coordinator(board, candidates, strategy, (sig) => schedule(sig, strategy === "review"))
           : undefined;
+      const assessment = assessStrategy(text,{
+        ...resources,coordinationBytes:controls?estimate(JSON.stringify(controls.tools)):0,
+      });
+      const management = useTeam === "auto" && assessment.recommended === "single"
+        ? undefined : controls;
+      const chosen:Strategy=management ? strategy : "single";
+      const names=management ? candidates : [];
+      let boardUsed = false;
       record("runtime.strategy", {
         run: turn,
         task: goal?.queueId,
         requested: useTeam,
         depth: teamDepth,
-        chosen: management ? chosen : "single",
+        chosen,
         members: names,
+        assessment:{
+          ...assessment,
+          currency:p?.tariff?.currency,
+          availability:!scope?"policy-or-capabilities":
+            strategy!=="single" && !candidates.length?"roster":"available",
+        },
       });
-      const base = context(goal?.queueId);
       let impact = "";
       if (mode !== "ask" && authorize() && (p || mode === "review")) {
         const bytes = Math.min(
@@ -2593,6 +2603,7 @@ export async function interactive(o: Options) {
         }
         show({
           strategy: useTeam,
+          lastAssessment: latest("runtime.strategy")?.assessment,
           depth: teamDepth,
           roster: roster || "all",
           specialists: eligible().map((x) => x.name),

@@ -1,3 +1,4 @@
+import { assessStrategy } from "./strategy.js";
 import { randomUUID } from "node:crypto";
 import { MAX_DEPTH } from "./hierarchy.js";
 import type { Store } from "../store/index.js";
@@ -39,33 +40,10 @@ export function strategy(
   room: number,
   remainingMicros?: number | null,
 ): Strategy {
-  if (
-    room < 4096 ||
-    remainingMicros === null ||
-    (remainingMicros !== undefined && remainingMicros < 1000)
-  )
+  // Legacy caller without a tariff. Preserve its low-budget guard.
+  if (remainingMicros === null || (remainingMicros !== undefined && remainingMicros < 1000))
     return "single";
-  const modules = [
-    "backend|бэкенд|серверн",
-    "frontend|фронтенд|клиентск",
-    "database|баз[ау] данных",
-    "docs|документац",
-  ].filter((r) => new RegExp(r, "i").test(text)).length;
-  const paths = new Set(text.match(/[\w/-]+\.[a-z]{1,5}\b/gi));
-  if (
-    modules > 1 ||
-    ((paths.size > 2 || text.length > 360) &&
-      /independent|parallel|параллел|независим/i.test(text))
-  )
-    return "team";
-  if (
-    paths.size > 2 ||
-    /security|migration|refactor|review|безопас|ревью|миграц|рефактор/i.test(
-      text,
-    )
-  )
-    return "review";
-  return "single";
+  return assessStrategy(text,{room}).recommended;
 }
 function safeOwner(path: string) {
   return (

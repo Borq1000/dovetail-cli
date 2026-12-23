@@ -167,8 +167,8 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
         return "yes";
       };
       for (const line of [
-        "/team team",
-        "Assess both modules. COORDINATOR_ONLY_902",
+        interrupt ? "/team team" : "/team auto",
+        "Assess independent frontend and backend modules in parallel. COORDINATOR_ONLY_902",
       ])
         await dispatch(line, new AbortController().signal);
     },
@@ -203,6 +203,13 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
   assert.match(last[0], /Reviewed by left/);
   assert.match(last[0], /Reviewed by right/);
   assert.equal(db.usage(session.id).calls, 6);
+  const forecast = db.events(session.id).find(e=>e.type==="runtime.strategy")!.data;
+  assert.equal(forecast.requested,"auto");
+  assert.equal(forecast.chosen,"team");
+  assert.ok(forecast.assessment.room > 4096);
+  assert.ok(forecast.assessment.coordinationBytes > 0);
+  assert.equal(forecast.assessment.modules,2);
+  assert.doesNotMatch(JSON.stringify(forecast),/COORDINATOR_ONLY_902/);
   const [stats] = strategies(db, session.id);
   assert.equal(stats.strategy, "team");
   assert.equal(stats.verifiedPerAttempt, null);
