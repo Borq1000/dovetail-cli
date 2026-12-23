@@ -36,6 +36,10 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "F055 inherited private",
+    "F057 worker replay preserves",
+    "F057 revoked pre-launch",
+    "F056 Git-enabled worker",
     "F051 /delegate build",
     "F051 custom protected denial",
     "F048 CLI restricts independent reviewer snapshots",
@@ -48,6 +52,7 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F245 F247 goal control during background",
     "G03 an inconclusive rerun",
     "G03 a reconciled operation",
     "F245 F247 interruption follows",
@@ -68,6 +73,8 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "F016 F017 F029 roster order",
+    "F029 an unseen replacement",
     "F149 live denial",
     "F149 the interactive steer",
     "F008 loopback coordinator",
@@ -86,6 +93,7 @@ const mandatory = {
     "G05 a pending effect in any project session",
   ],
   G06: [
+    "F239 team /goal survives",
     "F195 F196 F198 six compact",
     "F196 two sessions approving",
     "F198 a rejected alternative",
@@ -103,6 +111,9 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "F256 linked deletion",
+    "F260 two roots",
+    "F262 F263 measured",
     "F264 F270 interrupted settlement",
     "F094 cancellation at final image",
     "F094 cancelling an image after HTTP",
@@ -118,6 +129,7 @@ const mandatory = {
     "G08 partial provider totals",
   ],
   G09: [
+    "F057 /compare asks the parent",
     "F003 a coordinator returns",
     "N07 provider process dies, retain the successful patch",
     "N07 provider process dies, retain the successful review",
@@ -137,6 +149,7 @@ const mandatory = {
     "G10 ordered patch tracks",
   ],
   G11: [
+    "F125 browser deadline",
     "F125 exported PNG matches",
     "F125 replacement home",
     "N10 two-file repair",
@@ -151,6 +164,13 @@ const mandatory = {
 };
 const suites = [
   "access",
+  "dashboard",
+  "dashboard-tree",
+  "provider-timing",
+  "cost-scope",
+  "process-rules",
+  "dependencies-v2",
+  "git-operations",
   "file-rules",
   "browser-screenshot",
   "http-accounting",
@@ -194,6 +214,7 @@ const suites = [
   .concat(
     [
       "identity",
+      "goal-pressure",
       "file-rules",
       "context-pressure",
       "worker-report",
