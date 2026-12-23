@@ -82,6 +82,19 @@ test("A19 no tools, missing evidence, failed check, wrong command or stale revis
   assert.equal(stale.code, 6);
   assert.equal(stale.checks[0].stale, true);
 });
+test("F237 direct kernel builds also require a prior failure for regression checks", async () => {
+  const failure = checked(1).check!;
+  for (const baseline of [undefined, "v1", "v0"]) {
+    const outcome = await setup([[call("1"), done], ready], {
+      goal: {
+        acceptanceChecks: ["regression:node --test"],
+        doneEvidence: baseline ? [{ ...failure, revision: baseline }] : [],
+      },
+      currentRevision: () => "v1",
+    }).run();
+    assert.equal(outcome.code, baseline === "v0" ? 0 : 6);
+  }
+});
 test("A19 kernel requests missing check and accepts fresh evidence", async () => {
   const runner = setup([ready, [call("1", "edit"), call("2"), done], ready]);
   const outcome = await runner.run();

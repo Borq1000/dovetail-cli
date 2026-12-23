@@ -1765,6 +1765,17 @@ export class Store {
         .iterate(this.account(id)),
     );
   }
+  goalUsage(id: string, goalId: string) {
+    this.get(id);
+    return usageBreakdown(
+      this.db
+        .prepare(
+          "SELECT currency,reserved,cost,actual,finished,meta FROM ledger WHERE session=? AND json_extract(meta,'$.goalId')=?",
+        )
+        .iterate(id, goalId),
+      "strategyRun",
+    ).rows;
+  }
   projectSpend(id: string) {
     this.get(id);
     const rows = this.db.prepare(`WITH all_costs(currency,calls,spent,held,pending,anonymous) AS (

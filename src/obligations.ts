@@ -164,8 +164,40 @@ export function currentReceipt(
     receipt.evaluation.policy === 2 &&
     // Older receipts could mask a failed suite with a stale marker.
     Array.isArray(receipt.checks) &&
+    Array.isArray(receipt.evaluation.criteria) &&
+    receipt.evaluation.criteria.every(
+      (c) =>
+        c.kind !== "regression" ||
+        regressionPassed(receipt.checks, c.command, current),
+    ) &&
     [...latestChecks(receipt.checks, current).values()].every(
       (check) => check.exitCode === 0,
+    )
+  );
+}
+
+// Evidence is in execution order. A failure from a later checkout cannot
+// retroactively turn an earlier pass into proof of a fix.
+export function regressionPassed(
+  checks: Check[],
+  command: string,
+  revision: string,
+) {
+  const last = checks.findLast((check) => check.command === command);
+  return (
+    !!last &&
+    !last.stale &&
+    !last.blockingOnly &&
+    last.revision === revision &&
+    last.exitCode === 0 &&
+    checks.some(
+      (check) =>
+        check.command === command &&
+        !check.blockingOnly &&
+        Number.isSafeInteger(check.exitCode) &&
+        check.exitCode !== 0 &&
+        check.revision &&
+        check.revision !== revision,
     )
   );
 }
@@ -255,21 +287,14 @@ export function evaluate(
       }
     } else if ("command" in c) {
       const check = latest.get(c.command);
-      const reproduced = goal.doneEvidence.some(
-        (old) =>
-          old.command === c.command &&
-          !old.blockingOnly &&
-          old.exitCode !== 0 &&
-          old.revision &&
-          old.revision !== revision,
-      );
       if (
         !check ||
         check.stale ||
         check.exitCode !== 0 ||
         !check.revision ||
         (c.kind === "output" && !check.summary.includes(c.expected)) ||
-        (c.kind === "regression" && !reproduced)
+        (c.kind === "regression" &&
+          !regressionPassed(goal.doneEvidence, c.command, revision))
       ) {
         result.missing.push(
           c.kind + ": " + c.command + " (" + c.expected + ")",

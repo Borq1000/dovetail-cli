@@ -170,9 +170,9 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["todo", "[add task]", "Открытые задания", "Open tasks", true],
   [
     "goal",
-    "[status|edit|pause|resume|stop|approve] [ID] | -- task",
-    "Долгая задача и критерии",
-    "Set goal and criteria",
+    "[status|edit|pause|resume|stop|approve|compare] [ID] | experiment ID hypothesis | -- task",
+    "Цель, критерии и эксперименты",
+    "Set goal and criteria, compare experiments",
     true,
   ],
   [

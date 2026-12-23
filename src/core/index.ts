@@ -6,7 +6,7 @@ import {
 } from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
-import { evaluate, type Evaluation } from "../obligations.js";
+import { evaluate, regressionPassed, type Evaluation } from "../obligations.js";
 import { Ajv } from "ajv";
 import { compactTurn, revisedObservation } from "./context.js";
 import { requestsRegressionTest, TestChanges } from "./regression.js";
@@ -237,9 +237,7 @@ function missingChecks(goal: Goal) {
   const latest = new Map(
     goal.doneEvidence.filter((c) => !c.stale).map((c) => [c.command, c]),
   );
-  const required = new Set(
-    goal.acceptanceChecks.map((c) => c.replace(/^regression:/, "")),
-  );
+  const required = new Set(goal.acceptanceChecks);
   if (!latest.size) required.add("*");
   else required.delete("*");
   for (const [command, check] of latest) {
@@ -251,6 +249,14 @@ function missingChecks(goal: Goal) {
     )
       required.delete(command);
     else required.add(command);
+  }
+  for (const criterion of goal.acceptanceChecks) {
+    if (!criterion.startsWith("regression:")) continue;
+    const command = criterion.slice("regression:".length).trim();
+    const revision = latest.get(command)?.revision;
+    if (revision && regressionPassed(goal.doneEvidence, command, revision))
+      required.delete(criterion);
+    else required.add(criterion);
   }
   return [...required];
 }

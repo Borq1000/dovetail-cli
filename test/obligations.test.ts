@@ -195,6 +195,54 @@ test("G03 failed check overrides all successful artifact conditions", async (t) 
   assert.equal(queue.finish(task.id, out).state, "paused");
 });
 
+test("F237 regression needs an earlier failure on different bytes of the same suite", () => {
+  const command = "node --test";
+  const pass = { command, revision: "fixed", exitCode: 0, summary: "" };
+  const failure = { ...pass, revision: "broken", exitCode: 1 };
+  const matched = (...doneEvidence: (typeof pass)[]) =>
+    evaluate(
+      {
+        objective: "Fix rounding",
+        constraints: [],
+        acceptanceChecks: ["regression:" + command],
+        doneEvidence,
+      },
+      "fixed",
+      () => ".",
+    ).passed.includes(0);
+  assert.equal(matched(pass, failure), false);
+  assert.equal(matched({ ...failure, exitCode: NaN }, pass), false);
+  assert.equal(
+    matched({ ...failure, command: "node --test other.js" }, pass),
+    false,
+  );
+  assert.equal(matched({ ...failure, revision: "fixed" }, pass), false);
+  assert.equal(
+    matched(failure, pass, { ...failure, revision: "fixed" }),
+    false,
+  );
+  assert.equal(matched(failure, pass), true);
+});
+
+test("F237 an out-of-order legacy regression receipt cannot be approved", async (t) => {
+  const { queue, run, db, id } = fixture(t);
+  const { task, out } = await run("Round half cents upwards", [
+    "node --test smoke",
+  ]);
+  const item = queue.finish(task.id, out);
+  const receipt = item.receipt!;
+  item.acceptanceChecks = ["regression:node --test smoke"];
+  receipt.evaluation.criteria = criteria(item);
+  receipt.checks.push({ ...receipt.checks[0], exitCode: 1, revision: "other" });
+  db.append(id, "task.queue", item);
+  assert.equal(queue.list()[0].state, "stale");
+  assert.throws(
+    () =>
+      queue.approve(task.id, receipt.attemptId, receipt.evaluation.revision),
+    /stale/,
+  );
+});
+
 test("G03 conditions are conjunctive, measurable and scoped to project data", (t) => {
   const { root, artifact } = fixture(t);
   writeFileSync(artifact, "Hello");

@@ -40,6 +40,7 @@ import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
+import { compareExperiments } from "./experiments.js";
 import { bindCredential } from "./providers/binding.js";
 import { Transcript } from "./output.js";
 import { randomUUID } from "node:crypto";
@@ -1306,8 +1307,11 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     goal?: Partial<Goal>,
     mode = s.mode as Mode,
-    extra = "",
-    reviewScope?: string,
+    { extra = "", reviewScope, hypothesis }: {
+      extra?: string;
+      reviewScope?: string;
+      hypothesis?: string;
+    } = {},
   ) {
     writer();
     if (!text.trim()) fail("Task required");
@@ -1384,6 +1388,7 @@ export async function interactive(o: Options) {
       record("runtime.strategy", {
         run: turn,
         task: goal?.queueId,
+        hypothesis,
         requested: useTeam,
         depth: teamDepth,
         chosen,
@@ -1544,6 +1549,7 @@ export async function interactive(o: Options) {
     item: QueueItem,
     signal: AbortSignal,
     prior?: Partial<Goal>,
+    hypothesis?: string,
   ) {
     if (s.mode !== "build") fail("/build required", 3);
     trusted();
@@ -1568,13 +1574,17 @@ export async function interactive(o: Options) {
         constraints: item.constraints,
         acceptanceChecks: item.acceptanceChecks,
       };
+      const request = prior
+        ? "Continue after checking existing effects. " + item.objective
+        : item.objective;
       const result = await task(
-        prior
-          ? "Continue after checking existing effects. " + item.objective
-          : item.objective,
+        hypothesis
+          ? request + "\nHypothesis to test for this attempt: " + hypothesis
+          : request,
         signal,
         goal,
         "build",
+        { hypothesis },
       );
       completed = result;
     } finally {
@@ -1668,6 +1678,7 @@ export async function interactive(o: Options) {
     }
     if (
       s.readOnly &&
+      !(name === "goal" && first === "compare") &&
       ![
         "fork",
         "resume",
@@ -2233,8 +2244,7 @@ export async function interactive(o: Options) {
           signal,
           undefined,
           "review",
-          diff,
-          arg || undefined,
+          { extra: diff, reviewScope: arg || undefined },
         );
         break;
       }
@@ -2636,11 +2646,26 @@ export async function interactive(o: Options) {
         const queue = new GoalQueue(db, id, canRead);
         const prior = latest("goal.updated");
         const items = queue.list();
+        if (first === "experiment") {
+          writer();
+          const [goalId, hypothesis] = split(rest);
+          if (!goalId || !hypothesis.trim())
+            fail("/goal experiment ID hypothesis");
+          const item = items.find((t) => t.id === goalId);
+          if (!item) fail("Unknown task ID");
+          await startQueued(queue, item, signal, prior, hypothesis);
+          break;
+        }
         const target = rest
           ? items.find((t) => t.id === rest)
           : (queue.active() ??
             items.find((t) => t.id === prior?.queueId) ??
             items.at(-1));
+        if (first === "compare") {
+          if (!target) fail("No matching task");
+          show(compareExperiments(db, id, target));
+          break;
+        }
         if (!arg || first === "status") {
           if (rest && !target) fail("Unknown task ID");
           show({
