@@ -1,9 +1,9 @@
 {
   "F001": [
     "Частично",
-    "src/core/index.ts runAgent, src/runner.ts run",
-    "test/core.test.ts, test/gateway.e2e.ts",
-    "A02, A16, A19 воспроизводят редактирование и проверку, отклоняют ошибочное завершение",
+    "src/core/index.ts runAgent, src/runner.ts run, src/core/regression.ts",
+    "test/core.test.ts, test/gateway.e2e.ts, test/goal50.e2e.ts, docs/goal50.md",
+    "A02, A16, A19 воспроизводят редактирование и проверку, отклоняют ошибочное завершение. Пять процессов, два файла и семь запусков node --test. Провал верхней границы воспроизведён. Без повторной записи принята прежняя правка теста только после сверки хеша и свежей проверки.",
     "Достоверность решения широких задач живой моделью во второй итерации отдельно не оценена"
   ],
   "F002": [
@@ -63,18 +63,18 @@
     "Проверка идентичности Git в точках переноса не изолирует процессы ОС и не исключает конкурентную запись извне в момент самой операции."
   ],
   "F010": [
-    "Частично",
-    "src/runtime/board.ts Board, Store.saveBoard, Knowledge",
-    "test/board.test.ts, test/team-review.test.ts",
-    "40 графов с 480 назначениями. Устаревший автор не может перезаписать доску",
-    "Одна действующая доска в сеансе. Общие факты требуют выдачи адресату"
+    "Полностью",
+    "src/runtime/board.ts Board, Store.saveBoard, Knowledge, src/runtime/board.ts coordinator, src/store/index.ts saveBoard",
+    "test/board.test.ts, test/team-review.test.ts, test/board-delivery.test.ts, test/mail-restart.e2e.ts, docs/mail51.md",
+    "40 графов с 480 назначениями. Устаревший автор не может перезаписать доску. Два процесса CLI. Повторился только оборванный исполнитель. Проверяющий получил разблокировку один раз после двух отчётов. Повторный ID не меняет готовый план.",
+    "Одна текущая доска на сеанс. Между перезапусками повтор ID команды проверяется для целей очереди. Без цели действует в пределах экземпляра координатора."
   ],
   "F011": [
-    "Частично",
-    "src/runtime/team.ts Channel, src/interactive.ts communication",
-    "test/team-review.test.ts, test/mailbox.test.ts, scripts/team-conpty.py",
-    "Квитанции и роль переживают перезапуск, старый канал не получает письмо новой попытки",
-    "Доставка подтверждает обработку запроса API. Для выполнения требования нужна отдельная проверка"
+    "Полностью",
+    "src/runtime/team.ts Channel, src/interactive.ts communication, src/store/index.ts saveTeam",
+    "test/team-review.test.ts, test/mailbox.test.ts, scripts/team-conpty.py, test/mail-delivery.test.ts, test/mail-restart.e2e.ts, docs/mail51.md",
+    "Квитанции и роль переживают перезапуск, старый канал не получает письмо новой попытки. Пять ID сообщений сохранились при разрыве HTTP и повторе. Нельзя сменить адресата или расширить рассылку при повторе ID. Устаревший экземпляр команды не меняет квитанцию.",
+    "Успешная доставка не доказывает выполнение инструкции. Неоднозначные эффекты проверяются отдельно."
   ],
   "F012": [
     "Частично",

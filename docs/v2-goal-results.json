@@ -36,10 +36,10 @@
   ],
   "F234": [
     "Частично",
-    "src/obligations.ts criteria и evaluate, src/queue.ts GoalQueue.approve",
-    "test/obligations.test.ts, test/core.test.ts, test/integration-v2.e2e.ts, scripts/goal-check.mjs",
-    "Правка README с зелёным тестом не закрыла создание авторизации. Два объединённых изменения и три машинных условия потребовали явной приёмки свободной цели после 101101 независимых сравнений",
-    "Узкий разбор точного артефакта. За достаточность критериев в exec --machine-contract отвечает оператор"
+    "src/obligations.ts criteria и evaluate, src/queue.ts GoalQueue.approve, src/core/regression.ts, src/obligations.ts",
+    "test/obligations.test.ts, test/core.test.ts, test/integration-v2.e2e.ts, scripts/goal-check.mjs, test/goal50.e2e.ts, docs/goal50.md",
+    "Правка README с зелёным тестом не закрыла создание авторизации. Два объединённых изменения и три машинных условия потребовали явной приёмки свободной цели после 101101 независимых сравнений. Для задачи с двумя артефактами, регрессионным тестом и ручным условием отказано при смене байтов любого файла и устаревшем свидетельстве.",
+    "Хеши и точную команду указал оператор. Продолжается проверка автономного формирования критериев для свободных задач."
   ],
   "F235": [
     "Полностью",
@@ -64,10 +64,10 @@
   ],
   "F238": [
     "Частично",
-    "src/core/index.ts runAgent, src/obligations.ts evaluate, src/queue.ts GoalQueue.finish",
-    "scripts/live.mjs, test/live.e2e.ts, eval/controller-contract.mjs, docs/controller-positive.md",
-    "Исправлен контроль контракта, проверены повтор команды и независимый тест. Отклонена неразличающая регрессия даже при коде CLI 0",
-    "Пройден сценарий контроллера с локальным поставщиком. Качество самостоятельного выбора проверки моделью неизвестно"
+    "src/core/index.ts runAgent, src/obligations.ts evaluate, src/queue.ts GoalQueue.finish, src/core/regression.ts",
+    "scripts/live.mjs, test/live.e2e.ts, eval/controller-contract.mjs, docs/controller-positive.md, test/goal50.e2e.ts, docs/goal50.md",
+    "Исправлен контроль контракта, проверены повтор команды и независимый тест. Отклонена неразличающая регрессия даже при коде CLI 0. Общий тест был зелёным при ошибке на верхней границе. Точный тест дал 1, после правки 0. Повтор после смены ревизии без повторения правок, принято оператором.",
+    "Отработаны реальные команды с локальным сценарием ответов модели. Самостоятельность выбора теста живой моделью не подтверждена."
   ],
   "F239": [
     "Полностью",

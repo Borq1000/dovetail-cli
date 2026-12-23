@@ -119,11 +119,11 @@
     "Подмножество JSON Schema с закрытыми объектами. Нет ссылок, регулярных выражений и подтверждения живой моделью"
   ],
   "F092": [
-    "Частично",
-    "generate, prepare и probe",
-    "providers.test A05 A06, provider-consistency.test G07",
-    "Аргументы собираются после завершения, отключённые tools исключены из пробы",
-    "Требуется живое подтверждение дополнительных адаптеров"
+    "Полностью",
+    "generate, prepare и probe, src/providers/protocol.ts, src/runner.ts",
+    "providers.test A05 A06, provider-consistency.test G07, test/model50.e2e.ts, test/model50.test.ts, docs/model50.md",
+    "Аргументы собираются после завершения, отключённые tools исключены из пробы. Координатор и два рецензента. Перемежающиеся фрагменты сопоставлены по ID один раз. Неоднозначные ID, повторные ключи и явный запрет отклонены.",
+    "Подтверждены локальные контракты. При протоколе Ollama без ID неоднозначные параллельные вызовы одноимённой функции отклоняются."
   ],
   "F093": [
     "Полностью",
@@ -148,10 +148,10 @@
   ],
   "F096": [
     "Частично",
-    "capabilityReport, validateControls, prepare и /profile",
-    "test/provider-switch.test.ts, test/provider-switch.e2e.ts, docs/provider-review39.md",
-    "Переход rich → plain → rich согласован с каталогом и меню. В ограниченном профиле нет tools, effort и параметров выборки. При ужесточении политики после 429 повтор блокируется.",
-    "При неопределённой базовой поддержке streaming и tools совместимость со старой конфигурацией сохранена. Явные запреты действуют."
+    "capabilityReport, validateControls, prepare и /profile, src/providers/capabilities.ts wirePolicy",
+    "test/provider-switch.test.ts, test/provider-switch.e2e.ts, docs/provider-review39.md, test/model50.e2e.ts, test/model50.test.ts, test/connect.e2e.ts",
+    "Переход rich → plain → rich согласован с каталогом и меню. В ограниченном профиле нет tools, effort и параметров выборки. При ужесточении политики после 429 повтор блокируется. Новые /connect хранят unknown. Проверены текстовый режим без схем и потока, явные флаги, запрет каталога, меню и перезапуск.",
+    "Старые v1-профили без транспортных флагов сохраняют исходное поведение. Поле /profile policy.legacyDefaults показывает эти исключения."
   ],
   "F097": [
     "Требует проверки",
