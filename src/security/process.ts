@@ -3,6 +3,8 @@
   claimArgs,
   discard,
   inspectOwned,
+  terminalRelay,
+  validateInput,
   type Claim,
   type Owner,
 } from "./ownership.js";
@@ -91,6 +93,7 @@ export interface ProcessResult {
   truncated: boolean;
   timedOut: boolean;
   cancelled: boolean;
+  detached?: boolean;
 }
 const win = process.platform === "win32";
 const exec = promisify(execFile);
@@ -182,6 +185,7 @@ export type Supervised = {
   owner: Owner;
   onClaim: (claim: Claim) => void;
   input?: (write: ConsoleInput) => void;
+  detach?: AbortSignal;
 };
 export type ProcessObserver = (pid: number, container?: string) => void;
 async function hostRun(
@@ -196,6 +200,7 @@ async function hostRun(
   onStart?: ProcessObserver,
   onOutput?: OutputObserver,
   input?: Supervised["input"],
+  detach?: AbortSignal,
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   const child = spawn(executable, argv, {
@@ -210,12 +215,8 @@ async function hostRun(
     const stdin = child.stdin;
     stdin.on("error", () => stdin.destroy());
     input((text) => {
-      if (
-        !stdin.writable ||
-        stdin.writableNeedDrain ||
-        text.length > 4096 ||
-        /[\x00-\x1f\x7f]/.test(text)
-      )
+      validateInput(text);
+      if (!stdin.writable || stdin.writableNeedDrain)
         throw Error("PTY input unavailable or invalid");
       stdin.write(text + "\n");
     });
@@ -280,6 +281,14 @@ async function hostRun(
     terminate();
   };
   signal.addEventListener("abort", cancel, { once: true });
+  // Only for verified, explicitly detached Docker jobs. SIGKILL cannot
+  // be proxied to the container. Keep its original cidfile for recovery.
+  let detached = false;
+  const leave = () => {
+    if (!termination && child.exitCode === null && !child.signalCode)
+      detached = child.kill("SIGKILL");
+  };
+  detach?.addEventListener("abort", leave, { once: true });
   // The issuer can revoke a running command from another session without
   // signalling this process. Use the same termination and verified Docker
   // cleanup as an explicit cancellation, including for silent commands.
@@ -322,11 +331,13 @@ async function hostRun(
       truncated,
       timedOut,
       cancelled,
+      ...(detached ? { detached: true } : {}),
     };
   } finally {
     clearInterval(monitor);
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
+    detach?.removeEventListener("abort", leave);
   }
 }
 
@@ -808,7 +819,7 @@ export async function runProcess(
             "-S",
             "-u",
             "-c",
-            "import pty,os,sys;code=os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:]));sys.exit(code if code>=0 else 128-code)",
+            terminalRelay,
           ]
         : []),
       spec.executable,
@@ -831,7 +842,10 @@ export async function runProcess(
       onStart ? (pid) => onStart(pid, name) : undefined,
       onOutput,
       supervisor?.input,
+      supervisor?.detach,
     );
+    if (result.detached && !result.cancelled && !result.timedOut)
+      return result;
     if (
       result.cancelled ||
       result.timedOut ||

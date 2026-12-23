@@ -19,6 +19,12 @@ export interface Owner {
   root: string;
   session: string;
   generation: string;
+  policy?: string;
+}
+export interface Attachment {
+  pid: number;
+  startedAt: string;
+  policy?: string;
 }
 export interface Claim {
   id: string;
@@ -31,8 +37,10 @@ export interface Claim {
   started: number;
   expires: number;
   pty: boolean;
+  attachment?: Attachment;
 }
 const scope = (owner: Owner) => digest([owner.home, owner.root, owner.session]);
+export const issuer = (owner: Owner) => digest(owner.generation);
 function file(home: string, claim: Claim) {
   if (!/^[a-f0-9-]{36}$/.test(claim.nonce)) throw Error("Invalid job nonce");
   return join(home, "docker-" + claim.nonce + ".cid");
@@ -50,7 +58,7 @@ export function claimContainer(
   return {
     id,
     owner: scope(owner),
-    issuer: digest(owner.generation),
+    issuer: issuer(owner),
     nonce: randomUUID(),
     host: digest(host),
     image,
@@ -80,11 +88,12 @@ export function claimArgs(home: string, claim: Claim) {
 export function discard(home: string, claim: Claim) {
   rmSync(file(home, claim), { force: true });
 }
+type Action = "stop" | "log" | "status" | "detach" | "input";
 export function checkClaim(
   owner: Owner,
   claim: Claim,
   local: Local,
-  action: "stop" | "log" | "status",
+  action: Action,
 ) {
   if (
     !claim ||
@@ -93,9 +102,10 @@ export function checkClaim(
   )
     throw Error("Session or Docker endpoint changed");
   if (
-    action === "log" &&
+    (action === "log" || action === "detach" || action === "input") &&
     (!owner.generation ||
-      claim.issuer !== digest(owner.generation) ||
+      claim.issuer !== issuer(owner) ||
+      (claim.attachment && claim.attachment.policy !== owner.policy) ||
       !Number.isSafeInteger(claim.expires) ||
       !Number.isSafeInteger(claim.started) ||
       claim.expires - claim.started > 600000 ||
@@ -103,26 +113,72 @@ export function checkClaim(
       Date.now() >= claim.expires)
   )
     throw Error("Background access revoked or expired");
+  if (action === "input" && (!claim.pty || !claim.attachment))
+    throw Error("No matching detached PTY grant");
 }
-async function control(local: Local, args: string[]) {
-  return exec(local.docker, [...local.prefix, ...args], {
+async function control(local: Local, args: string[], line?: string) {
+  const pending = exec(local.docker, [...local.prefix, ...args], {
     cwd: tmpdir(),
     env: local.env,
     windowsHide: true,
     timeout: 10000,
     maxBuffer: 128 * 1024,
   });
+  if (line !== undefined) {
+    const stdin = pending.child.stdin!;
+    stdin.on("error", () => stdin.destroy());
+    stdin.end(line + "\n");
+  }
+  return pending;
 }
+
+export function validateInput(text: string) {
+  if (Buffer.byteLength(text) > 4095 || /[\x00-\x1f\x7f]/.test(text))
+    throw Error("PTY input unavailable or invalid");
+}
+
+// Keep the master of the PTY inside the container. A separate feeder copies
+// the original Docker stdin, which may reach EOF when the terminal leaves.
+// The parent keeps the FIFO open so EOF never closes the child's terminal.
+export const terminalRelay = `import os, pty, sys
+path = "/tmp/dovetail-input"
+os.mkfifo(path, 0o600)
+fifo = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+if os.fork() == 0:
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            os._exit(0)
+        os.write(fifo, data)
+os.dup2(fifo, 0)
+os.close(fifo)
+code = os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:]))
+sys.exit(code if code >= 0 else 128-code)`;
+
+// Fixed in-container code only. Never put a line of user input in argv,
+// shell source, a host file, the event stream or a Docker command label.
+const sendLine = `import os, stat, sys
+fd = os.open("/tmp/dovetail-input", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+    sys.exit(1)
+data = sys.stdin.buffer.read(4097)
+if not data.endswith(b"\\n") or len(data) > 4096 or os.write(fd, data) != len(data):
+    sys.exit(1)`;
 // Do not guess ownership from a reused PID or a container name. The cidfile
 // is created by the CLI in private state, outside every mounted volume.
 export async function inspectOwned(
   owner: Owner,
   claim: Claim,
   local: Local,
-  action: "stop" | "log" | "status",
+  action: Action,
   guard: () => void,
+  line?: string,
 ) {
   checkClaim(owner, claim, local, action);
+  if (action === "input") {
+    if (line === undefined) throw Error("Missing PTY input");
+    validateInput(line);
+  }
   const path = file(owner.home, claim);
   if (!existsSync(path))
     throw Error("Missing Docker container receipt. No automatic action.");
@@ -134,12 +190,19 @@ export async function inspectOwned(
       throw Error("Cannot verify Docker ownership");
     },
   );
-  if (!result) return { id: claim.id, status: "gone" };
+  if (!result) {
+    if (action === "input" || action === "detach")
+      throw Error("Container no longer available");
+    return { id: claim.id, status: "gone" };
+  }
   const [info] = JSON.parse(result.stdout);
   if (
     info.Id !== cid ||
     info.Name !== "/" + claim.container ||
     info.Image !== claim.image ||
+    (claim.attachment &&
+      (claim.attachment.pid !== info.State?.Pid ||
+        claim.attachment.startedAt !== info.State?.StartedAt)) ||
     !Object.entries(labels(claim)).every(
       ([k, v]) => info.Config?.Labels?.[k] === v,
     ) ||
@@ -149,6 +212,43 @@ export async function inspectOwned(
     throw Error("Container ownership mismatch");
   checkClaim(owner, claim, local, action);
   guard();
+  if (action === "detach" || action === "input") {
+    const { Pid: pid, StartedAt: startedAt, Running: running } = info.State;
+    if (
+      !running ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      typeof startedAt !== "string" ||
+      !Date.parse(startedAt)
+    )
+      throw Error("No live container process");
+    if (action === "detach")
+      return {
+        id: claim.id,
+        status: "detach-on-exit",
+        attachment: { pid, startedAt, policy: owner.policy } as Attachment,
+      };
+    await control(
+      local,
+      [
+        "exec",
+        "-i",
+        "--user",
+        "65534:65534",
+        cid,
+        "python3",
+        "-I",
+        "-S",
+        "-c",
+        sendLine,
+      ],
+      line,
+    ).catch(() => {
+      throw Error("Could not write to detached PTY");
+    });
+    guard();
+    return { id: claim.id, status: "sent" };
+  }
   if (action === "stop") {
     await control(local, ["rm", "-f", cid]).catch(() => {
       throw Error("Could not stop verified container");

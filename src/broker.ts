@@ -231,8 +231,9 @@ export class Broker {
         root: this.config.root,
         session: this.id,
         generation: this.config.trustVersion,
+        policy: hash(JSON.stringify([this.config.processRules, this.config.settings.custom])),
       }),
-      () => this.db.events(this.id),
+      () => this.db.jobEvents(this.id),
       (value) => this.config.clean(value),
       (kind, data) => {
         this.db.append(this.id, kind, data);

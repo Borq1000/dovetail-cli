@@ -80,8 +80,8 @@
 `/mcp [action] [server]` | Серверы и инструменты MCP | Manage MCP servers | →
 `/agent ID [open\|pause\|resume\|stop\|log]` | Адресат и управление | Select and control agent | —
 `/mail [ID message]` | Доставка инструкций | Send or inspect queued instructions | —
-`/jobs [list\|lost\|log ID\|stop ID\|input ID]` | Управление процессами | Inspect or stop background processes | —
-`/background [--status\|--foreground\|command args...]` | Цель в фоне, активные задачи и запуск в Docker | Background active goal, inspect tasks or start an isolated command | —
+`/jobs [list\|lost\|log ID\|stop ID\|detach ID\|input ID]` | Управление процессами | Inspect or stop background processes | —
+`/background [--status\|--foreground\|[--name NAME] [--pty] command args...]` | Цель в фоне, активные задачи и запуск в Docker | Background active goal, inspect tasks or start an isolated command | —
 `/team [single\|auto\|review\|team] [roster] [--depth 1\|2\|3]` | Стратегия делегирования | Delegation strategy | —
 `/board [run\|retry KEY ROLE TEXT\|discard]` | Граф задач | Task graph | —
 `/roster [list\|get\|create\|edit\|clone\|team\|import\|export]` | Специалисты и команды | Specialists and teams | —

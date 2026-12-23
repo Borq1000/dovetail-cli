@@ -556,7 +556,7 @@ export class Store {
         const s = this.insert(String(row.profile), String(row.mode), id);
         this.db
           .prepare(
-            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*' AND type NOT IN ('session.archive','provider.http')",
+            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*' AND type NOT GLOB 'job.*' AND type NOT IN ('session.archive','provider.http')",
           )
           .run(s.id, id);
         this.db
@@ -964,6 +964,16 @@ export class Store {
     });
     return {items, earlier: more ? "/approvals history " + items[0]!.seq : undefined};
   }
+  // Only the owning job supervisor needs local log archives. Keep them out
+  // of normal event consumers, including summaries and transcript exports.
+  jobEvents(id: string) {
+    this.display?.fence();
+    this.get(id);
+    return this.db
+      .prepare("SELECT type,data FROM events WHERE session=? AND type GLOB 'job.*' ORDER BY seq")
+      .all(id)
+      .map(row => ({type:String(row.type), data:JSON.parse(String(row.data))}));
+  }
   events(id: string, afterSeq = 0): Event[] {
     this.display?.fence();
     this.get(id);
@@ -972,7 +982,11 @@ export class Store {
         "SELECT seq,turnId,time,type,data FROM events WHERE session=? AND seq>? ORDER BY seq",
       )
       .all(id, afterSeq)
-      .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
+      .map((r) => {
+        const data = JSON.parse(String(r.data));
+        if (r.type === "job.finished" && data) delete data.archive;
+        return { ...r, data } as Event;
+      });
   }
   // Local history can span profiles. A fresh handoff or rewind may only use
   // individual messages from the current side of the transfer boundary.

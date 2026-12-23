@@ -7,6 +7,7 @@ import { fileDecision } from "./security/file-rules.js";
 import { normalize } from "./tools/files.js";
 import { prepareExport } from "./tools/export.js";
 import { workspaceKey } from "./security/workspace.js";
+import { checkDetachedJobs } from "./security/jobs.js";
 import {
   bindDiscussion,
   discussion,
@@ -1112,6 +1113,7 @@ export async function interactive(o: Options) {
     );
     if (tty) broker.dependencyReview = { approve, session: () => s, verify: writer };
     broker.enableJobs();
+    if (!s.readOnly) broker.jobs!.watchDetached();
     limits = { ...(latest("limits") || o.limits), ...o.overrides };
     if (canRead()) {
       const pending = broker.files.inspectRecovery();
@@ -2726,8 +2728,21 @@ export async function interactive(o: Options) {
           break;
         }
         writer();
-        const pty = first === "--pty";
-        const [executable, ...argv] = parseCommand(pty ? rest : arg);
+        const words = parseCommand(arg);
+        let name: string | undefined,
+          pty = false;
+        while (words[0] === "--name" || words[0] === "--pty") {
+          if (words.shift() === "--pty") {
+            if (pty) fail("Duplicate --pty");
+            pty = true;
+          } else {
+            if (name) fail("Duplicate --name");
+            name = words.shift() ?? "";
+            broker.jobs!.validateName(name);
+          }
+        }
+        const [executable, ...argv] = words;
+        if (!executable) fail("Command required");
         const result = await broker.execute(
           {
             name: pty ? "start_pty" : "start_process",
@@ -2737,40 +2752,54 @@ export async function interactive(o: Options) {
           s.mode as Mode,
           signal,
         );
-        show(result.content);
+        if (result.ok && name) {
+          const info = JSON.parse(result.content);
+          broker.jobs!.name(info.id, name);
+          show({ ...info, name });
+        } else show(result.content);
         break;
       }
-      case "jobs":
+      case "jobs": {
+        const jobs = broker.jobs!;
+        const id = jobs.resolve(rest);
         if (first === "stop") {
           writer();
           show(
-            broker.jobs!.has(rest)
-              ? await broker.jobs!.stop(rest)
-              : await broker.jobs!.recover("stop", rest, signal),
+            jobs.has(id)
+              ? await jobs.stop(id)
+              : await jobs.recover("stop", id, signal),
           );
         } else {
           trusted();
-          if (first === "log")
-            show(
-              broker.jobs!.has(rest)
-                ? broker.jobs!.log(rest)
-                : await broker.jobs!.recover("log", rest, signal),
-            );
-          else if (first === "lost") show(await broker.jobs!.lost(signal));
-          else if (first === "input") {
+          if (first === "log") show(await jobs.read(id, signal));
+          else if (first === "lost") show(await jobs.lost(signal));
+          else if (first === "detach") {
+            writer();
+            if (s.mode !== "build" || !["ask", "workspace"].includes(broker.permission))
+              fail("Detach requires build and ask/workspace permissions");
+            show(await jobs.detach(id, signal));
+            show(tr(
+              "После /exit контейнер продолжит работу до своего срока. Пока сессия закрыта, отзыв доверия не отслеживается.",
+              "After /exit this container can run until its deadline. Trust changes are only monitored while the session is open.",
+            ));
+          } else if (first === "input") {
             writer();
             if (s.mode !== "build") fail("Use /build before PTY input");
+            if (!jobs.has(id) && !["ask", "workspace"].includes(broker.permission))
+              fail("Detached PTY requires ask/workspace permissions");
             const text = await ui.ask(
               "Ввод PTY попадёт программе и может появиться в журнале. Не вводите секреты. > ",
               true,
             );
             signal.throwIfAborted();
             trusted();
-            broker.jobs!.input(rest, text);
-          } else if (!arg || first === "list") show(broker.jobs!.list());
-          else fail("Use /jobs [lost|log|stop|input <id>]");
+            if (jobs.has(id)) jobs.input(id, text);
+            else await jobs.recover("input", id, signal, text);
+          } else if (!arg || first === "list") show(await jobs.overview(signal));
+          else fail("Use /jobs [lost|log|stop|detach|input <id or name>]");
         }
         break;
+      }
       case "deps": {
         writer();
         trusted();
@@ -2895,6 +2924,8 @@ export async function interactive(o: Options) {
           const sessions = db.list();
           if (sessions.some((item) => item.readOnly))
             fail("Other sessions active", 3);
+          for (const session of sessions)
+            checkDetachedJobs(session.id, db.jobEvents(session.id));
           const paths = sessions.map((item) =>
             join(
               home,
@@ -2931,6 +2962,7 @@ export async function interactive(o: Options) {
         }
         const target = arg ? db.resume(arg) : s;
         try {
+          checkDetachedJobs(target.id, db.jobEvents(target.id));
           const path = join(
             home,
             "patches",
@@ -4900,7 +4932,7 @@ export async function interactive(o: Options) {
   } finally {
     if (!s.readOnly) fireHook(db, s.id, "SessionEnd", { kind: "close" });
     ui.close();
-    await broker.jobs?.close();
+    await broker.jobs?.close(true);
     await mcp?.close();
   }
 }

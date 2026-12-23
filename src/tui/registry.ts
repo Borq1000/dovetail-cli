@@ -274,13 +274,13 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "jobs",
-    "[list|lost|log ID|stop ID|input ID]",
+    "[list|lost|log ID|stop ID|detach ID|input ID]",
     "Управление процессами",
     "Inspect or stop background processes",
   ],
   [
     "background",
-    "[--status|--foreground|command args...]",
+    "[--status|--foreground|[--name NAME] [--pty] command args...]",
     "Цель в фоне, активные задачи и запуск в Docker",
     "Background active goal, inspect tasks or start an isolated command",
   ],
