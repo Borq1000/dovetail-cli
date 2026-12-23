@@ -836,16 +836,19 @@ export async function interactive(o: Options) {
     goal?: Partial<Goal>,
     mode = s.mode as Mode,
     extra = "",
+    reviewScope?: string,
   ) {
     writer();
     if (!text.trim()) fail("Task required");
     assertPrompt(db, s.id, text);
     const p = profile();
+    const generation = c.trustVersion;
+    const authorize = () => canRead() && c.trustVersion === generation;
+    let status = "";
     if (canRead()) {
       try {
-        record("workspace.initial", {
-          status: broker.files.read("git_status", {}),
-        });
+        status = broker.files.read("git_status", {});
+        record("workspace.initial", { status });
       } catch {
         record("workspace.initial", { git: false });
       }
@@ -908,6 +911,39 @@ export async function interactive(o: Options) {
         chosen: management ? chosen : "single",
         members: names,
       });
+      const base = context(goal?.queueId);
+      let impact = "";
+      if (mode !== "ask" && authorize() && (p || mode === "review")) {
+        const bytes = Math.min(
+          2048,
+          base.capacity.remainingInput -
+            estimate(JSON.stringify([extra, text])) -
+            2048,
+        );
+        try {
+          impact = await broker.files.impact({
+            review: mode === "review",
+            scope: reviewScope,
+            paths:
+              mode === "review"
+                ? []
+                : [...attached].map((path) =>
+                    path.replace(/:\d+(?:-\d+)?$/, ""),
+                  ),
+            status,
+            bytes,
+            authorize,
+            signal,
+          });
+        } catch {
+          show(
+            "Анализ зависимостей недоступен. Проверьте набор тестов вручную.",
+          );
+        }
+        signal.throwIfAborted();
+        if (!authorize()) fail("Trust revoked during impact analysis", 3);
+        if (impact && mode === "review") show(impact);
+      }
       out = await run({
         accounting: { strategyRun: turn },
         control: management && {
@@ -940,9 +976,7 @@ export async function interactive(o: Options) {
         goal,
         limits,
         budget,
-        context: [context(goal?.queueId).text, extra]
-          .filter(Boolean)
-          .join("\n"),
+        context: [base.text, extra, impact].filter(Boolean).join("\n"),
         channel: team.start("main", s.profile, "main", text, signal),
       });
     } finally {
@@ -969,6 +1003,25 @@ export async function interactive(o: Options) {
       rework,
       status: out.status,
     });
+    if (
+      mode === "build" &&
+      p &&
+      out.paths.length &&
+      authorize() &&
+      !signal.aborted
+    ) {
+      try {
+        const local = await broker.files.impact({
+          paths: out.paths,
+          bytes: 3072,
+          signal,
+          authorize,
+        });
+        if (local && authorize() && !signal.aborted) show(local);
+      } catch {
+        if (!signal.aborted) show("Проверка влияния изменений недоступна.");
+      }
+    }
     calls = db.usage(s.id).calls;
     show({
       status: out.status,
@@ -1557,16 +1610,23 @@ export async function interactive(o: Options) {
         if (name === "run" && !arg) fail("Command required");
         await processCommand(arg, signal, name === "test");
         break;
-      case "review":
+      case "review": {
         trusted();
+        const diff = broker.files.reviewDiff(arg || undefined);
+        if (!diff && profile())
+          fail(
+            "No readable diff. Check the path, Git availability and current changes.",
+          );
         await task(
           "Independent review of the supplied diff",
           signal,
           undefined,
           "review",
-          broker.files.diff(arg || undefined),
+          diff,
+          arg || undefined,
         );
         break;
+      }
       case "pause":
       case "stop":
         record("paused", { reason: "user" });
