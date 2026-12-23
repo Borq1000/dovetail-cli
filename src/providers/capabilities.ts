@@ -154,6 +154,10 @@ export function capabilityReport(p: Profile, live = true) {
   const row = entry?.models.find((m) => m.id === p.model)?.capabilities;
   const probe = !live || probing.has(p) ? undefined : probes.get(id + p.model);
   const asserted = p.capabilities;
+  // v1 allowed stop sequences directly in params. Represent that explicit
+  // choice in the report so a narrower catalog or protocol still wins.
+  const legacyStop =
+    asserted?.parameters === undefined && p.params?.stop !== undefined;
   const builtin =
     p.provider === "hetzner" &&
     ["chat-completions", "responses"].includes(p.protocol) &&
@@ -170,7 +174,7 @@ export function capabilityReport(p: Profile, live = true) {
     promptCaching: "unknown",
     thinking: "unknown",
     temperature: "unknown",
-    parameters: [...(asserted?.parameters ?? [])],
+    parameters: legacyStop ? ["stop"] : [...(asserted?.parameters ?? [])],
     effort: builtin
       ? builtin.filter(
           (level) => !asserted?.effort || asserted.effort.includes(level),
@@ -178,7 +182,11 @@ export function capabilityReport(p: Profile, live = true) {
       : [...(asserted?.effort ?? [])],
   };
   const sources: Record<string, string[]> = {
-    parameters: asserted?.parameters ? ["profile"] : [],
+    parameters: legacyStop
+      ? ["params.stop"]
+      : asserted?.parameters
+        ? ["profile"]
+        : [],
     effort: [
       ...(builtin ? ["preset"] : []),
       ...(asserted?.effort ? ["profile"] : []),
@@ -354,11 +362,15 @@ export function validateControls(
     throw new ProtocolError(path + ".effort unsupported");
   const params = p.params ?? {};
   for (const name of Object.keys(params)) {
+    // Let v1 callers open an adapter for discovery even when switching
+    // protocols. Persisted profiles, estimates and HTTP always revalidate.
     if (
-      source !== "adapter" &&
-      p.protocol === "responses" &&
-      !["temperature", "top_p"].includes(name)
+      source === "adapter" &&
+      name === "stop" &&
+      p.capabilities?.parameters === undefined
     )
+      continue;
+    if (p.protocol === "responses" && !["temperature", "top_p"].includes(name))
       throw new ProtocolError(
         path + ".params." + name + " is unsupported by Responses",
       );
@@ -377,7 +389,7 @@ export function validateControls(
         path + ".params.temperature not enabled for model",
       );
     if (
-      !["stop", "temperature", "tool_stream"].includes(name) &&
+      !["temperature", "tool_stream"].includes(name) &&
       !cap.parameters?.includes(name)
     )
       throw new ProtocolError(

@@ -13,9 +13,12 @@ import {
   RequestRefused,
   frames,
   parseWireJson,
+  ensure,
+  validId,
   credential,
   request,
 } from "./transport.js";
+import { ResponseStream } from "./responses.js";
 import {
   capabilities,
   requestedOutput,
@@ -53,21 +56,6 @@ export function scope(p: Profile) {
       ]),
     )
     .digest("hex");
-}
-
-function ensure(valid: unknown): asserts valid {
-  if (!valid)
-    throw new ProtocolError("Malformed or ambiguous provider response");
-}
-
-function validId(id: unknown): id is string {
-  return (
-    typeof id === "string" &&
-    id.length > 0 &&
-    id.length <= 2048 &&
-    id.trim() === id &&
-    !/[\u0000-\u001f\u007f]/.test(id)
-  );
 }
 
 function messages(p: Profile, r: ModelRequest) {
@@ -227,7 +215,8 @@ export function prepare(p: Profile, r: ModelRequest) {
         ...(format
           ? { text: { format: { type: "json_schema", ...format } } }
           : {}),
-        include: ["reasoning.encrypted_content"],
+        // Only a tool turn can require stateless replay of reasoning items.
+        include: tools ? ["reasoning.encrypted_content"] : undefined,
         reasoning: p.effort ? { effort: p.effort } : undefined,
         max_output_tokens: limit,
         tool_choice:
@@ -389,18 +378,14 @@ export async function* generate(
       responses = p.protocol === "responses";
     const json =
       !body.stream ||
-      response.headers.get("content-type")?.split(";")[0] ===
-        "application/json";
+      response.headers
+        .get("content-type")
+        ?.split(";")[0]
+        .trim()
+        .toLowerCase() === "application/json";
     onTransport?.(!json);
     const parts = new Map<number, Part>();
-    const deltas = new Map<
-      number,
-      { id: string; args: string; done?: boolean }
-    >();
-    const announced = new Map<
-      number,
-      { id: string; name: string; callId: string }
-    >();
+    const transcript = responses ? new ResponseStream() : undefined;
     let items: unknown[] = [],
       text = "",
       thinking = "",
@@ -418,113 +403,26 @@ export async function* generate(
       }
       ensure(!frame.error);
       let delta = "";
-      if (responses) {
-        if (frame.type === "response.output_text.delta") delta = frame.delta;
-        if (
-          frame.type === "response.output_item.added" &&
-          frame.item?.type === "function_call"
-        ) {
-          const { item, output_index: index } = frame;
-          ensure(
-            Number.isSafeInteger(index) &&
-              index >= 0 &&
-              !announced.has(index) &&
-              validId(item.id) &&
-              validId(item.call_id) &&
-              validId(item.name),
-          );
-          announced.set(index, {
-            id: item.id,
-            name: item.name,
-            callId: item.call_id,
-          });
-        }
-        if (
-          frame.type === "response.function_call_arguments.delta" ||
-          frame.type === "response.function_call_arguments.done"
-        ) {
-          ensure(
-            Number.isSafeInteger(frame.output_index) &&
-              frame.output_index >= 0 &&
-              validId(frame.item_id),
-          );
-          const prior = deltas.get(frame.output_index);
-          ensure(!prior || (!prior.done && prior.id === frame.item_id));
-          if (frame.type === "response.function_call_arguments.done") {
-            ensure(
-              typeof frame.arguments === "string" &&
-                (!prior || prior.args === frame.arguments),
-            );
-            deltas.set(frame.output_index, {
-              id: frame.item_id,
-              args: frame.arguments,
-              done: true,
-            });
-          } else {
-            ensure(typeof frame.delta === "string");
-            deltas.set(frame.output_index, {
-              id: frame.item_id,
-              args: (prior?.args ?? "") + frame.delta,
-            });
-            yield {
-              type: "tool.delta",
-              index: frame.output_index,
-              delta: frame.delta,
-            };
-          }
-        }
+      if (transcript) {
         if (frame.type === "response.completed" || json) {
           const result = json ? frame : frame.response;
-          usage = normalize(result.usage);
-          ensure(result.status === "completed" && Array.isArray(result.output));
-          for (const [index, announcedCall] of announced) {
-            const item = result.output[index];
-            ensure(
-              item?.type === "function_call" &&
-                item.id === announcedCall.id &&
-                item.call_id === announcedCall.callId &&
-                item.name === announcedCall.name,
-            );
-          }
-          for (const [index, partial] of deltas) {
-            const item = result.output[index];
-            ensure(
-              item?.type === "function_call" &&
-                item.id === partial.id &&
-                item.arguments === partial.args,
-            );
-          }
-          items = result.output;
-          const outputIds = new Set<string>();
-          for (const item of result.output) {
-            if (item.id !== undefined) {
-              ensure(validId(item.id) && !outputIds.has(item.id));
-              outputIds.add(item.id);
-            }
-            ensure(
-              ["message", "reasoning", "function_call"].includes(item.type),
-            );
-            ensure(item.role === undefined || item.role === "assistant");
-            if (item.type === "function_call") {
-              ensure(item.status === undefined || item.status === "completed");
-              ensure(parts.size < 128);
-              parts.set(parts.size, {
-                name: item.name,
-                id: item.call_id,
-                args: item.arguments,
-              });
-            }
-            if (item.type === "message" && !text)
-              for (const block of item.content)
-                delta += block.text ?? block.refusal ?? "";
-          }
-          finished = done = true;
-        } else
           ensure(
-            !["response.failed", "response.incomplete", "error"].includes(
-              frame.type,
-            ),
+            !result.error &&
+              result.status === "completed" &&
+              Array.isArray(result.output),
           );
+          const packet = transcript.finish(result.output, !!r.outputSchema);
+          if (text) ensure(text === packet.text);
+          else delta = packet.text;
+          for (const call of packet.calls) parts.set(parts.size, call);
+          items = result.output;
+          usage = normalize(result.usage);
+          finished = done = true;
+        } else {
+          const event = transcript.read(frame);
+          if (event?.type === "text.delta") delta = event.text;
+          else if (event) yield event;
+        }
       } else {
         const choices = frame.choices;
         if (!ollama) {
@@ -548,10 +446,21 @@ export async function* generate(
         const m = choice.message ?? choice.delta ?? {};
         ensure(!(choice.message && choice.delta));
         ensure(m.role === undefined || m.role === "assistant");
+        if (r.outputSchema)
+          ensure(
+            m.refusal == null &&
+              !(
+                Array.isArray(m.content) &&
+                m.content.some((block: any) => block.type === "refusal")
+              ),
+          );
         delta = Array.isArray(m.content)
           ? m.content
               .filter((b: any) => b.type === "text")
-              .map((b: any) => b.text)
+              .map((b: any) => {
+                ensure(typeof b.text === "string");
+                return b.text;
+              })
               .join("")
           : (m.content ?? "");
         if (ollama) thinking += m.thinking ?? "";
@@ -593,10 +502,13 @@ export async function* generate(
           }
           parts.set(index, part);
         }
-        if (ollama && frame.done) {
-          usage = normalize(frame);
-          ensure(!frame.done_reason || frame.done_reason === "stop");
-          finished = done = true;
+        if (ollama) {
+          ensure(frame.done === undefined || typeof frame.done === "boolean");
+          if (frame.done === true) {
+            usage = normalize(frame);
+            ensure(frame.done_reason == null || frame.done_reason === "stop");
+            finished = done = true;
+          }
         } else if (choice.finish_reason) {
           ensure(["stop", "tool_calls"].includes(choice.finish_reason));
           ensure(choice.finish_reason !== "tool_calls" || parts.size);

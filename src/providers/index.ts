@@ -40,6 +40,13 @@ export { cachedModels, capabilityReport } from "./capabilities.js";
 // Only consume explicit metadata. A boolean for reasoning support doesn't
 // establish which levels the provider accepts.
 function catalogCapabilities(row: any): Partial<Capabilities> {
+  if (
+    row.capabilities !== undefined &&
+    (!row.capabilities ||
+      typeof row.capabilities !== "object" ||
+      Array.isArray(row.capabilities))
+  )
+    throw new ProtocolError("Invalid catalog capabilities");
   const c = row.capabilities ?? {};
   const result: Partial<Capabilities> = {
     tools: "unknown",
@@ -63,6 +70,8 @@ function catalogCapabilities(row: any): Partial<Capabilities> {
   }
   if (Array.isArray(c.reasoning_effort)) result.effort = c.reasoning_effort;
   else if (c.reasoning_effort === false) result.effort = [];
+  else if (c.reasoning_effort !== undefined && c.reasoning_effort !== true)
+    throw new ProtocolError("Invalid catalog capability reasoning_effort");
   if (c.parameters !== undefined) result.parameters = c.parameters;
   return result;
 }

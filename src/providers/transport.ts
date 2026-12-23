@@ -263,25 +263,55 @@ export async function readJson(response: Response) {
   return parseWireJson(text);
 }
 
+export function ensure(valid: unknown): asserts valid {
+  if (!valid)
+    throw new ProtocolError("Malformed or ambiguous provider response");
+}
+
+export function validId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 2048 &&
+    id.trim() === id &&
+    !/[\u0000-\u001f\u007f]/.test(id)
+  );
+}
+
+// null is reserved for the SSE [DONE] marker. A JSON literal must never
+// masquerade as an end-of-stream event in another framing mode.
+function record(value: unknown): Record<string, any> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ProtocolError("Invalid event payload");
+  return value;
+}
+
 export async function* frames(
   response: Response,
   mode: "sse" | "ndjson" | "json",
 ) {
   if (mode === "json") {
-    yield await readJson(response);
+    yield record(await readJson(response));
     return;
   }
-  let buffer = "",
+  const separator = mode === "sse" ? /\r\n?|\n/g : /\n/g;
+  let skipLF = false,
+    buffer = "",
     data: string[] = [];
   for await (const chunk of chunks(response)) {
-    buffer += chunk;
-    let start = 0,
-      end;
-    while ((end = buffer.indexOf("\n", start)) !== -1) {
-      const line = buffer.slice(start, end).replace(/\r$/, "");
-      start = end + 1;
+    if (!chunk) continue;
+    // SSE accepts CR, LF and CRLF. Consume a CR immediately and suppress
+    // the optional second byte even when it arrives in another chunk.
+    let start = skipLF && chunk.startsWith("\n") ? 1 : 0;
+    skipLF = mode === "sse" && chunk.endsWith("\r");
+    separator.lastIndex = start;
+    let match;
+    while ((match = separator.exec(chunk))) {
+      const line = buffer + chunk.slice(start, match.index);
+      buffer = "";
+      start = separator.lastIndex;
       if (mode === "ndjson") {
-        if (line.trim()) yield parseWireJson(line);
+        if (line.trim()) yield record(parseWireJson(line));
       } else if (line === "") {
         if (data.length) {
           const value = data.join("\n");
@@ -290,17 +320,14 @@ export async function* frames(
             yield null;
             return;
           }
-          const frame = parseWireJson(value);
-          if (!frame || typeof frame !== "object" || Array.isArray(frame))
-            throw new ProtocolError("Invalid event payload");
-          yield frame;
+          yield record(parseWireJson(value));
         }
       } else if (line.startsWith("data:"))
         data.push(line.slice(5).replace(/^ /, ""));
     }
-    buffer = buffer.slice(start);
+    buffer += chunk.slice(start);
   }
-  if (mode === "ndjson" && buffer.trim()) yield parseWireJson(buffer);
+  if (mode === "ndjson" && buffer.trim()) yield record(parseWireJson(buffer));
   else if (data.length || buffer.trim())
     throw new ProtocolError("Truncated event");
 }

@@ -1,4 +1,5 @@
 import { Ajv } from "ajv";
+import { parseWireJson } from "./transport.js";
 
 // Deliberately small common subset. No dynamic refs, regexes, external
 // loaders, defaults or coercion. User contracts never come from tool output.
@@ -74,7 +75,9 @@ export function compileContract(schema: Record<string, unknown>) {
   }).compile(schema);
   return (text: string) => {
     try {
-      return !!validate(JSON.parse(text));
+      // Check the original spelling before JSON.parse can collapse duplicate
+      // fields. The validated answer is returned to the user verbatim.
+      return !!validate(parseWireJson(text));
     } catch {
       return false;
     }
