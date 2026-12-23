@@ -310,11 +310,15 @@ async function scenario(t: test.TestContext, image?: string) {
   const jobs = new Board(db, session.id).list();
   // Keep the stage and evidence before potentially long terminal previews.
   const snapshot = {
-    timeouts, revocations,
-    requests: roles.map(role => packets[role].length),
-    jobs: jobs.map(({key,state,report})=>({
-      key,state,checks:report?.checks.map(c=>c.exitCode),
-      passed:report?.evidence?.passed, paths:report?.paths,
+    timeouts,
+    revocations,
+    requests: roles.map((role) => packets[role].length),
+    jobs: jobs.map(({ key, state, report }) => ({
+      key,
+      state,
+      checks: report?.checks.length,
+      passed: report?.evidence?.passed,
+      paths: report?.paths,
     })),
   };
   const debug = JSON.stringify(snapshot) + "\n" + shown.join("\n").slice(-3800);
