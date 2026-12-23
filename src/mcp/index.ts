@@ -10,7 +10,8 @@ import {
   BrowserFailure,
   BrowserProbe,
   browserTools,
-  localOrigin,
+  browserSource,
+  type BrowserSource,
 } from "./browser.js";
 import { modernRequest } from "./http.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -24,7 +25,7 @@ import type { Tool } from "../core/index.js";
 type Endpoint =
   | { command: string; args?: string[]; env?: string[] }
   | { url: string; oauth?: OAuth; bearerEnv?: string; protocol?: "2026-07-28" };
-type Server = (Endpoint | { browser: string }) & {
+type Server = (Endpoint | { browser: BrowserSource }) & {
   disabled?: boolean;
   allowTools?: string[];
   agents?: string[];
@@ -123,8 +124,8 @@ function validate(s: Server) {
           )),
     );
   if ("browser" in s) {
-    assert(allowed(s, [...keys, "browser"]) && typeof s.browser === "string");
-    localOrigin(s.browser);
+    assert(allowed(s, [...keys, "browser"]));
+    browserSource(s.browser);
     return;
   }
   if ("url" in s) {
@@ -761,6 +762,14 @@ export class Mcp implements Extension {
       "/mcp list | tools | add | edit | enable | disable | remove | connect | reconnect | restart | disconnect | doctor | status | resources | read | prompts | prompt | auth | logout",
     );
     await this.disconnect(id);
+    if ("browser" in server && typeof server.browser !== "string") {
+      assert(
+        !this.scope.agent &&
+          this.scope.project &&
+          isAbsolute(this.scope.project),
+        "Static preview requires a direct trusted project",
+      );
+    }
     const secrets = secretsFor(server);
     const envSecrets = JSON.stringify(secrets);
     const check = () => {
@@ -778,7 +787,11 @@ export class Mcp implements Extension {
             ? " UNISOLATED trusted process, user files and network, working directory " +
               this.home
             : "browser" in server
-              ? " Local Chromium, fresh profile. Synthetic GET relay only. Not an OS network sandbox."
+              ? typeof server.browser === "string"
+                ? " Local Chromium, fresh profile. Synthetic GET relay only. Not an OS network sandbox."
+                : " Local Chromium, fresh profile. Read listed static files from " +
+                  this.scope.project +
+                  " on each inspection. Page scripts run in the browser. No dev-server process."
               : " External network destination") +
           "\n" +
           clean(source, secrets),
@@ -798,7 +811,11 @@ export class Mcp implements Extension {
       );
       check();
       this.links.set(id, {
-        browser: new BrowserProbe(server.browser, () => this.check(id, source)),
+        browser: new BrowserProbe(
+          server.browser,
+          () => this.check(id, source),
+          this.scope.project,
+        ),
         tools,
         source,
         secrets,

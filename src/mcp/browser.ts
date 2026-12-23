@@ -1,14 +1,26 @@
 import type { Tool } from "../core/index.js";
-import type { BrowserContext, Locator } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { extname, isAbsolute, join } from "node:path";
+import { readChecked, safePath, sensitive } from "../security/path.js";
 
 export function browserTools(prefix: string): Tool[] {
   const viewport = {
     width: { type: "integer", minimum: 240, maximum: 2560 },
     height: { type: "integer", minimum: 240, maximum: 1600 },
   };
+  const path = {
+    type: "string",
+    maxLength: 256,
+    pattern: "^/(?!/)[A-Za-z0-9_./-]*$",
+  };
+  const op = (names: string[], extras: Record<string, unknown> = {}) => ({
+    type: "object",
+    additionalProperties: false,
+    properties: { op: { type: "string", enum: names }, ...extras },
+    required: ["op", ...Object.keys(extras)],
+  });
   const action = {
     type: "object",
     additionalProperties: false,
@@ -23,14 +35,27 @@ export function browserTools(prefix: string): Tool[] {
     {
       name: prefix + "inspect",
       description:
-        "Open a fresh, unauthenticated Chromium context on the approved local app, measure viewport, overflow, network and error counts. Optional ordered actions use zero-based role indexes. Fill a textbox with synthetic text only. Screenshots remain local.",
+        "Open a fresh, unauthenticated Chromium context on the approved local app, measure viewport, overflow, network and error counts. Optional ordered actions use zero-based role indexes. Fill a textbox with synthetic text only. Use op=open or navigate with an app path, op=reload, op=select or close with tab index 0..3. Tabs are discarded after inspection. Only the selected tab is measured. Screenshots remain local.",
       parameters: {
         type: "object",
         additionalProperties: false,
         properties: {
           ...viewport,
-          path: { type: "string", maxLength: 256 },
-          actions: { type: "array", maxItems: 10, items: action },
+          path,
+          actions: {
+            type: "array",
+            maxItems: 10,
+            items: {
+              anyOf: [
+                action,
+                op(["open", "navigate"], { path }),
+                op(["reload"]),
+                op(["select", "close"], {
+                  tab: { type: "integer", minimum: 0, maximum: 3 },
+                }),
+              ],
+            },
+          },
           screenshot: { type: "boolean" },
         },
         required: ["width", "height"],
@@ -45,12 +70,81 @@ export function localOrigin(origin: string) {
     u.origin !== origin ||
     u.protocol !== "http:" ||
     u.hostname !== "127.0.0.1" ||
-    !u.port
+    !u.port ||
+    Number(u.port) === 0
   )
     throw Error("Browser requires http://127.0.0.1:PORT without path");
   return origin;
 }
 
+export type BrowserSource = string | { files: string[] };
+const mime = new Map([
+  ["html", "text/html; charset=utf-8"],
+  ["css", "text/css; charset=utf-8"],
+  ["js", "text/javascript; charset=utf-8"],
+  ["mjs", "text/javascript; charset=utf-8"],
+  ["json", "application/json"],
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["webp", "image/webp"],
+  ["gif", "image/gif"],
+  ["woff2", "font/woff2"],
+]);
+const contentType = (path: string) =>
+  mime.get(extname(path).slice(1).toLowerCase());
+const validPath = (path: string) =>
+  path.length <= 512 &&
+  /^\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-]?[A-Za-z0-9_.-]*$/.test(
+    path,
+  ) &&
+  !path.includes("/.") &&
+  !path.includes("..") &&
+  !sensitive(path);
+export function browserSource(value: BrowserSource) {
+  if (typeof value === "string") return localOrigin(value);
+  if (
+    !value ||
+    Object.keys(value).length !== 1 ||
+    !Array.isArray(value.files) ||
+    !value.files.length ||
+    value.files.length > 64 ||
+    new Set(value.files).size !== value.files.length ||
+    !value.files.every(
+      (path) =>
+        typeof path === "string" &&
+        validPath("/" + path) &&
+        !!contentType(path),
+    )
+  )
+    throw Error("Invalid static browser file list");
+  return value;
+}
+const quota = 12 * 1024 * 1024;
+type Source = string | Map<string, Buffer>;
+function snapshot(
+  source: BrowserSource,
+  root: string | undefined,
+  guard: () => void,
+): Source {
+  if (typeof source === "string") return source;
+  if (!root || !isAbsolute(root)) throw Error("Missing browser workspace");
+  const files = new Map<string, Buffer>();
+  let remaining = quota;
+  for (const path of source.files) {
+    guard();
+    try {
+      const data = readChecked(safePath(root, path), remaining);
+      remaining -= data.length;
+      files.set("/" + path, data);
+    } catch {
+      throw new BrowserFailure(
+        "Cannot read static preview file in approved scope",
+      );
+    }
+  }
+  return files;
+}
 type Counts = {
   requests: number;
   failed: number;
@@ -62,14 +156,50 @@ type Inspect = {
   width: number;
   height: number;
   path?: string;
-  actions?: {
-    role: "textbox" | "button" | "checkbox";
-    index: number;
-    text?: string;
-  }[];
+  actions?: (
+    | {
+        role: "textbox" | "button" | "checkbox";
+        index: number;
+        text?: string;
+      }
+    | { op: "open" | "navigate"; path: string }
+    | { op: "select" | "close"; tab: number }
+    | { op: "reload" }
+  )[];
   screenshot?: boolean;
 };
 
+const slots = [0, 1, 2, 3];
+// Reject impossible actions before even the first GET. A local app can have
+// side effects on navigation, so late rejection of a malformed plan is unsafe.
+function validatePlan(data: Inspect, source: BrowserSource) {
+  const tabs = new Set([0]);
+  const pathAllowed = (path: string) =>
+    validPath(path) &&
+    (typeof source === "string" ||
+      source.files.includes(path === "/" ? "index.html" : path.slice(1)));
+  const invalid = () =>
+    new BrowserFailure("Invalid browser action sequence or app path");
+  if (!pathAllowed(data.path ?? "/")) throw invalid();
+  for (const a of data.actions ?? []) {
+    if ("role" in a) {
+      if ((a.role === "textbox") !== (a.text !== undefined)) throw invalid();
+    } else if ("path" in a) {
+      if (!pathAllowed(a.path)) throw invalid();
+      if (a.op === "open") {
+        const free = slots.find((i) => !tabs.has(i));
+        if (free === undefined) throw invalid();
+        tabs.add(free);
+      }
+    } else if ("tab" in a) {
+      if (!tabs.has(a.tab)) throw invalid();
+      if (a.op === "close") {
+        if (tabs.size === 1) throw invalid();
+        tabs.delete(a.tab);
+      }
+    }
+  }
+}
 async function interact(locator: Locator, text?: string) {
   if (text === undefined) return locator.click();
   const safe = await locator.evaluate(
@@ -86,7 +216,8 @@ async function interact(locator: Locator, text?: string) {
 // the approved loopback port. No request headers or cookies are forwarded.
 async function installRelay(
   context: BrowserContext,
-  origin: string,
+  origin: Source,
+  pages: Map<number, Page>,
   counts: Counts,
   guard: () => void,
   signal: AbortSignal,
@@ -102,20 +233,31 @@ async function installRelay(
       const request = route.request(),
         url = new URL(request.url());
       if (
+        ![...pages.values()].includes(request.frame().page()) ||
         url.origin !== "https://dovetail.invalid" ||
         url.username ||
         url.password ||
         request.method() !== "GET" ||
         url.search ||
+        !validPath(url.pathname) ||
         ++counts.requests > 150 ||
         request.url().length > 1024
       )
         throw Error();
-      const res = await fetch(origin + url.pathname, {
-        signal,
-        headers: { accept: "*/*" },
-        redirect: "error",
-      });
+      const path = url.pathname === "/" ? "/index.html" : url.pathname;
+      const res =
+        typeof origin === "string"
+          ? await fetch(origin + url.pathname, {
+              signal,
+              headers: { accept: "*/*" },
+              redirect: "error",
+            })
+          : origin.has(path)
+            ? new Response(new Uint8Array(origin.get(path)!), {
+                headers: { "content-type": contentType(path)! },
+              })
+            : undefined;
+      if (!res) throw Error();
       const mime =
         res.headers.get("content-type") || "application/octet-stream";
       if (!res.ok) counts.failed++;
@@ -133,7 +275,8 @@ async function installRelay(
         contentType: mime,
         headers: {
           "Content-Security-Policy":
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'",
+          "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
           "X-DNS-Prefetch-Control": "off",
         },
@@ -150,10 +293,11 @@ export class BrowserProbe {
   private image?: { id: string; data: Buffer };
   private stop = new AbortController();
   constructor(
-    private origin: string,
+    private origin: BrowserSource,
     private guard: () => void,
+    private root?: string,
   ) {
-    localOrigin(origin);
+    this.origin = structuredClone(browserSource(origin));
   }
   close() {
     this.stop.abort();
@@ -168,7 +312,18 @@ export class BrowserProbe {
     this.image = undefined;
     return path;
   }
+  private busy = false;
   async inspect(data: Inspect, parent: AbortSignal) {
+    if (this.busy)
+      throw new BrowserFailure("Another browser inspection is in progress");
+    this.busy = true;
+    try {
+      return await this.measure(data, parent);
+    } finally {
+      this.busy = false;
+    }
+  }
+  private async measure(data: Inspect, parent: AbortSignal) {
     const signal = AbortSignal.any([
       parent,
       AbortSignal.timeout(30000),
@@ -179,13 +334,14 @@ export class BrowserProbe {
       this.guard();
     };
     const path = data.path ?? "/";
-    if (!/^\/(?!\/)[a-zA-Z0-9_./-]*$/.test(path) || path.includes(".."))
-      throw Error("Invalid app path");
+    validatePlan(data, this.origin);
+    check();
+    this.image = undefined;
+    const source = snapshot(this.origin, this.root, check);
     const { chromium } = await import("playwright-core").catch(() => {
       throw new BrowserFailure("Install optional playwright-core and Chrome");
     });
     check();
-    this.image = undefined;
     const browser = await chromium
       .launch({
         channel: "chrome",
@@ -239,30 +395,65 @@ export class BrowserProbe {
         permissions: [],
       });
       context.setDefaultTimeout(10000);
-      await installRelay(context, this.origin, counts, check, signal);
-      const page = await context.newPage();
-      context.on("page", (p) => {
-        counts.blocked++;
-        void p.close().catch(() => {});
-      });
-      page.on("console", (m) => {
-        if (m.type() === "error") counts.consoleErrors++;
-      });
-      page.on("pageerror", () => {
-        counts.pageErrors++;
-      });
+      const pages = new Map<number, Page>();
+      await installRelay(context, source, pages, counts, check, signal);
+      function watch(page: Page) {
+        page.on("popup", (p) => {
+          counts.blocked++;
+          void p.close().catch(() => {});
+        });
+        page.on("console", (m) => {
+          if (m.type() === "error") counts.consoleErrors++;
+        });
+        page.on("pageerror", () => {
+          counts.pageErrors++;
+        });
+      }
+      const navigate = async (page: Page, path: string) => {
+        check();
+        if (!validPath(path)) throw Error("Invalid app path");
+        const response = await page.goto("https://dovetail.invalid" + path);
+        if (!response?.ok()) throw Error("App did not load");
+      };
+      const open = async (path: string) => {
+        const slot = slots.find((k) => !pages.has(k));
+        if (slot === undefined) throw Error("Too many tabs");
+        const page = await context.newPage();
+        watch(page);
+        pages.set(slot, page);
+        await navigate(page, path);
+        return page;
+      };
       phase = "local app load";
-      const response = await page.goto("https://dovetail.invalid" + path);
-      if (!response?.ok()) throw Error();
+      let page = await open(path);
       phase = "interaction";
       for (const action of data.actions ?? []) {
         check();
-        if ((action.role === "textbox") !== (action.text !== undefined))
+        if ("role" in action) {
+          if ((action.role === "textbox") !== (action.text !== undefined))
+            throw Error();
+          await interact(
+            page.getByRole(action.role).nth(action.index),
+            action.text,
+          );
+        } else if ("path" in action) {
+          if (action.op === "open") page = await open(action.path);
+          else await navigate(page, action.path);
+        } else if ("tab" in action) {
+          const selected = pages.get(action.tab);
+          if (!selected || selected.isClosed()) throw Error();
+          if (action.op === "select") {
+            page = selected;
+          } else {
+            if (pages.size === 1) throw Error();
+            pages.delete(action.tab);
+            await selected.close();
+            if (page === selected) page = pages.values().next().value!;
+          }
+          await page.bringToFront();
+        } else if (!(await page.reload())?.ok()) throw Error();
+        if (new URL(page.url()).origin !== "https://dovetail.invalid")
           throw Error();
-        await interact(
-          page.getByRole(action.role).nth(action.index),
-          action.text,
-        );
       }
       phase = "network idle";
       await page.waitForLoadState("networkidle");
@@ -300,6 +491,7 @@ export class BrowserProbe {
         overflow,
         ...counts,
         roles,
+        tabs: [...pages].map(([index, p]) => ({ index, selected: p === page })),
         actions: data.actions?.length ?? 0,
         screenshotId: this.image?.id,
       });
