@@ -1596,6 +1596,7 @@ export async function interactive(o: Options) {
       fail("/build + /permissions workspace required", 3);
     if (s.mode === "ask" || broker.permission === "custom")
       fail("Workers disabled by current policy", 3);
+    const granted = c.trustVersion;
     const recipients = profiles.map((id) => ({
       id,
       model: c.profile(id)?.model,
@@ -1615,27 +1616,51 @@ export async function interactive(o: Options) {
       ))
     )
       return;
-    db.assertResolved();
+    const authorize = () => {
+      signal.throwIfAborted();
+      trusted();
+      writer();
+      if (!granted || c.trustVersion !== granted)
+        fail("Worker permission revoked", 3);
+      db.assertResolved();
+      if (broker.files.hasPending())
+        fail("Interrupted patch • /recover before workers", 3);
+      if (
+        mode === "build" &&
+        (s.mode !== "build" || broker.permission !== "workspace")
+      )
+        fail("Worker permission revoked", 3);
+    };
+    authorize();
     const { compare } = await import("./parallel/index.js");
-
+    const { replays, replay } = await import("./parallel/verification.js");
+    const tests = new Map<
+      import("./parallel/index.js").Candidate,
+      ReturnType<typeof replays>
+    >();
+    let selectedTests: ReturnType<typeof replays> = [];
+    let preview = "";
+    let transferred = false;
+    const batch = randomUUID();
+    record("worker.started", { batch, recipients, mode, kind });
     background = profiles.length + " workers";
     team.focus = "all";
     show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
     let sequence = 0;
     try {
-      let preview = "";
       const result = await compare({
         profiles,
         root,
         home,
         signal,
-        async run(path, id) {
+        authorize,
+        async run(path, id, privateState) {
           const { Store } = await import("./store/index.js");
-          const child = new Config(home, path, c.credentialHome);
-          // Ephemeral profiles live in memory. Share the effective redaction
-          // configuration without inheriting trust for a different root.
+          const child = new Config(privateState, path, c.credentialHome);
+          // Inherit redaction and revocable authority in memory, never via a new trust file.
           child.profiles = c.profiles;
           child.settings = c.settings;
+          authorize();
           c.bindChild(child);
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
@@ -1674,8 +1699,23 @@ export async function interactive(o: Options) {
               context: "",
               ledger: { db, id: s.id },
             });
-            return {
-              ...out,
+            authorize();
+            if (out.code === 0 && out.paths.length)
+              tests.set(
+                out,
+                replays(store, session.id, path, out.checks, id === "demo"),
+              );
+            record("worker.candidate", {
+              batch,
+              agent: session.id,
+              profile: id,
+              code: out.code,
+              paths: out.paths,
+              checks: out.checks,
+              outcome: c.clean(out.answer).slice(0, 2000),
+              untrusted: true,
+            });
+            return Object.assign(out, {
               metrics: {
                 durationMs: performance.now() - start,
                 requests: db
@@ -1687,54 +1727,136 @@ export async function interactive(o: Options) {
                     currency: (r as any).currency,
                   })),
               },
-            };
-          } finally {
-            child.trust(false);
-            store.close();
-            fs.rmSync(join(home, "patches", hash(path), hash(session.id)), {
-              recursive: true,
-              force: true,
             });
+          } finally {
+            store.close();
           }
         },
-        async choose(previews) {
+        async choose(previews, drafts) {
           preview = c.clean(previews);
           show(preview);
           if (mode !== "build") return -1;
           const selected = await ui.ask(
-            "Номера совместимых патчей через запятую или Enter для отмены ",
+            "Номера совместимых патчей, draft N для сохранения черновика в журнал или Enter для отмены ",
           );
+          authorize();
           if (!selected) return -1;
+          const draft = /^draft (\d+)$/.exec(selected);
+          if (draft) {
+            const diff = drafts[Number(draft[1]) - 1];
+            if (!diff) fail("Draft unavailable");
+            record("worker.draft", {
+              batch,
+              candidate: Number(draft[1]),
+              diff: c.clean(diff),
+              unverified: true,
+            });
+            show("Unverified draft saved in history");
+            return -1;
+          }
+          if (!/^\d+(?:\s*,\s*\d+)*$/.test(selected)) fail("Invalid selection");
           return selected.split(",").map((value) => Number(value) - 1);
         },
-        async apply(changes) {
+        async verify(tree, candidates, privateState) {
+          const selected = candidates.flatMap(
+            (candidate) => tests.get(candidate) || [],
+          );
+          selectedTests = [
+            ...new Map(
+              selected.map((test) => [JSON.stringify(test), test]),
+            ).values(),
+          ];
+          authorize();
+          const child = new Config(privateState, tree, c.credentialHome);
+          c.bindChild(child);
+          child.profiles = c.profiles;
+          child.settings = c.settings;
+          // The parent ledger records started/finished test effects across crashes.
+          // Refuse host fallback even if sandbox availability changes mid-run.
+          const integration = new Broker(
+            child,
+            db,
+            s.id,
+            async () => false,
+            "workspace",
+          );
+          record("worker.verifying", {
+            batch,
+            tests: selectedTests,
+            scope: "integration",
+          });
+          const verified = await replay(
+            integration,
+            selectedTests,
+            signal,
+            authorize,
+            (name, check) =>
+              record("worker.check", {
+                batch,
+                name,
+                check,
+                scope: "integration",
+              }),
+          );
+          return { passed: verified.length > 0, summary: fmt(verified) };
+        },
+        async apply(changes, assertFresh) {
           const patch = broker.files.prepareMerge(changes);
           if (!(await approve(patch.diff))) fail("Merge declined", 3);
-          signal.throwIfAborted();
-          trusted();
-          await broker.effect(
-            { name: "merge", paths: patch.paths, hash: hash(patch.diff) },
-            async () => patch.apply(),
-          );
-        },
-        async verify() {
-          if (profiles.every((p) => p === "demo"))
-            return fmt(
-              await broker.execute(
-                { name: "demo_test", arguments: {}, id: turn },
-                "build",
-                signal,
-              ),
-            );
-          const command = await ui.ask("Команда повторной проверки ");
-          if (!command) fail("Verification missing", 6);
-          const r = await processCommand(command, signal, true);
-          if (!r.ok || !r.check) fail("Verification failed or unavailable", 6);
-          return fmt(r.check);
+          assertFresh();
+          const receipt = {
+            batch,
+            paths: patch.paths,
+            hash: hash(patch.diff),
+            base: revision(root),
+          };
+          record("worker.approved", receipt);
+          authorize();
+          await broker.effect({ name: "merge", ...receipt }, async () => {
+            signal.throwIfAborted();
+            trusted();
+            if (c.trustVersion !== granted) fail("Worker permission revoked", 3);
+            const effect = patch.apply();
+            transferred = true;
+            return effect;
+          });
+          record("worker.applied", receipt);
         },
       });
+      if (transferred) {
+        const final = new Broker(c, db, s.id, async () => false, "workspace");
+        await replay(final, selectedTests, signal, authorize, (name, check) =>
+          record("tool.result", {
+            batch,
+            name,
+            check,
+            ok: true,
+            untrusted: true,
+            scope: "root",
+          }),
+        );
+      }
       show(result);
-      record("worker.result", { result, preview, recipients, mode });
+      record("worker.result", {
+        batch,
+        result,
+        preview,
+        recipients,
+        mode,
+        transferred,
+        status: transferred ? "verified" : "not_applied",
+      });
+    } catch (error) {
+      record("worker.result", {
+        batch,
+        recipients,
+        mode,
+        transferred,
+        preview: canRead() ? preview : "",
+        status: transferred ? "applied_unconfirmed" : "blocked",
+        error: c.clean(String(error)),
+      });
+      throw error;
     } finally {
       background = "";
       team.focus = "main";

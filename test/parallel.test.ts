@@ -72,10 +72,12 @@ test("A22 conflicting parallel workers, dirty base, explicit selection and real 
       assert.equal(changes[0]!.before, dirty);
       writeFileSync(join(root, file), changes[0]!.after!);
     },
-    async verify() {
+    async verify(integration: string) {
       verified++;
-      execFileSync(process.execPath, ["check.cjs"], { cwd: root });
-      return "passed";
+      assert.notEqual(root, integration);
+      assert.equal(readFileSync(join(root, file), "utf8"), dirty);
+      execFileSync(process.execPath, ["check.cjs"], { cwd: integration });
+      return { passed: true, summary: "passed" };
     },
   };
   assert.equal(await compare(options), "passed");
@@ -148,13 +150,13 @@ test("A22 non-overlapping contributors merge once, conflicts stop before any wri
       for (const change of changes)
         writeFileSync(join(root, change.path), change.after!);
     },
-    async verify() {
+    async verify(integration: string) {
       assert.equal(
-        readFileSync(join(root, "a"), "utf8") +
-          readFileSync(join(root, "b"), "utf8"),
+        readFileSync(join(integration, "a"), "utf8") +
+          readFileSync(join(integration, "b"), "utf8"),
         "ab",
       );
-      return "verified";
+      return { passed: true, summary: "verified" };
     },
   };
   assert.equal(await compare(o), "verified");
@@ -162,4 +164,109 @@ test("A22 non-overlapping contributors merge once, conflicts stop before any wri
   await assert.rejects(compare(o), /Conflicting selected patches/);
   assert.equal(commits, 1);
   assert.equal(existsSync(join(root, "same")), false);
+});
+
+test("G09 candidate failures, interrupted checks and user changes never cross the integration boundary", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dt-guard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const file = join(root, "a");
+  writeFileSync(file, "dirty");
+  const dependency = join(root, "b");
+  writeFileSync(dependency, "stable");
+  execFileSync("git", ["add", "--", "b"], { cwd: root });
+  const controller = new AbortController();
+  let applies = 0,
+    checks = 0,
+    code = 6;
+  const options = {
+    root,
+    home: join(root, "state"),
+    signal: controller.signal,
+    profiles: ["A"],
+    async run(tree: string) {
+      writeFileSync(join(tree, "a"), "patch");
+      return { code, checks: [], paths: ["a"], answer: "attempt" };
+    },
+    async choose() {
+      return 0;
+    },
+    async apply() {
+      applies++;
+      writeFileSync(file, "should never happen");
+    },
+    async verify(tree: string) {
+      checks++;
+      assert.notEqual(tree, root);
+      assert.equal(readFileSync(join(tree, "a"), "utf8"), "patch");
+      assert.equal(readFileSync(file, "utf8"), "dirty");
+      throw Error("failed check");
+    },
+  };
+  await assert.rejects(compare(options), /candidate|Unavailable/);
+  assert.equal(checks, 0);
+  code = 0;
+  await assert.rejects(compare(options), /failed check/);
+  assert.equal(checks, 1);
+  await assert.rejects(
+    compare({
+      ...options,
+      async verify() {
+        return { passed: false, summary: "failure" };
+      },
+    }),
+    /failed integration verification/,
+  );
+  await assert.rejects(
+    compare({
+      ...options,
+      async verify() {
+        return { passed: true, summary: " " };
+      },
+    }),
+    /Missing/,
+  );
+  await assert.rejects(
+    compare({
+      ...options,
+      async verify() {
+        writeFileSync(dependency, "manual");
+        return { passed: true, summary: "pass" };
+      },
+    }),
+    /Base changed/,
+  );
+  assert.equal(readFileSync(dependency, "utf8"), "manual");
+  await assert.rejects(
+    compare({
+      ...options,
+      async verify() {
+        execFileSync("git", ["add", "--", "b"], { cwd: root });
+        return { passed: true, summary: "pass" };
+      },
+    }),
+    /Base changed/,
+  );
+  await assert.rejects(
+    compare({
+      ...options,
+      async verify(tree: string) {
+        writeFileSync(join(tree, "a"), "tampered");
+        return { passed: true, summary: "pass" };
+      },
+    }),
+    /Integration changed/,
+  );
+  await assert.rejects(
+    compare({
+      ...options,
+      async verify() {
+        controller.abort();
+        return { passed: true, summary: "pass" };
+      },
+    }),
+    /abort/i,
+  );
+  assert.equal(applies, 0);
+  assert.equal(readFileSync(file, "utf8"), "dirty");
 });

@@ -1,0 +1,202 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  realpathSync,
+  mkdtempSync,
+  writeFileSync,
+  mkdirSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Config } from "../src/config.js";
+import { Store } from "../src/store/index.js";
+import { Terminal } from "../src/tui/index.js";
+import { registerAdapter } from "../src/providers/index.js";
+import { interactive } from "../src/interactive.js";
+
+test("G01/G09 workers honor revocation and incomplete operations, refuse a failed patch and verify the combined demo before consent", async (t) => {
+  const temp = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "dt-candidate-")),
+  );
+  const root = join(temp, "repo"),
+    home = join(temp, "home");
+
+  mkdirSync(root);
+  mkdirSync(home, { mode: 0o700 });
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, windowsHide: true });
+  git("init", "--template=", "-q");
+  const source = join(root, "source.txt");
+  writeFileSync(source, "staged");
+  git("add", "source.txt");
+  const index = git("ls-files", "--stage");
+  writeFileSync(source, "uncommitted-marker");
+  const config = new Config(home, root);
+  config.trust(true);
+  config.save("fixture", {
+    provider: "custom",
+    protocol: "guard-fixture",
+    model: "fixture",
+    baseURL: "http://127.0.0.1:1",
+    capabilities: {
+      tools: "yes",
+      streaming: "no",
+      contextTokens: 65536,
+      maxOutputTokens: 512,
+    },
+    tariff: { currency: "USD", input: 1, output: 1 },
+  });
+  const db = new Store(root, home);
+  t.after(() => {
+    db.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const session = db.create("fixture", "build");
+  const id = session.id;
+  const events = (type: string) => db.events(id).filter((e) => e.type === type);
+  const sent: string[] = [];
+  let revoke = false;
+  registerAdapter("guard-fixture", () => ({
+    async listModels() {
+      throw Error("unexpected listModels");
+    },
+    async probe() {
+      throw Error("unexpected probe");
+    },
+    estimate() {
+      return { input: 100, output: 50 };
+    },
+    async *generate(req) {
+      sent.push(JSON.stringify(req));
+      if (revoke) config.trust(false);
+      if (!req.messages.some((m) => m.role === "tool"))
+        yield {
+          type: "tool.complete",
+          call: revoke
+            ? {
+                id: "read",
+                name: "read_file",
+                arguments: { path: "source.txt" },
+              }
+            : {
+                id: "write",
+                name: "create_file",
+                arguments: { path: "candidate.txt", content: "unverified" },
+              },
+        };
+      else yield { type: "text.delta", text: "Fixture response" };
+      yield { type: "usage", usage: { input: 100, output: 50 } };
+      yield { type: "completed" };
+    },
+  }));
+  for (const stream of [process.stdin, process.stdout]) {
+    const descriptor = Object.getOwnPropertyDescriptor(stream, "isTTY");
+    Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(stream, "isTTY", descriptor);
+      else Reflect.deleteProperty(stream, "isTTY");
+    });
+  }
+  const lines: string[] = [];
+  t.mock.method(Terminal.prototype, "write", (line: string) => {
+    lines.push(line);
+  });
+  t.mock.method(
+    Terminal.prototype,
+    "run",
+    async function (this: Terminal, dispatch: Parameters<Terminal["run"]>[0]) {
+      const command = async (
+        line: string,
+        ...answers: (string | (() => string))[]
+      ) => {
+        const start = lines.length;
+        this.ask = async () => {
+          const answer = answers.shift();
+          if (answer === undefined) throw Error("Unexpected prompt");
+          return typeof answer === "string" ? answer : answer();
+        };
+        await dispatch(line, new AbortController().signal);
+        return lines.slice(start).join("\n");
+      };
+      const merged = await command(
+        "/compare fixture,fixture make a candidate",
+        "yes",
+        "1",
+      );
+      assert.match(merged, /Unavailable candidate: worker returned 6/);
+      assert.equal(events("worker.result")[0]?.data.status, "blocked");
+      assert.equal(events("worker.approved").length, 0);
+      assert.equal(existsSync(join(root, "candidate.txt")), false);
+      assert.equal(sent.length, 6);
+      await command("/compare fixture save only", "yes", "draft 1");
+      assert.match(events("worker.draft")[0]?.data.diff, /unverified/);
+      assert.equal(existsSync(join(root, "candidate.txt")), false);
+      db.begin(id, "probe", { name: "fake" });
+      const before = sent.length;
+      await command("/delegate review inspect", "yes");
+      assert.equal(sent.length, before);
+      db.finish(id, "probe", { reconciled: "synthetic" });
+      revoke = true;
+      await command("/delegate review inspect", "yes");
+      assert.equal(config.trusted, false);
+      assert.equal(sent.length, before + 1);
+      assert.equal(
+        sent.some((msg) => msg.includes("uncommitted-marker")),
+        false,
+      );
+      config.trust(true);
+      const demo = join(root, "dovetail-demo.json");
+      await command("/compare demo test", "yes", "1", () => {
+        assert.equal(existsSync(demo), false);
+        assert.equal(events("worker.check").at(-1)?.data.check.exitCode, 0);
+        writeFileSync(source, "manual");
+        return "yes";
+      });
+      assert.equal(events("worker.result").at(-1)?.data.status, "blocked");
+      assert.equal(events("worker.approved").length, 0);
+      assert.equal(existsSync(demo), false);
+      assert.equal(readFileSync(source, "utf8"), "manual");
+      await command("/compare demo test", "yes", "1", () => {
+        config.trust(false);
+        return "yes";
+      });
+      assert.equal(config.trusted, false);
+      assert.equal(existsSync(demo), false);
+      config.trust(true);
+      await command("/compare demo test", "yes", "1", () => {
+        config.trust(false);
+        config.trust(true);
+        return "yes";
+      });
+      assert.equal(existsSync(demo), false);
+      const output = await command(
+        "/compare demo,demo test",
+        "yes",
+        "1,2",
+        "yes",
+      );
+      assert.equal(
+        events("worker.result").at(-1)?.data.status,
+        "verified",
+        output,
+      );
+      assert.equal(events("worker.approved").length, 1);
+      assert.equal(events("worker.applied").length, 1);
+      assert.equal(JSON.parse(readFileSync(demo, "utf8")).rates.student, 10);
+      assert.deepEqual(git("ls-files", "--stage"), index);
+      assert.equal(readFileSync(source, "utf8"), "manual");
+    },
+  );
+  await interactive({
+    db,
+    session,
+    config,
+    permission: "workspace",
+    plain: true,
+    limits: { maxSteps: 12, maxActions: 13, timeoutMs: 30000 },
+  });
+});

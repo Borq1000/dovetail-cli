@@ -1,4 +1,4 @@
-﻿import { test } from "node:test";
+﻿import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -74,14 +74,14 @@ test("A09 ephemeral delegate and compare mask all configured profile values befo
     Object.defineProperty(process.stdin,"isTTY",{value:true})
     Object.defineProperty(process.stdout,"isTTY",{value:true})
     let masked = 0, workers = 0
-    const trust = Config.prototype.trust
-    Config.prototype.trust = function(on) {
-      if (on && this.root !== process.cwd()) {
-        assert.equal(this.settings.lang, "en")
-        assert.equal(this.trusted, false)
-        workers++
-      }
-      return trust.call(this, on)
+    const bind = Config.prototype.bindChild
+    Config.prototype.bindChild = function(child) {
+      assert.notEqual(child.root, process.cwd())
+      assert.equal(child.settings.lang, "en")
+      assert.equal(child.trusted, false)
+      bind.call(this, child)
+      assert.equal(child.trusted, true)
+      workers++
     }
     registerAdapter("mask-fixture", () => ({
       estimate(){return {input:100,output:50}},
@@ -134,7 +134,20 @@ test("A09 ephemeral delegate and compare mask all configured profile values befo
 
 // Only the model and keyboard are controlled. Worktrees, policy, verification,
 // child processes, accounting and transport all run through the production CLI.
-test("A22/A18 CLI /compare writes two conflicting patches, verifies selection and delegates read-only review under a shared ledger", async (t) => {
+for (const isolated of [false, true])
+  test(
+    isolated
+      ? "A22/A18 isolated CLI /compare verifies selected candidate and delegates independent review"
+      : "G09 A22/A18 blocked host tests leave only drafts before independent review",
+    {
+      skip:
+        isolated && !process.env.DOVETAIL_WORKER_TEST_IMAGE
+          ? "Set DOVETAIL_WORKER_TEST_IMAGE to a trusted local Linux Node image"
+          : false,
+    },
+    (t) => runComparison(t, isolated),
+  );
+async function runComparison(t: TestContext, isolated: boolean) {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dovetail authors ")),
   );
@@ -158,6 +171,17 @@ test("A22/A18 CLI /compare writes two conflicting patches, verifies selection an
     "ComSpec",
   ])
     if (process.env[key]) env[key] = process.env[key];
+  if (isolated) {
+    env.DOVETAIL_SANDBOX_IMAGE = process.env.DOVETAIL_WORKER_TEST_IMAGE;
+    for (const key of [
+      "USERPROFILE",
+      "LOCALAPPDATA",
+      "APPDATA",
+      "ProgramFiles",
+      "HOME",
+    ])
+      if (process.env[key]) env[key] = process.env[key];
+  }
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
       cwd: root,
@@ -248,8 +272,11 @@ test("A22/A18 CLI /compare writes two conflicting patches, verifies selection an
         assert.equal(last.role, "tool");
         assert.match(last.content, /preserve local edits/);
         if (review) {
-          assert.match(last.content, /a \+ b/);
-          assert.doesNotMatch(last.content, /a - b|a \* b/);
+          assert.match(last.content, isolated ? /a \+ b/ : /a - b/);
+          assert.doesNotMatch(
+            last.content,
+            isolated ? /a - b|a \* b/ : /a \+ b|a \* b/,
+          );
           message = {
             role: "assistant",
             content: "INDEPENDENT_REVIEW_OK sk-canaryFixture123456789",
@@ -262,6 +289,16 @@ test("A22/A18 CLI /compare writes two conflicting patches, verifies selection an
             new: profile === "first" ? "a * b" : "a + b",
           });
         }
+      } else if (isolated && n >= 3) {
+        if (n === 3) {
+          assert.equal(last.role, "tool");
+          assert.match(last.content, /signed addition/);
+        } else {
+          assert.equal(profile, "first");
+          assert.equal(n, 4);
+          assert.match(last.content, /Missing|failed/i);
+        }
+        message = { role: "assistant", content: "Writer summary" };
       } else {
         assert.equal(n, 2);
         assert.equal(last.role, "tool");
@@ -331,9 +368,7 @@ test("A22/A18 CLI /compare writes two conflicting patches, verifies selection an
       "/compare first,second writer-private fix arithmetic",
       "yes",
       "2",
-      "yes",
-      "node --test sum.test.cjs",
-      "yes",
+      ...(isolated ? ["yes"] : []),
     ],
     ["/route review reviewer"],
     ["/delegate review Inspect chosen patch", "yes"],
@@ -380,9 +415,14 @@ test("A22/A18 CLI /compare writes two conflicting patches, verifies selection an
   assert.match(stdout, /a \+ b/);
   assert.match(stdout, /INDEPENDENT_REVIEW_OK/);
   assert.match(stdout, /"exitCode":4/);
-  assert.equal(readFileSync(file, "utf8"), dirty.replace("a - b", "a + b"));
+  if (!isolated)
+    assert.match(stdout, /Unavailable candidate: worker returned 3/);
+  assert.equal(
+    readFileSync(file, "utf8"),
+    isolated ? dirty.replace("a - b", "a + b") : dirty,
+  );
   assert.deepEqual(git("ls-files", "--stage"), index);
-  assert.equal(check().status, 0);
+  assert.equal(check().status, isolated ? 0 : 1);
   const db = new Store(root, home);
   try {
     const { id } = db.resume();
@@ -396,27 +436,55 @@ test("A22/A18 CLI /compare writes two conflicting patches, verifies selection an
     const checks = events.filter(
       (e) => e.type === "tool.result" && e.data.name === "test",
     );
-    assert.equal(checks.length, 1, stdout);
-    const verified = checks[0].data.check;
-    assert.equal(verified.command, "node --test sum.test.cjs");
-    assert.equal(verified.exitCode, 0);
-    assert.match(verified.summary, /signed addition/);
-    assert.equal(verified.revision, revision(root));
+    if (isolated) {
+      assert.equal(workers[0].data.status, "verified");
+      const approval = events.find((e) => e.type === "worker.approved");
+      const merge = events.find(
+        (e) => e.type === "operation.approved" && e.data.args.name === "merge",
+      );
+      const integration = events.find((e) => e.type === "worker.check");
+      assert.ok(
+        integration &&
+          merge &&
+          approval &&
+          integration.seq < approval.seq &&
+          approval.seq < merge.seq,
+      );
+      assert.equal(integration.data.check.exitCode, 0);
+      assert.match(integration.data.check.summary, /signed addition/);
+      assert.equal(checks.length, 1, stdout);
+      const verified = checks[0].data.check;
+      assert.equal(verified.command, "node --test sum.test.cjs");
+      assert.equal(verified.exitCode, 0);
+      assert.match(verified.summary, /signed addition/);
+      assert.equal(verified.revision, revision(root));
+    } else {
+      assert.equal(workers[0].data.status, "blocked");
+      assert.equal(
+        events.some(
+          (e) =>
+            e.type === "operation.approved" && e.data.args.name === "merge",
+        ),
+        false,
+      );
+      assert.equal(checks.length, 0);
+    }
+    const requests = isolated ? 11 : 8;
     const usage = db.usage(id);
-    assert.equal(usage.calls, 8);
-    assert.equal(usage.input, 800);
-    assert.equal(usage.output, 80);
+    assert.equal(usage.calls, requests);
+    assert.equal(usage.input, requests * 100);
+    assert.equal(usage.output, requests * 10);
     assert.equal(usage.pending, 0);
-    assert.equal(usage.byCurrency.EUR.spentMicros, 1840);
-    assert.equal(seen.length, 8);
+    assert.equal(usage.byCurrency.EUR.spentMicros, isolated ? 2680 : 1840);
+    assert.equal(seen.length, requests);
     const ledger = db.charges(id);
     assert.deepEqual(
       ledger.map((c) => (c as Record<string, unknown>).profile).sort(),
       [...seen].sort(),
     );
-    assert.equal(new Set(ledger.map((c) => c.meta.stepId)).size, 8);
+    assert.equal(new Set(ledger.map((c) => c.meta.stepId)).size, requests);
     assert.deepEqual(db.unknown(id), []);
   } finally {
     db.close();
   }
-});
+}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, isAbsolute, delimiter, sep } from "node:path";
 import fs from "node:fs";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { current, normalize, preview } from "../tools/files.js";
 import { redact, sensitive, safePath } from "../security/path.js";
 
-interface Result {
+export interface Candidate {
   paths: string[];
   checks: unknown[];
   code: number;
@@ -22,10 +23,25 @@ export interface Comparison {
   home: string;
   profiles: string[];
   signal: AbortSignal;
-  run: (root: string, profile: string) => Promise<Result>;
-  choose: (previews: string) => Promise<number | number[]>;
-  apply: (changes: Change[]) => Promise<void>;
-  verify: () => Promise<string>;
+  run: (
+    root: string,
+    profile: string,
+    privateState: string,
+  ) => Promise<Candidate>;
+  choose: (
+    previews: string,
+    drafts: (string | null)[],
+  ) => Promise<number | number[]>;
+  /** Called before taking a snapshot, disclosing previews, verifying and writing. */
+  authorize?: () => void;
+  /** Must call assertFresh after any await and immediately before the write. */
+  apply: (changes: Change[], assertFresh: () => void) => Promise<void>;
+  /** Must reject a negative or missing check. Receives the combined tree before any root change. */
+  verify: (
+    integration: string,
+    selected: Candidate[],
+    privateState: string,
+  ) => Promise<{ passed: boolean; summary: string }>;
 }
 function gitRunner(root: string) {
   // Resolve once, before any project or worktree content can influence process lookup.
@@ -142,11 +158,22 @@ function snapshot(
   }
   return { base, omitted };
 }
+// Include modes, tracked and untracked permitted bytes, and the staged index.
+// Never rely solely on touched paths: a dependency can change during consent.
+function witness(files: Snapshot) {
+  const digest = createHash("sha256");
+  for (const [path, { mode, text }] of [...files].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  ))
+    digest.update(JSON.stringify([path, mode, text]));
+  return digest.digest("hex");
+}
 function populate(dir: string, base: Snapshot) {
   for (const [path, { mode, text }] of base) {
     const file = safePath(dir, path, true);
     fs.mkdirSync(dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { mode, flag: "wx" });
+    if ((fs.statSync(file).mode & 0o777) !== mode) fs.chmodSync(file, mode);
   }
 }
 function outside(root: string, path: string) {
@@ -170,9 +197,27 @@ function validate(root: string, base: Snapshot, changes: Change[]) {
 export async function compare(o: Comparison): Promise<string> {
   if (o.profiles.length < 1 || o.profiles.length > 3)
     throw Error("Select one to three workers");
-  o.signal.throwIfAborted();
+  const guard = () => {
+    o.signal.throwIfAborted();
+    o.authorize?.();
+  };
+  guard();
   const git = gitRunner(fs.realpathSync.native(o.root));
   const { base, omitted } = snapshot(o.root, o.signal, git);
+  const staged = () => git(o.root, "ls-files", "--stage", "-z");
+  const index = staged();
+  const initial = witness(base);
+  const assertRoot = (expected = initial) => {
+    guard();
+    const now = snapshot(o.root, o.signal, git);
+    if (
+      witness(now.base) !== expected ||
+      now.omitted !== omitted ||
+      staged() !== index
+    )
+      throw Error("Base changed during comparison");
+    guard();
+  };
   const temp = fs.realpathSync.native(tmpdir());
   if (!outside(o.root, temp) || !outside(o.home, temp))
     throw Error(
@@ -203,7 +248,8 @@ export async function compare(o: Comparison): Promise<string> {
         o.signal.throwIfAborted();
         const profile = o.profiles[i]!,
           start = Date.now();
-        const result = await o.run(tree, profile);
+        const result = await o.run(tree, profile, join(scratch, "state-" + i));
+        guard();
         const changes: Change[] = [];
         for (const path of new Set(result.paths)) {
           if (
@@ -231,8 +277,12 @@ export async function compare(o: Comparison): Promise<string> {
           diffBytes: Buffer.byteLength(diff),
         });
         return {
+          result,
+          draft: result.code !== 0 && diff ? redact(diff) : null,
           changes,
-          text: redact(summary + "\n" + result.answer + "\n" + diff),
+          text:
+            (result.code === 0 ? "" : "Draft only • ") +
+            redact(summary + "\n" + result.answer + "\n" + diff),
         };
       }),
     );
@@ -261,13 +311,27 @@ export async function compare(o: Comparison): Promise<string> {
             : "Unavailable: " + redact(String(r.reason))),
       ),
     ].join("\n");
-    const choice = await o.choose(output);
+    guard();
+    const choice = await o.choose(
+      output,
+      reports.map((r) => (r.status === "fulfilled" ? r.value.draft : null)),
+    );
+    guard();
     if (choice === -1) return "No patch applied";
     const merged = new Map<string, Change>();
+    const candidates: Candidate[] = [];
     for (const index of Array.isArray(choice) ? choice : [choice]) {
       const selected = reports[index];
       if (!selected || selected.status === "rejected")
         throw Error("Unavailable selection");
+      if (selected.value.result.code !== 0)
+        throw Error(
+          "Unavailable candidate: worker returned " +
+            selected.value.result.code,
+        );
+      if (candidates.includes(selected.value.result))
+        throw Error("Duplicate selection");
+      candidates.push(selected.value.result);
       for (const change of selected.value.changes) {
         const previous = merged.get(change.path);
         if (previous && previous.after !== change.after)
@@ -277,11 +341,54 @@ export async function compare(o: Comparison): Promise<string> {
     }
     const changes = [...merged.values()];
     if (!changes.length) return "No changes";
-    o.signal.throwIfAborted();
     validate(o.root, base, changes);
-    await o.apply(changes);
-    o.signal.throwIfAborted();
-    return await o.verify();
+    assertRoot();
+    const proposed = new Map(base);
+    for (const { path, after } of changes) {
+      if (after === null) proposed.delete(path);
+      else
+        proposed.set(path, {
+          text: after,
+          mode:
+            base.get(path)?.mode ??
+            (process.platform === "win32" ? 0o666 : 0o600),
+        });
+    }
+    const expected = witness(proposed);
+    const integration = join(scratch, "integration");
+    git(
+      seed,
+      "worktree",
+      "add",
+      "--detach",
+      "--no-checkout",
+      integration,
+      "HEAD",
+    );
+    git(integration, "read-tree", "HEAD");
+    populate(integration, proposed);
+    const assertCandidate = () => {
+      guard();
+      const verified = snapshot(integration, o.signal, git);
+      if (verified.omitted || witness(verified.base) !== expected)
+        throw Error("Integration changed or incomplete");
+    };
+    assertCandidate();
+    const evidence = await o.verify(
+      integration,
+      candidates,
+      join(scratch, "state-integration"),
+    );
+    if (evidence?.passed !== true || !evidence.summary?.trim())
+      throw Error("Missing or failed integration verification");
+    const assertFresh = () => {
+      assertCandidate();
+      assertRoot();
+    };
+    assertFresh();
+    await o.apply(changes, assertFresh);
+    assertRoot(expected);
+    return evidence.summary;
   } finally {
     if (
       dirname(scratch) === temp &&

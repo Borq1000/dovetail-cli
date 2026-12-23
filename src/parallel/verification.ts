@@ -1,0 +1,97 @@
+import type { Broker } from "../broker.js";
+import type { Check } from "../core/index.js";
+import { fail } from "../config.js";
+import type { Store } from "../store/index.js";
+import type { ProcessSpec } from "../security/index.js";
+import { revision } from "../evidence.js";
+import { randomUUID } from "node:crypto";
+
+type Replay =
+  | { name: "test"; arguments: ProcessSpec }
+  | { name: "demo_test"; arguments: Record<string, never> };
+
+// Preserve the actual argv (including spaces, cwd and timeouts). Never parse a
+// display string or accept replacement commands suggested in the worker answer.
+export function replays(
+  store: Store,
+  id: string,
+  root: string,
+  checks: Check[],
+  demo: boolean,
+): Replay[] {
+  const head = revision(root);
+  const required = new Map(
+    checks
+      .filter((c) => !c.stale && c.revision === head)
+      .map((c) => [c.command, c]),
+  );
+  if (!required.size || [...required.values()].some((c) => c.exitCode !== 0))
+    fail("Worker lacks current successful checks", 6);
+  if (demo) {
+    if (!required.has("demo_test") || required.size !== 1)
+      fail("Missing demo check", 6);
+    return [{ name: "demo_test", arguments: {} }];
+  }
+  const missing = new Set(required.keys());
+  const specs = new Map<string, ProcessSpec>();
+  const verified = new Map<string, Replay>();
+  for (const { type, data } of store.events(id)) {
+    if (type === "operation.approved" && data.args.spec)
+      specs.set(data.operationId, data.args.spec);
+    const r = data.result;
+    if (
+      type !== "operation.finished" ||
+      !r?.ok ||
+      !r.isolatedUnchanged ||
+      r.check?.revision !== head
+    )
+      continue;
+    const spec = specs.get(data.operationId);
+    if (!spec || /\[(secret|redacted)\]/.test(JSON.stringify(spec)))
+      fail("Missing exact test specification", 6);
+    const command = [spec.executable, ...spec.argv].join(" ");
+    if (r.check.command !== command || !required.has(command)) continue;
+    missing.delete(command);
+    verified.set(JSON.stringify(spec), { name: "test", arguments: spec });
+  }
+  if (missing.size || !verified.size) fail("Missing isolated verification", 6);
+  return [...verified.values()];
+}
+
+export async function replay(
+  broker: Broker,
+  checks: Replay[],
+  signal: AbortSignal,
+  authorize: () => void,
+  emit: (name: string, check: Check) => void,
+) {
+  if (!checks.length) fail("Verification missing", 6);
+  const results: Check[] = [];
+  for (const check of checks) {
+    authorize();
+    const result = await broker.execute(
+      {
+        id: randomUUID(),
+        name: check.name,
+        arguments: { ...check.arguments },
+      },
+      "build",
+      signal,
+    );
+    authorize();
+    if (
+      !result.ok ||
+      !result.check ||
+      result.check.exitCode !== 0 ||
+      (check.name === "test" && !result.isolatedUnchanged) ||
+      result.check.revision !== revision(broker.config.root)
+    )
+      fail(
+        "Verification failed or unavailable: " + result.content.slice(-1000),
+        6,
+      );
+    emit(check.name, result.check);
+    results.push(result.check);
+  }
+  return results;
+}

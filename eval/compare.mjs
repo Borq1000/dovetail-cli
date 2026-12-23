@@ -195,11 +195,17 @@ try {
         patch.apply(),
       );
     },
-    async verify() {
-      report.public = await check(root);
-      return JSON.stringify(report.public);
+    async verify(integration) {
+      report.integration = await check(integration);
+      if (
+        report.integration.code !== 0 ||
+        !/Ran [1-9]\d* tests?/.test(report.integration.output)
+      )
+        throw Error("Integration tests failed");
+      return { passed: true, summary: JSON.stringify(report.integration) };
     },
   });
+  report.public = await check(root);
   const ext = join(parent, "external");
   fs.mkdirSync(ext);
   fs.copyFileSync(join(root, "orders.py"), join(ext, "orders.py"));
