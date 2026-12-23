@@ -1,6 +1,7 @@
 import { checkCommand } from "../core/check-command.js";
 import type { Broker } from "../broker.js";
-import type { Check } from "../core/index.js";
+import type { Check, Goal } from "../core/index.js";
+import { evaluate } from "../obligations.js";
 import { fail } from "../config.js";
 import type { Store } from "../store/index.js";
 import type { ProcessSpec } from "../security/index.js";
@@ -66,6 +67,7 @@ export async function replay(
   signal: AbortSignal,
   authorize: () => void,
   emit: (name: string, check: Check) => void,
+  goals: readonly Goal[] = [],
 ) {
   if (!checks.length) fail("Verification missing", 6);
   // A set of individually valid receipts for different versions cannot
@@ -114,5 +116,30 @@ export async function replay(
       fail("Workspace changed during verification", 6);
     results.push(receipt);
   }
+  // Disjoint patches can still invalidate a peer's file or output criterion.
+  // Only a regression's historical failure may survive a change of workspace.
+  // Recheck each contract independently even when commands were deduplicated.
+  for (const goal of goals) {
+    const original = goal.verification;
+    if (!original || original.missing.length)
+      fail("Missing worker verification", 6);
+    const failures = goal.doneEvidence
+      .filter((check) => check.exitCode !== 0)
+      .map((check) => ({ ...check, stale: true }));
+    const current = evaluate(
+      { ...goal, doneEvidence: [...failures, ...results] },
+      expected,
+      () => broker.config.root,
+    );
+    if (
+      JSON.stringify(current.criteria) !== JSON.stringify(original.criteria) ||
+      JSON.stringify(current.pending) !== JSON.stringify(original.pending)
+    )
+      fail("Worker requirements changed during verification", 6);
+    if (current.missing.length)
+      fail("Unmet worker requirements: " + current.missing.join(", "), 6);
+  }
+  if (goals.length && snapshot() !== expected)
+    fail("Workspace changed during verification", 6);
   return results;
 }

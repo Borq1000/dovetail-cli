@@ -2847,9 +2847,10 @@ export async function interactive(o: Options) {
     const { replays, replay } = await import("./parallel/verification.js");
     const tests = new Map<
       import("./parallel/index.js").Candidate,
-      ReturnType<typeof replays>
+      { commands: ReturnType<typeof replays>; goal?: Goal }
     >();
     let selectedTests: ReturnType<typeof replays> = [];
+    let selectedGoals: Goal[] = [];
     let preview = "";
     let transferred = false;
     let phase = "authors";
@@ -3194,11 +3195,24 @@ export async function interactive(o: Options) {
                 ? verification.pending.map((item) => c.clean(item))
                 : undefined;
             if (confirmation) pendingCandidates.add(index);
-            if ((out.code === 0 || confirmation) && out.paths.length)
-              tests.set(
-                out,
-                replays(store, session.id, path, out.checks, id === "demo"),
-              );
+            if ((out.code === 0 || confirmation) && out.paths.length) {
+              // Only the built-in demo without specialist criteria lacks a contract.
+              if (
+                !verification &&
+                (id !== "demo" || out.goal.acceptanceChecks.length)
+              )
+                fail("Missing worker verification", 6);
+              tests.set(out, {
+                commands: replays(
+                  store,
+                  session.id,
+                  path,
+                  out.checks,
+                  id === "demo",
+                ),
+                goal: verification ? out.goal : undefined,
+              });
+            }
             record("worker.candidate", {
               batch,
               agent: channel.member.id,
@@ -3303,9 +3317,12 @@ export async function interactive(o: Options) {
         },
         async verify(tree, candidates, privateState) {
           phase = "integration";
-          const selected = candidates.flatMap(
-            (candidate) => tests.get(candidate) || [],
+          const plans = candidates.map(
+            (candidate) =>
+              tests.get(candidate) ?? fail("Missing worker verification", 6),
           );
+          selectedGoals = plans.flatMap(({ goal }) => (goal ? [goal] : []));
+          const selected = plans.flatMap(({ commands }) => commands);
           selectedTests = [
             ...new Map(
               selected.map((test) => [JSON.stringify(test), test]),
@@ -3342,6 +3359,7 @@ export async function interactive(o: Options) {
                 check,
                 scope: "integration",
               }),
+            selectedGoals,
           );
           return { passed: verified.length > 0, summary: fmt(verified) };
         },
@@ -3385,15 +3403,21 @@ export async function interactive(o: Options) {
       if (transferred) {
         phase = "checkout";
         const final = new Broker(c, db, s.id, async () => false, "workspace");
-        await replay(final, selectedTests, signal, authorize, (name, check) =>
-          record("tool.result", {
-            batch,
-            name,
-            check,
-            ok: true,
-            untrusted: true,
-            scope: "root",
-          }),
+        await replay(
+          final,
+          selectedTests,
+          signal,
+          authorize,
+          (name, check) =>
+            record("tool.result", {
+              batch,
+              name,
+              check,
+              ok: true,
+              untrusted: true,
+              scope: "root",
+            }),
+          selectedGoals,
         );
       }
       show(result);
