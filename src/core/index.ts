@@ -119,6 +119,7 @@ export interface AgentOptions {
   machineContract?: boolean;
   /** A worker patch must be replayable before becoming a proposal. */
   requireReplay?: boolean;
+  pendingAssignments?(): boolean;
   /** Serialize synchronous revision reads behind active sibling effects. */
   withEvidence?<T>(verify: () => T): Promise<T>;
 }
@@ -404,6 +405,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       o.verificationRoot,
       o.mode === "build" && !goal.queueId && o.machineContract === true,
     );
+    if (o.pendingAssignments?.())
+      result.missing.push(
+        "Unfinished assignments. Inspect team_board before retrying or running pending work",
+      );
     if (
       o.requireReplay &&
       o.mode === "build" &&

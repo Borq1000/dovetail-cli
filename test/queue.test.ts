@@ -7,6 +7,7 @@ import { Store } from "../src/store/index.js";
 import { runAgent, demoTool } from "../src/core/index.js";
 import { revision } from "../src/evidence.js";
 import { GoalQueue } from "../src/queue.js";
+import { Board } from "../src/runtime/board.js";
 import { Config } from "../src/config.js";
 import { Broker } from "../src/broker.js";
 import { knowledgeCommand } from "../src/store/commands.js";
@@ -102,6 +103,28 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
   });
   const result = q.finish(item.id, out);
   assert.equal(result.state, "awaiting_confirmation");
+  const board = new Board(db, id);
+  board.plan(
+    [
+      {
+        key: "qa",
+        agent: "reviewer",
+        objective: "Check",
+        paths: [],
+        after: [],
+      },
+    ],
+    item.id,
+  );
+  assert.throws(
+    () => q.approve(item.id, result.receipt!.attemptId, revision(root)),
+    /Unfinished assignments/,
+  );
+  assert.equal(
+    q.list().find((i) => i.id === item.id)?.state,
+    "awaiting_confirmation",
+  );
+  board.discard();
   q.approve(item.id, result.receipt!.attemptId, revision(root));
   assert.equal(JSON.parse(q.command("done " + b.id)).state, "completed");
   assert.throws(() => q.command("check " + b.id + " extra"), /closed/);

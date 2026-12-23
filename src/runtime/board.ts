@@ -7,7 +7,7 @@ import {
   reportPacket,
   type SelfReport,
 } from "./worker-report.js";
-import type { Store } from "../store/index.js";
+import type { Event, Store } from "../store/index.js";
 import type { Tool } from "../core/index.js";
 import type { Call } from "../providers/index.js";
 export interface Assignment {
@@ -36,6 +36,8 @@ export type Report = {
   truncated?: boolean;
 };
 export type Job = Assignment & {
+  // Supplied by the coordinator, never by model arguments.
+  goalId?: string;
   // Consultations are leases owned by a live attempt. They can never be
   // claimed, retried or scheduled as independent assignments.
   parent?: { key: string; attempt: string };
@@ -144,6 +146,27 @@ function validate(entries: Assignment[]) {
   }
   entries.forEach((e) => visit(e.key, new Set()));
 }
+/** Read the board in the current visibility scope. Older boards predate
+ * goalId. Only the strategy active at creation can identify their owner. */
+function boardSnapshot(events: readonly Event[]) {
+  const snapshot = events.findLast((x) => x.type === "runtime.board");
+  if (!snapshot) return;
+  const jobs: Job[] = snapshot.data.jobs;
+  const first = jobs[0];
+  if (!first || first.goalId)
+    return { jobs, version: snapshot.seq, goalId: first?.goalId };
+  const created = events.find(
+    (e) => e.type === "runtime.board" && e.data.jobs[0]?.board === first.board,
+  )!;
+  const run = events.findLast(
+    (e) =>
+      e.seq < created.seq &&
+      (e.type === "runtime.strategy" || e.type === "runtime.strategyEnd"),
+  );
+  const goalId: string | undefined =
+    run?.type === "runtime.strategy" ? run.data.task : undefined;
+  return { jobs, version: snapshot.seq, goalId };
+}
 export class Board {
   private jobs: Job[] = [];
   private version = 0;
@@ -152,13 +175,12 @@ export class Board {
     private session: string,
     private onSaved?: (jobs: readonly Job[], seq: number) => void,
   ) {
-    const snapshot = db
-      .runtimeEvents(session)
-      .findLast((x) => x.type === "runtime.board");
+    const snapshot = boardSnapshot(db.runtimeEvents(session));
     if (snapshot) {
-      this.version = snapshot.seq;
-      this.jobs = snapshot.data.jobs;
+      this.version = snapshot.version;
+      this.jobs = snapshot.jobs;
       for (const job of this.jobs) {
+        if (snapshot.goalId) job.goalId = snapshot.goalId;
         for (const child of job.consultations ?? [])
           if (child.state === "running") child.state = "interrupted";
         if (job.state === "running") job.state = "interrupted";
@@ -172,13 +194,19 @@ export class Board {
   list() {
     return structuredClone(this.jobs);
   }
+  pendingFor(goalId?: string) {
+    return (
+      !!goalId &&
+      this.jobs.some((j) => j.goalId === goalId && j.state !== "reported")
+    );
+  }
   private save(next: Job[]) {
     const event = this.db.saveBoard(this.session, this.version, next);
     this.version = event.seq;
     this.jobs = event.data.jobs;
     this.onSaved?.(this.jobs, this.version);
   }
-  plan(entries: Assignment[]) {
+  plan(entries: Assignment[], goalId?: string) {
     if (this.jobs.some((x) => x.state !== "reported"))
       throw Error("Finish or explicitly discard the existing board");
     validate(entries);
@@ -193,6 +221,7 @@ export class Board {
         after: e.after,
         paths: [...e.paths],
         board,
+        ...(goalId && { goalId }),
         tries: 0,
         state: "waiting",
         attempt: "",
@@ -285,6 +314,7 @@ export class Board {
       throw Error("Consultation limit reached");
     const child: Job = {
       board: node.board,
+      ...(node.goalId && { goalId: node.goalId }),
       key: "help-" + randomUUID(),
       attempt: randomUUID(),
       parent: { key: lease.key, attempt: lease.attempt },
@@ -410,6 +440,7 @@ export class Board {
 }
 export type ControlTools = {
   applied?: () => string[];
+  pendingAssignments?: () => boolean;
   tools: Tool[];
   call: (call: Call, signal: AbortSignal) => Promise<string>;
 };
@@ -439,7 +470,9 @@ export function coordinator(
   policy: Strategy,
   dispatch: (signal: AbortSignal) => Promise<void>,
   roster: readonly { name: string; mode: "plan" | "review" | "build"; profile?: string }[] = [],
+  goalId?: string,
 ): ControlTools {
+  const recovering = board.pendingFor(goalId);
   const allowed = new Set(roles);
   const scope = (jobs: Assignment[]) => {
     if (
@@ -489,6 +522,7 @@ export function coordinator(
     },
   );
   return {
+    pendingAssignments: () => board.pendingFor(goalId),
     tools: [
       plan,
       commandTool(
@@ -509,13 +543,31 @@ export function coordinator(
         string,
         any
       >;
-      if (call.name !== "team_plan") scope(board.list());
+      const current = board.list();
+      if (call.name !== "team_plan") {
+        if (current.some((job) => job.goalId && job.goalId !== goalId))
+          throw Error(
+            "Board belongs to another goal. Resume its goal or inspect /board",
+          );
+        scope(current);
+      }
       switch (call.name) {
         case "team_plan":
+          if (recovering)
+            throw Error(
+              "Resume the existing assignments via team_board and team_run",
+            );
           scope(assignments);
-          board.plan(assignments);
+          board.plan(assignments, goalId);
           break;
         case "team_retry":
+          if (
+            recovering &&
+            current.some((j) => j.key === key && j.state === "reported")
+          )
+            throw Error(
+              "Already reported. Explicit /board retry required for rework",
+            );
           if (!allowed.has(agent))
             throw Error("Specialist outside approved roster");
           board.retry(key, agent, feedback);

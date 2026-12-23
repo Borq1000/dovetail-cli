@@ -9,6 +9,7 @@ import {
 import { WorkspaceBinding } from "../security/workspace.js";
 import { fireHook, completionPolicy } from "../extensions/hooks.js";
 import { completionEvidence, type Completion } from "./completion.js";
+import { Board } from "../runtime/board.js";
 import { Knowledge } from "./memory.js";
 import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
 import { randomUUID } from "node:crypto";
@@ -641,6 +642,18 @@ export class Store {
   }
   private record(id: string, type: string, data: unknown, turnId: string) {
     this.get(id, true);
+    // A reviewer can be reopened after verification, even on unchanged
+    // bytes. Fence both automatic and manual receipts, with or without hooks.
+    if (type === "task.queue") {
+      const task = data as { id: string; state: string };
+      if (
+        (task.state === "awaiting_confirmation" || task.state === "completed") &&
+        new Board(this, id).pendingFor(task.id)
+      )
+        throw Object.assign(Error("Unfinished assignments • inspect /board"), {
+          code: 6,
+        });
+    }
     const seq =
       Number(
         this.db

@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/store/index.js";
-import { Board, strategy, type Assignment } from "../src/runtime/board.js";
+import {
+  Board,
+  coordinator,
+  strategy,
+  type Assignment,
+} from "../src/runtime/board.js";
 function fixture(t: test.TestContext) {
   const store = new Store(".", ":memory:");
   t.after(() => store.close());
@@ -93,6 +98,56 @@ test("strategy stays single under insufficient resources and scales with indepen
   assert.equal(strategy("parallel frontend and backend", 10000, 5000), "team");
   assert.equal(strategy("parallel frontend and backend", 100, 5000), "single");
   assert.equal(strategy("parallel frontend and backend", 10000, 0), "single");
+});
+test("F241 legacy board keeps its original owner and reported jobs across later turns", async (t) => {
+  const { board, store, id } = fixture(t);
+  store.append(id, "runtime.strategy", { task: "original" });
+  board.plan([task("one"), task("two", ["one"])]);
+  board.report(board.claim(1)[0], {
+    ok: true,
+    paths: [],
+    checks: [],
+    summary: "Private report",
+  });
+  board.claim(1);
+  store.append(id, "runtime.strategy", { task: "other" });
+  const restored = new Board(store, id);
+  const prior = restored.list();
+  assert(restored.pendingFor("original"));
+  assert(!restored.pendingFor("other"));
+  const call = (
+    goalId: string,
+    name: string,
+    args: Record<string, string> = {},
+  ) =>
+    coordinator(
+      restored,
+      ["reviewer"],
+      "team",
+      async () => assert.fail("unauthorized dispatch"),
+      [],
+      goalId,
+    ).call(
+      { id: "request", name, arguments: args },
+      new AbortController().signal,
+    );
+  for (const name of ["team_board", "team_run", "team_retry"])
+    await assert.rejects(call("other", name), /another goal/);
+  await assert.rejects(
+    call("original", "team_retry", {
+      key: "one",
+      agent: "reviewer",
+      feedback: "Repeat",
+    }),
+    /Already reported/,
+  );
+  await assert.rejects(call("original", "team_plan"), /existing assignments/);
+  assert.deepEqual(restored.list(), prior);
+  assert.match(await call("original", "team_board"), /Private report/);
+  restored.discard();
+  store.append(id, "runtime.strategyEnd", {});
+  restored.plan([task("independent")]);
+  assert.equal(new Board(store, id).list()[0].goalId, undefined);
 });
 
 import { memoryRecipient } from "../src/store/memory.js";

@@ -260,6 +260,7 @@ async function runInner(o: Run) {
     outputSchema: o.outputSchema,
     mode,
     requireReplay: !!o.ledger,
+    pendingAssignments: control?.pendingAssignments,
     withEvidence: o.withEvidence,
     machineContract: o.machineContract,
     ...(o.verifyObjective ? { verifyObjective: true } : {}),
