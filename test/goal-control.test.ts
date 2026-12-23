@@ -1,0 +1,384 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  realpathSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Config } from "../src/config.js";
+import { Store } from "../src/store/index.js";
+import { GoalQueue } from "../src/queue.js";
+import { Terminal } from "../src/tui/index.js";
+import { interactive } from "../src/interactive.js";
+import { registerAdapter } from "../src/providers/index.js";
+
+class IO extends EventEmitter {
+  output = "";
+  setRawMode() {}
+  setEncoding() {}
+  pause() {}
+  write(text: string) {
+    this.output += text;
+    return true;
+  }
+  enter(text: string) {
+    this.emit("data", text);
+    this.emit("data", "\r");
+  }
+  async until(ready: () => boolean) {
+    const deadline = Date.now() + 15000;
+    while (!ready()) {
+      if (Date.now() > deadline) assert.fail(this.output.slice(-1500));
+      await sleep(5);
+    }
+  }
+}
+
+test("F245 F247 interruption follows only the matching turn and preserves consumed steering", (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const { id } = db.create("demo");
+  const queue = new GoalQueue(db, id);
+  const item = queue.add("Inspect", ["No writes"]);
+  queue.start(item.id, "first");
+  const emit = (type: string, data: unknown) =>
+    db.append(id, type, data, "first");
+  emit("goal.updated", { queueId: item.id, constraints: item.constraints });
+  emit("message.user", { content: item.objective });
+  emit("message.user", { content: "No git" });
+  emit("goal.updated", {
+    queueId: item.id,
+    constraints: [...item.constraints, "No git"],
+  });
+  db.append(id, "message.user", { content: "different turn" }, "other");
+  emit("message.user", { content: "Stop at the first discrepancy" });
+  assert.deepEqual(queue.interrupt(item.id, "first", "pause").constraints, [
+    "No writes",
+    "No git",
+    "Stop at the first discrepancy",
+  ]);
+  queue.start(item.id, "next");
+  assert.throws(
+    () => queue.interrupt(item.id, "first", "stop"),
+    /no longer active/,
+  );
+  assert.throws(
+    () => queue.finish(item.id, false, "first"),
+    /no longer active/,
+  );
+  assert.equal(queue.active()?.id, item.id);
+  assert.equal(queue.interrupt(item.id, "next", "stop").state, "cancelled");
+  assert.throws(() => queue.finish(item.id, false, "next"), /not active/);
+  assert.throws(() => queue.start(item.id, "again"), /already closed/);
+});
+
+test("F245 F247 unrelated commands cannot be interrupted as goals or lose a draft", async (t) => {
+  const io = Object.assign(new IO(), { isTTY: true });
+  const terminal = new Terminal({
+    input: io as unknown as NodeJS.ReadStream,
+    output: io as unknown as NodeJS.WriteStream,
+    plain: true,
+    status: () => ({ model: "demo", mode: "ask", step: "wait" }),
+  });
+  t.after(() => terminal.close());
+  let answer = "";
+  let dispatched = 0;
+  const run = terminal.run(async (_, signal) => {
+    dispatched++;
+    await sleep(1);
+    answer = await terminal.ask("Allow once? [y/N]");
+    assert(!signal.aborted);
+  });
+  io.enter("unrelated");
+  io.emit("data", "original draft");
+  await io.until(() => !!terminal["pending"]);
+  io.enter("/goal stop");
+  io.enter("/goal pause other");
+  io.enter("n");
+  await io.until(() => !terminal["active"]);
+  assert.equal(answer, "n");
+  assert.equal(dispatched, 1);
+  assert.equal(terminal["buffer"].text, "original draft");
+  terminal.close();
+  await run;
+});
+
+test("F247 goal stop typed before the last worker returns survives a focus change before Enter", async (t) => {
+  const io = Object.assign(new IO(), { isTTY: true });
+  let recipient = "all";
+  const terminal = new Terminal({
+    input: io as unknown as NodeJS.ReadStream,
+    output: io as unknown as NodeJS.WriteStream,
+    plain: true,
+    status: () => ({ model: "lead", mode: "build", step: "wait" }),
+    target: () => recipient,
+    goalTarget: () => "running",
+  });
+  t.after(() => terminal.close());
+  const run = terminal.run(
+    async (_, signal) =>
+      new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve()),
+      ),
+  );
+  io.enter("launch");
+  const signal = terminal["active"]!.signal;
+  io.emit("data", "/goal stop running");
+  recipient = "main";
+  io.emit("data", "\r");
+  assert.equal(signal.reason, "stop");
+  terminal.close();
+  await run;
+});
+
+for (const scenario of [
+  "approval",
+  "implicit",
+  "pause",
+  "stop",
+  "write",
+] as const) {
+  test("F245 F247 goal control during " + scenario, async (t) => {
+    const temp = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "dt-goal-control-")),
+    );
+    const root = join(temp, "project"),
+      home = join(temp, "state");
+    for (const dir of [root, home]) mkdirSync(dir, { mode: 0o700 });
+    execFileSync("git", ["init", "--template=", "-q"], {
+      cwd: root,
+      windowsHide: true,
+    });
+    const config = new Config(home, root);
+    config.trust(true);
+    let db = new Store(root, home);
+    t.after(() => {
+      db.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const session = db.create("lead", "build");
+    const q = new GoalQueue(db, session.id, () => true);
+    const other = q.add("unrelated");
+    const item =
+      scenario === "implicit"
+        ? undefined
+        : q.add("Review module", ["Preserve API"]);
+    const parallel = scenario === "pause" || scenario === "stop";
+    const action =
+      scenario === "approval" || scenario === "pause" ? "pause" : "stop";
+    const expected = action === "pause" ? "paused" : "cancelled";
+    const protocol = "control-" + scenario;
+    const outstanding: AbortSignal[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let lead = 0;
+    registerAdapter(protocol, (p) => ({
+      async listModels() {
+        throw Error("unexpected lookup");
+      },
+      async probe() {
+        throw Error("unexpected probe");
+      },
+      estimate() {
+        return { input: 500, output: 100 };
+      },
+      async *generate(_req, signal) {
+        if (p.model === "lead") lead++;
+        if (scenario === "write") {
+          yield {
+            type: "tool.complete",
+            call: {
+              id: "write",
+              name: "create_file",
+              arguments: { path: "late.txt", content: "must not run" },
+            },
+          };
+          yield { type: "usage", usage: { input: 80, output: 10 } };
+          yield { type: "completed" };
+          return;
+        }
+        if (parallel && p.model === "lead" && lead <= 2) {
+          const assignments = [
+            {
+              key: "a",
+              agent: "architect",
+              objective: "Trace imports",
+              paths: [],
+              after: [],
+              profile: "left",
+            },
+            {
+              key: "b",
+              agent: "researcher",
+              objective: "Review stability",
+              paths: [],
+              after: [],
+              profile: "right",
+            },
+          ];
+          yield {
+            type: "tool.complete",
+            call:
+              lead === 1
+                ? { id: "plan", name: "team_plan", arguments: { assignments } }
+                : { id: "run", name: "team_run", arguments: {} },
+          };
+          yield { type: "usage", usage: { input: 80, output: 10 } };
+          yield { type: "completed" };
+          return;
+        }
+        yield { type: "text.delta", text: "UNCOMMITTED_" + p.model };
+        yield { type: "usage", usage: { input: 80, output: 10 } };
+        yield { type: "completed" };
+        // The last provider event has arrived, but the iterator has not closed.
+        outstanding.push(signal);
+        await gate;
+      },
+    }));
+    for (const model of ["lead", "left", "right"])
+      config.save(model, {
+        provider: "custom",
+        protocol,
+        model,
+        baseURL: "http://127.0.0.1:1",
+        capabilities: {
+          tools: "yes",
+          streaming: "no",
+          contextTokens: 65536,
+          maxOutputTokens: 512,
+        },
+        tariff: { currency: "USD", input: 1, output: 1 },
+      });
+    for (const stream of [process.stdin, process.stdout]) {
+      const old = Object.getOwnPropertyDescriptor(stream, "isTTY");
+      Object.defineProperty(stream, "isTTY", {
+        value: true,
+        configurable: true,
+      });
+      t.after(() => {
+        if (old) Object.defineProperty(stream, "isTTY", old);
+        else Reflect.deleteProperty(stream, "isTTY");
+      });
+    }
+    const io = new IO();
+    const run = Terminal.prototype.run;
+    let target = "";
+    t.mock.method(
+      Terminal.prototype,
+      "run",
+      async function (
+        this: Terminal,
+        dispatch: Parameters<Terminal["run"]>[0],
+      ) {
+        // Exercise the real key decoder, approval dialog and dispatch lifecycle.
+        this["input"] = io as unknown as NodeJS.ReadStream;
+        this["output"] = io as unknown as NodeJS.WriteStream;
+        const running = run.call(this, dispatch);
+        try {
+          if (parallel) {
+            io.enter("/team team");
+            await io.until(() => !this["active"]);
+          }
+          io.enter(item ? "/tasks start " + item.id : "implicit build");
+          await io.until(() => !!this["pending"]);
+          target = q.active()!.id;
+          if (scenario !== "approval") {
+            io.enter("workspace");
+            if (parallel) {
+              await io.until(() => !!this["pending"]);
+              io.enter("y");
+            }
+            if (scenario === "write") {
+              await io.until(() => !!this["pending"]);
+              assert.match(io.output, /late\.txt/);
+            } else
+              await io.until(() => outstanding.length === (parallel ? 2 : 1));
+          }
+          const dialog =
+            scenario === "pause"
+              ? this.ask("Allow once? [y/N]", false, {
+                  owner: "left",
+                  preview: "worker preview",
+                }).catch((e) => e.name)
+              : undefined;
+          const pending = this["pending"];
+          const signal = this["active"]!.signal;
+          io.enter("/goal stop " + other.id);
+          io.enter("/goal pause " + target + " extra");
+          assert.equal(this["pending"], pending);
+          assert.equal(signal.aborted, false);
+          assert.equal(q.active()?.id, target);
+          assert.equal(
+            q.list().find((x) => x.id === other.id)?.state,
+            "queued",
+          );
+          io.enter(
+            "/goal " + action + (scenario === "implicit" ? "" : " " + target),
+          );
+          assert.equal(signal.reason, action, io.output.slice(-500));
+          assert(!this["pending"]);
+          assert(outstanding.every((s) => s.aborted));
+          // Already durable even while both producer iterators ignore cancellation.
+          assert.equal(q.list().find((x) => x.id === target)?.state, expected);
+          if (dialog) assert.equal(await dialog, "AbortError");
+          release();
+          await io.until(() => !this["active"]);
+        } finally {
+          release();
+          this.close();
+          await running;
+        }
+      },
+    );
+    await interactive({
+      db,
+      session,
+      config,
+      permission: "ask",
+      plain: true,
+      limits: { maxSteps: 5, maxActions: 5, timeoutMs: 30000 },
+    });
+    db.close();
+    db = new Store(root, home);
+    db.resume(session.id);
+    const restored = new GoalQueue(db, session.id, () => true).list();
+    assert.equal(restored.length, 2);
+    assert.equal(restored.find((x) => x.id === target)?.state, expected);
+    assert.equal(restored.find((x) => x.id === other.id)?.state, "queued");
+    const events = db.events(session.id);
+    assert(!events.some((e) => e.type === "runtime.mail"));
+    assert(
+      !events.some(
+        (e) =>
+          e.type === "message.assistant" &&
+          e.data.content.includes("UNCOMMITTED_"),
+      ),
+    );
+    assert(
+      !events.some(
+        (e) => e.type === "task.queue" && e.data.state === "completed",
+      ),
+    );
+    if (action === "stop")
+      assert(
+        !events.some(
+          (e) => e.type === "task.queue" && e.data.state === "paused",
+        ),
+      );
+    if (scenario === "approval") assert.equal(lead, 0);
+    if (scenario === "write") {
+      assert.equal(lead, 1);
+      assert(!existsSync(join(root, "late.txt")));
+      assert(!events.some((e) => e.type === "operation.started"));
+    }
+  });
+}

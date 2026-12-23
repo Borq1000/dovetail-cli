@@ -102,12 +102,13 @@ export class GoalQueue {
       (t) => t.state === "queued" || t.state === "paused",
     );
   }
-  private persist(item: QueueItem): QueueItem {
+  private persist(item: QueueItem, turn?: string): QueueItem {
     criteria(item);
     const stored: QueueItem = this.db.append(
       this.session,
       "task.queue",
       item,
+      turn,
     ).data;
     if (stored.state === "completed" && stored.receipt)
       fireHook(this.db, this.session, "TaskCompleted", {
@@ -130,11 +131,71 @@ export class GoalQueue {
       state: "queued",
     });
   }
+  start(id: string, turn?: string) {
+    const items = this.list();
+    const item = items.find((t) => t.id === id);
+    if (!item) throw Error("Unknown task ID");
+    editable(item);
+    if (items.some((t) => t.state === "active" && t.id !== id))
+      throw Error("Another task is active");
+    this.db.assertResolved();
+    delete item.receipt;
+    item.state = "active";
+    return this.persist(item, turn);
+  }
+  /** One durable transition at the user command, even if a provider is still
+   * draining. Never let a callback for an earlier start interrupt a retry. */
+  interrupt(id: string, turn: string, action: "pause" | "stop") {
+    const events = this.db.events(this.session);
+    const start = events.findLastIndex(
+      (e) =>
+        e.type === "context.reset" ||
+        (e.type === "task.queue" && e.data.id === id),
+    );
+    const entry = events[start];
+    if (
+      !entry ||
+      entry.type !== "task.queue" ||
+      entry.turnId !== turn ||
+      entry.data.state !== "active"
+    )
+      throw Error("Goal attempt is no longer active");
+    const item: QueueItem = entry.data;
+    // The first user message starts the goal. Later ones in this turn are
+    // steering already consumed by the kernel, possibly before its next save.
+    const current = events.slice(start + 1).filter((e) => e.turnId === turn);
+    const snapshot = current.findLast(
+      (e) => e.type === "goal.updated" && e.data.queueId === id,
+    );
+    if (snapshot) {
+      const saved = snapshot.data as Goal;
+      if (item.constraints.every((v, i) => saved.constraints[i] === v))
+        item.constraints = [...saved.constraints];
+      for (const msg of current
+        .filter((e) => e.type === "message.user")
+        .slice(1))
+        if (msg.seq > snapshot.seq) item.constraints.push(msg.data.content);
+    }
+    item.state = action === "pause" ? "paused" : "cancelled";
+    return this.persist(item, turn);
+  }
   /** The kernel's receipt and terminal event must belong to this start,
    * not an old attempt or a side conversation. Commit evidence with the state. */
-  finish(id: string, outcome: Pick<Outcome, "status" | "goal"> | boolean) {
+  finish(
+    id: string,
+    outcome: Pick<Outcome, "status" | "goal"> | boolean,
+    turn?: string,
+  ) {
     const item = this.active();
     if (!item || item.id !== id) throw Error("Task is not active");
+    if (
+      turn &&
+      this.db
+        .events(this.session)
+        .findLast((e) => e.type === "task.queue" && e.data.id === id)
+        ?.turnId !== turn
+    )
+      throw Error("Goal attempt is no longer active");
     if (outcome === true) throw Error("Completion requires verified evidence");
     if (
       !outcome ||
@@ -241,6 +302,8 @@ export class GoalQueue {
     if (op === "add") return JSON.stringify(this.add(tail), null, 2);
     const [, id, value = ""] = tail.match(/^(\S+)(?:\s+([\s\S]+))?$/) || [];
     if (!id) throw Error(usage);
+    if (op === "start" && !value)
+      return JSON.stringify(this.start(id), null, 2);
     const items = this.list();
     const item = items.find((t) => t.id === id);
     if (!item) throw Error("Unknown task ID");
@@ -274,13 +337,6 @@ export class GoalQueue {
         break;
       case "cancel":
         item.state = "cancelled";
-        break;
-      case "start":
-        if (items.some((t) => t.state === "active" && t.id !== id))
-          throw Error("Another task is active");
-        this.db.assertResolved();
-        delete item.receipt;
-        item.state = "active";
         break;
       default:
         throw Error(usage);

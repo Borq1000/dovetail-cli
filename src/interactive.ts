@@ -388,12 +388,15 @@ export async function interactive(o: Options) {
     return false;
   }
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  let runningGoal: { id: string; signal: AbortSignal } | undefined;
   const ui: Terminal = new Terminal({
     plain: o.plain,
     lang: c.settings.lang,
     bindings: c.settings.bindings,
     clean: (t) => c.clean(t),
     control,
+    goalTarget: (signal) =>
+      runningGoal?.signal === signal ? runningGoal.id : undefined,
     theme: () => theme,
     notifications: () => notifications,
     widgets: () => fields,
@@ -947,6 +950,39 @@ export async function interactive(o: Options) {
       show(result);
     }
   }
+  function beginGoal(queue: GoalQueue, id: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const attempt = turn;
+    queue.start(id, attempt);
+    const live = (runningGoal = { id, signal });
+    let interrupted: QueueItem | undefined;
+    const interrupt = () =>
+      (interrupted ??= queue.interrupt(
+        id,
+        attempt,
+        signal.reason === "stop" ? "stop" : "pause",
+      ));
+    const onAbort = () => {
+      try {
+        interrupt();
+        if (signal.reason === "pause" || signal.reason === "stop")
+          show({ goal: id, requested: signal.reason });
+      } catch (error) {
+        // Cancellation must still reach children on a journal failure.
+        // Retry at the final fence, without ever accepting a late result.
+        show(String(error));
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    return (outcome: Awaited<ReturnType<typeof run>> | false) => {
+      signal.removeEventListener("abort", onAbort);
+      if (runningGoal === live) runningGoal = undefined;
+      if (!signal.aborted) return queue.finish(id, outcome, attempt);
+      const saved = interrupt();
+      show({ goal: id, state: saved.state });
+      return saved;
+    };
+  }
   async function task(
     text: string,
     signal: AbortSignal,
@@ -974,7 +1010,7 @@ export async function interactive(o: Options) {
       mode === "review" ||
       (mode !== "build" && latest("goal.updated")?.mode === "build");
     // Model builds without a queue ID also need a durable target for review.
-    let implicit: GoalQueue | undefined;
+    let implicit: ReturnType<typeof beginGoal> | undefined;
     if (mode === "build" && p && !goal?.queueId) {
       trusted();
       const queue = new GoalQueue(db, s.id, canRead);
@@ -983,9 +1019,8 @@ export async function interactive(o: Options) {
         goal?.constraints,
         goal?.acceptanceChecks,
       );
-      queue.command("start " + item.id);
+      implicit = beginGoal(queue, item.id, signal);
       goal = { ...goal, objective: item.objective, queueId: item.id };
-      implicit = queue;
     }
     let out: Awaited<ReturnType<typeof run>> | undefined;
     const measure = performance.now();
@@ -1123,16 +1158,29 @@ export async function interactive(o: Options) {
         context: [base.text, extra, impact].filter(Boolean).join("\n"),
         channel: team.start("main", s.profile, "main", text, signal),
       });
+      if (
+        mode === "build" &&
+        p &&
+        out.paths.length &&
+        authorize() &&
+        !signal.aborted
+      ) {
+        try {
+          const local = await broker.files.impact({
+            paths: out.paths,
+            bytes: 3072,
+            signal,
+            authorize,
+          });
+          if (local && authorize() && !signal.aborted) show(local);
+        } catch {
+          if (!signal.aborted) show("Проверка влияния изменений недоступна.");
+        }
+      }
     } finally {
-      if (implicit && goal?.queueId) {
-        const saved = implicit.finish(goal.queueId, out ?? false);
-        if (
-          signal.aborted &&
-          signal.reason === "stop" &&
-          saved.state === "paused"
-        )
-          show(implicit.command("cancel " + goal.queueId));
-        else if (saved.state === "stale" && out)
+      if (implicit) {
+        const saved = implicit(out ?? false);
+        if (saved.state === "stale" && out)
           out = {
             ...out,
             status: "blocked",
@@ -1141,31 +1189,19 @@ export async function interactive(o: Options) {
           };
       }
     }
+    if (signal.aborted && goal?.queueId)
+      out = {
+        ...out,
+        status: signal.reason === "stop" ? "cancelled" : "paused",
+        code: 130,
+        next: signal.reason === "stop" ? "/goals" : "/continue",
+      };
     record("runtime.strategyEnd", {
       run: turn,
       durationMs: Math.round(performance.now() - measure),
       rework,
       status: out.status,
     });
-    if (
-      mode === "build" &&
-      p &&
-      out.paths.length &&
-      authorize() &&
-      !signal.aborted
-    ) {
-      try {
-        const local = await broker.files.impact({
-          paths: out.paths,
-          bytes: 3072,
-          signal,
-          authorize,
-        });
-        if (local && authorize() && !signal.aborted) show(local);
-      } catch {
-        if (!signal.aborted) show("Проверка влияния изменений недоступна.");
-      }
-    }
     calls = db.usage(s.id).calls;
     show({
       status: out.status,
@@ -1195,7 +1231,7 @@ export async function interactive(o: Options) {
       JSON.stringify(prior?.constraints) !== JSON.stringify(item.constraints)
     )
       prior = undefined;
-    queue.command("start " + item.id);
+    const finish = beginGoal(queue, item.id, signal);
     let completed: Awaited<ReturnType<typeof task>> | false = false;
     try {
       const goal = {
@@ -1215,14 +1251,8 @@ export async function interactive(o: Options) {
       );
       completed = result;
     } finally {
-      const saved = queue.finish(item.id, completed);
-      if (
-        signal.aborted &&
-        signal.reason === "stop" &&
-        saved.state === "paused"
-      )
-        show(queue.command("cancel " + item.id));
-      else if (saved.state === "stale")
+      const saved = finish(completed);
+      if (saved.state === "stale")
         show("Task changed after verification • /continue");
     }
   }

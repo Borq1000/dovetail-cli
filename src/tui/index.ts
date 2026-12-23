@@ -32,6 +32,7 @@ export interface Options {
   lang?: "ru" | "en";
   complete?: (query: string) => Promise<string[]>;
   steer?: (text: string) => void;
+  goalTarget?: (signal: AbortSignal) => string | undefined;
   control?: (text: string) => boolean;
   unavailable?: (name: string) => string | undefined;
   bindings?: Record<string, string>;
@@ -52,6 +53,7 @@ const pasteOn = "\x1b[?2004h",
   restore = "\x1b[?2004l\x1b[0m\x1b[?25h";
 const up = (n: number) => (n ? "\x1b[" + n + "A" : "");
 const down = (n: number) => (n ? "\x1b[" + n + "B" : "");
+const goalInterrupt = /^\/goal\s+(pause|stop)(?:\s+([\s\S]+))?$/;
 
 export class Terminal {
   private input: NodeJS.ReadStream;
@@ -369,6 +371,31 @@ export class Terminal {
       this.refresh();
     });
   }
+  /** Shared by the busy editor and approval dialogs. A bad target consumes
+   * only the command, never the pending decision or its saved draft. */
+  private interruptRun(command: string) {
+    const goal = goalInterrupt.exec(command);
+    if (!goal && command !== "/pause" && command !== "/stop") return;
+    const controller = this.active;
+    const target = controller && this.options.goalTarget?.(controller.signal);
+    if (
+      !controller ||
+      controller.signal.aborted ||
+      (goal && (!target || (goal[2] && goal[2] !== target)))
+    ) {
+      if (this.pending) this.buffer = new BufferLine();
+      this.write(this.tr("Нет такой активной цели", "No matching active goal"));
+      if (this.pending?.approval) this.write(this.pending.approval.preview);
+      if (this.pending && this.plain) this.write(this.pending.label);
+      return false;
+    }
+    const action = goal?.[1] ?? command.slice(1);
+    // Queued builds persist their own disposition. Re-dispatching /pause as
+    // a separate turn can mask a stop or target an unrelated session.
+    this.paused = !target && action === "pause" && !this.pending;
+    controller.abort(action);
+    return true;
+  }
   private answer(cancel = false) {
     const p = this.pending;
     if (!p) return;
@@ -398,18 +425,12 @@ export class Terminal {
     }
     if (!cancel && !p.secret && !p.editor && !this.buffer.pasted) {
       const command = text.trim();
-      if (
-        /^\/(trust off|agent .+ stop|stop|pause|goal stop|goal pause)$/.test(
-          command,
-        )
-      ) {
+      const interrupted = this.interruptRun(command);
+      if (interrupted === false) return;
+      if (interrupted) cancel = true;
+      else if (/^\/(trust off|agent .+ stop)$/.test(command)) {
         try {
-          if (
-            command.endsWith("pause") ||
-            (command.endsWith("stop") && !command.startsWith("/agent "))
-          ) {
-            this.active?.abort(command.split(/[/ ]/).at(-1));
-          } else if (!this.options.control?.(command))
+          if (!this.options.control?.(command))
             throw Error("Command not available");
           cancel = true;
         } catch (e) {
@@ -817,7 +838,13 @@ export class Terminal {
     this.refresh();
   }
   private submit() {
-    if (this.target !== (this.options.target?.() ?? "main")) {
+    const text = this.buffer.value();
+    // The last worker may return between typing and Enter. Goal controls
+    // address the current run independently of the selected mail recipient.
+    if (
+      this.target !== (this.options.target?.() ?? "main") &&
+      !(this.active && goalInterrupt.test(text.trim()))
+    ) {
       this.syncTarget();
       this.write(
         this.tr(
@@ -827,7 +854,6 @@ export class Terminal {
       );
       return;
     }
-    const text = this.buffer.value();
     this.hideMenu();
     const fromPalette = !!this.paletteDraft;
     if (fromPalette) this.restorePalette();
@@ -861,12 +887,9 @@ export class Terminal {
       return;
     }
     if (this.active) {
-      const command = text.trim().replace(/^\/goal (pause|stop)$/, "/$1");
       try {
-        if (["/pause", "/stop"].includes(command)) {
-          this.paused = command === "/pause";
-          this.active.abort(command.slice(1));
-        } else if (this.options.steer && !/^\s*\/(?!\/)/.test(text))
+        if (this.interruptRun(text.trim()) !== undefined) return;
+        if (this.options.steer && !/^\s*\/(?!\/)/.test(text))
           this.options.steer(text);
         else if (this.options.control?.(text.trim())) return;
         else {
