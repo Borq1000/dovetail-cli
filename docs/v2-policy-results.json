@@ -392,11 +392,11 @@
     "Делегирование в build с workspace. Настройка, вызов и выпуск ответа согласуются через родителя. Отдельной изоляции ОС для процесса stdio нет"
   ],
   "F120": [
-    "Частично",
+    "Полностью",
     "src/mcp/browser.ts BrowserProbe.inspect, src/mcp/index.ts isolatedChrome",
-    "test/chrome.test.ts, test/mcp-v2.test.ts live local Chrome",
-    "Реальный headless Chrome открыл чистую страницу. Playwright создал новый контекст и открыл согласованное локальное приложение",
-    "Нужны локальные Chrome и playwright-core. Открытие произвольного внешнего сайта не поддерживается"
+    "test/browser-diagnostics.test.ts, test/browser-loop.test.ts, docs/browser-diagnostics.md",
+    "Проверен отказ до подключения. В изолированном Chrome адрес и DOM совпали при независимом чтении через Playwright и CDP.",
+    "Только локальная проверка. Нужны Chrome и playwright-core."
   ],
   "F121": [
     "Частично",
@@ -406,11 +406,11 @@
     "До четырёх вкладок без переноса между вызовами"
   ],
   "F122": [
-    "Частично",
+    "Полностью",
     "src/mcp/browser.ts localOrigin, BrowserProbe.inspect и installRelay",
-    "test/browser-loop.test.ts",
-    "Навигация и перезагрузка внутри одного origin. Проверены отказы при редиректе",
-    "Сеанс сохраняется внутри одного inspect"
+    "test/browser-diagnostics.test.ts, test/browser-loop.test.ts, docs/browser-diagnostics.md",
+    "Подтверждена смена DOM с одной кнопки на две после перезагрузки. Соседний порт не получил запрос при перенаправлении.",
+    "Состояние внутри разрешённого локального инспектора."
   ],
   "F123": [
     "Частично",
@@ -420,11 +420,11 @@
     "Только три роли с индексами, ограниченный ввод и числовые показатели. Нет безопасного снимка произвольного DOM и полного набора элементов"
   ],
   "F124": [
-    "Частично",
-    "src/mcp/browser.ts browserTools, interact и installRelay, src/mcp/index.ts Mcp.check",
-    "test/browser-loop.test.ts",
-    "Недопустимая последовательность отклонена до первого GET",
-    "Доступен ограниченный перечень разрешённых действий"
+    "Полностью",
+    "src/mcp/browser.ts, src/mcp/index.ts browserPermissions",
+    "test/browser-diagnostics.test.ts, test/browser-loop.test.ts, docs/browser-diagnostics.md",
+    "Проверены раздельные запреты на ввод, скрипты, отправку формы и экспорт PNG. Для чтения передайте пустой список browserPermissions. Проверен отказ до первого обращения.",
+    "Режим без явного списка сохраняет прежний набор действий. Заблокированная отправка формы может дать таймаут."
   ],
   "F125": [
     "Полностью",
@@ -448,11 +448,11 @@
     "Проверяется горизонтальное переполнение. Нет эталонов, набора масштабов и проверки взаимного перекрытия элементов"
   ],
   "F128": [
-    "Частично",
-    "src/mcp/browser.ts installRelay и BrowserProbe.inspect, события console и pageerror",
-    "test/mcp-v2.test.ts live local Chrome",
-    "Обнаружена ошибка консоли, разрешён один запрос, запрос с секретным параметром заблокирован. Приложение не получило cookie",
-    "Показываются счётчики за одну проверку. Нет сохранённого потока запросов и безопасного разбора отдельных ошибок"
+    "Полностью",
+    "src/mcp/browser-diagnostics.ts, src/mcp/browser.ts",
+    "test/browser-diagnostics.test.ts, test/browser-loop.test.ts, docs/browser-diagnostics.md",
+    "Локальный сервер принял 11 GET. Два обрыва, два 404, четыре заблокированные попытки, четыре ошибки JavaScript. Контрольные строки не раскрыты.",
+    "Первые 64 события и общие счётчики. Отложенное событие может попасть на следующий шаг той же вкладки."
   ],
   "F129": [
     "Частично",
