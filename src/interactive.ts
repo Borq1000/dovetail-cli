@@ -106,7 +106,11 @@ import {
   assertPrompt,
 } from "./extensions/hooks.js";
 import { author, skillScript } from "./extensions/manage.js";
-import { workflowCommand } from "./extensions/workflow.js";
+import {
+  takeWorkflowTrigger,
+  workflowCommand,
+  workflowOwner,
+} from "./extensions/workflow.js";
 import {
   discover,
   rules,
@@ -1902,9 +1906,14 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     prior?: Partial<Goal>,
     hypothesis?: string,
+    workflow = false,
   ) {
     if (s.mode !== "build") fail("/build required", 3);
     trusted();
+    if (!workflow) {
+      const owner = workflowOwner(broker, item.id);
+      if (owner) fail("Workflow stage • /workflow next " + owner);
+    }
     if (item.state === "cancelled" || item.state === "completed")
       fail("Task already closed");
     assertGoal(db, s.id, item);
@@ -1944,6 +1953,23 @@ export async function interactive(o: Options) {
       if (saved.state === "stale")
         show("Task changed after verification • /continue");
     }
+  }
+  async function workflow(arg: string, signal: AbortSignal) {
+    trusted();
+    if (/^(next|run|on)\b/.test(arg) && s.mode !== "build")
+      fail("/build required", 3);
+    const queue = new GoalQueue(db, s.id, canRead);
+    show(
+      await workflowCommand(broker, arg, queue, async (item) => {
+        signal.throwIfAborted();
+        // Each stage owns a separate turn, including steering and grants.
+        turn = randomUUID();
+        approvals.clear();
+        grants.clear("task");
+        await startQueued(queue, item, signal, undefined, undefined, true);
+        signal.throwIfAborted();
+      }),
+    );
   }
   async function processCommand(
     arg: string,
@@ -3405,14 +3431,7 @@ export async function interactive(o: Options) {
         show(await hookCommand(broker, arg));
         break;
       case "workflow": {
-        trusted();
-        if (first === "next" && s.mode !== "build") fail("/build required", 3);
-        const queue = new GoalQueue(db, id, canRead);
-        show(
-          await workflowCommand(broker, arg, queue, (item) =>
-            startQueued(queue, item, signal),
-          ),
-        );
+        await workflow(arg, signal);
         break;
       }
       case "instructions": {
@@ -4808,7 +4827,12 @@ export async function interactive(o: Options) {
     await ui.run(async (line, signal, pasted) => {
       commandSignal = signal;
       try {
-        return await dispatch(line, signal, pasted);
+        const result = await dispatch(line, signal, pasted);
+        if (result !== false && !signal.aborted && !s.readOnly) {
+          const triggered = takeWorkflowTrigger(broker);
+          if (triggered && canRead()) await workflow("run " + triggered, signal);
+        }
+        return result;
       } catch (e) {
         show(String(e));
       } finally {

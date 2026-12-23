@@ -75,6 +75,10 @@ const before = new Set<Event>([
   "SubagentStart",
 ]);
 const installed = new WeakMap<Store, Map<string, Policy>>();
+export function workflowHookDigest(db: Store, id: string, event: string) {
+  const rules = installed.get(db)?.get(id)?.rules.filter((r) => r.event === event);
+  return rules?.length ? hash(JSON.stringify(rules)) : undefined;
+}
 // A specialist's private journal disappears with its working copy. Keep
 // tool notifications and their drafts in the session that approved the rules.
 type Owner = { db: Store; id: string };
