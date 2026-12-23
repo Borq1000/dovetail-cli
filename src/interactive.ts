@@ -3121,17 +3121,17 @@ export async function interactive(o: Options) {
       )
         fail("Worker permission revoked", 3);
     };
-    const authorize = (review?: string) => {
+    const authorize = (operation?: string) => {
       verifyWorker();
-      if (review === undefined) db.assertResolved();
+      if (operation === undefined) db.assertResolved();
       else {
         const open = db.outstanding();
         if (
           open.length !== 1 ||
           open[0].session !== s.id ||
-          open[0].operationId !== review
+          open[0].operationId !== operation
         )
-          fail("MCP result no longer belongs to the active operation", 3);
+          fail("Worker operation no longer matches the active journal entry", 3);
       }
       if (broker.files.hasPending())
         fail("Interrupted patch • /recover before workers", 3);
@@ -3720,8 +3720,10 @@ export async function interactive(o: Options) {
           };
           record("worker.approved", receipt);
           authorize();
-          await broker.effect({ name: "merge", ...receipt }, async () => {
-            verifyWorker();
+          await broker.effect({ name: "merge", ...receipt }, async (operation) => {
+            // Recording approval and opening the journal may take time.
+            // Recheck the whole verified snapshot at the write boundary.
+            assertFresh(operation);
             const effect = patch.apply();
             transferred = true;
             return effect;

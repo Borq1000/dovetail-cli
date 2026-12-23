@@ -44,17 +44,17 @@ export interface Comparison {
     /** Zero-based indices with a successful report and a non-empty patch. */
     available: number[],
   ) => Promise<number | number[]>;
-  /** Called before taking a snapshot, disclosing previews, verifying and writing. */
-  authorize?: () => void;
+  /** During the final write only the caller's own merge may be outstanding. */
+  authorize?: (operation?: string) => void;
   applyPending?: (
     changes: Change[],
-    assertFresh: () => void,
+    assertFresh: (operation?: string) => void,
     pending: string[],
   ) => Promise<void>;
   /** Must call assertFresh after any await and immediately before the write. */
   apply: (
     changes: Change[],
-    assertFresh: () => void,
+    assertFresh: (operation?: string) => void,
     pending?: string[],
   ) => Promise<void>;
   /** Must reject a negative or missing check. Receives the combined tree before any root change. */
@@ -243,12 +243,25 @@ export async function compare(o: Comparison): Promise<string> {
     throw Error("Select one to three workers");
   const profiles = [...o.profiles];
   const scopes = readScopes(o.readPaths, profiles.length);
-  const guard = () => {
+  const guard = (operation?: string) => {
     o.signal.throwIfAborted();
-    o.authorize?.();
+    o.authorize?.(operation);
   };
   guard();
   const git = gitRunner(fs.realpathSync.native(o.root));
+  // A branch switch at the same commit, or an empty commit on the same
+  // branch, leaves both the index and the working files unchanged. On an
+  // unborn branch --revs-only returns no revision, so bind its name too.
+  const head = () =>
+    git(
+      o.root,
+      "rev-parse",
+      "--revs-only",
+      "HEAD",
+      "--symbolic-full-name",
+      "HEAD",
+    ) || "unborn:" + git(o.root, "branch", "--show-current");
+  const startHead = head();
   const { base, omitted } = snapshot(o.root, o.signal, git);
   // Avoid introducing case or normalization aliases even on hosts where the
   // filesystem would treat them as new paths. Never use these keys to grant.
@@ -265,16 +278,17 @@ export async function compare(o: Comparison): Promise<string> {
   const staged = () => git(o.root, "ls-files", "--stage", "-v", "-z");
   const index = staged();
   const initial = witness(base);
-  const assertRoot = (expected = initial) => {
-    guard();
+  const assertRoot = (expected = initial, operation?: string) => {
+    guard(operation);
     const now = snapshot(o.root, o.signal, git);
     if (
       witness(now.base) !== expected ||
       now.omitted !== omitted ||
-      staged() !== index
+      staged() !== index ||
+      head() !== startHead
     )
       throw Error("Base changed during comparison");
-    guard();
+    guard(operation);
   };
   const temp = fs.realpathSync.native(tmpdir());
   if (!outside(o.root, temp) || !outside(o.home, temp))
@@ -484,8 +498,8 @@ export async function compare(o: Comparison): Promise<string> {
     );
     git(integration, "read-tree", "HEAD");
     populate(integration, proposed);
-    const assertCandidate = () => {
-      guard();
+    const assertCandidate = (operation?: string) => {
+      guard(operation);
       const verified = snapshot(integration, o.signal, git);
       if (verified.omitted || witness(verified.base) !== expected)
         throw Error("Integration changed or incomplete");
@@ -498,9 +512,9 @@ export async function compare(o: Comparison): Promise<string> {
     );
     if (evidence?.passed !== true || !evidence.summary?.trim())
       throw Error("Missing or failed integration verification");
-    const assertFresh = () => {
-      assertCandidate();
-      assertRoot();
+    const assertFresh = (operation?: string) => {
+      assertCandidate(operation);
+      assertRoot(initial, operation);
     };
     assertFresh();
     const pending = candidates.flatMap((c) => c.confirmation ?? []);
