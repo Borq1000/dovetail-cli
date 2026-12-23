@@ -233,7 +233,10 @@ test("N05 pinned memory, decisions and experimental results over 12 CLI restarts
     import {Terminal} from "${new URL("../src/tui/index.js", import.meta.url).href}";
     for(const io of [process.stdin,process.stdout]) Object.defineProperty(io,"isTTY",{value:true});
     let answers;
-    Terminal.prototype.write=()=>{};
+    Terminal.prototype.write=(text)=>{
+      const diagnostics = String(text).match(/Network failure|unknown|timed? ?out|refused|failed|blocked|cancelled|expired|revoked|limit|pause|denied|context pressure|approval|busy|error/ig);
+      if(diagnostics)process.stdout.write(diagnostics.join(" ")+" ");
+    };
     Terminal.prototype.ask=async label=>{assert.ok(answers.length,label);return answers.shift()};
     Terminal.prototype.run=async dispatch=>{
       for(const [command,...input] of JSON.parse(process.env.DT_INPUT)){
@@ -316,7 +319,7 @@ test("N05 pinned memory, decisions and experimental results over 12 CLI restarts
       store.close();
     }
     const start = requests.length;
-    await resume([
+    const diagnostic = await resume([
       ["/continue", "yes"],
       ["/compact RULE_"],
       ["/continue", "yes"],
@@ -330,7 +333,7 @@ test("N05 pinned memory, decisions and experimental results over 12 CLI restarts
           ]
         : []),
     ]);
-    assert.equal(requests.length, start + (n === 12 ? 4 : 3));
+    assert.equal(requests.length, start + (n === 12 ? 4 : 3), "Unexpected HTTP count. CLI signals: " + diagnostic.stdout.slice(-600));
     for (const [i, r] of requests.slice(start, start + 3).entries()) {
       const receiver = i === 2 ? next : current;
       assert.equal(

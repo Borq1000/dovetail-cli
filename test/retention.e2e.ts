@@ -114,7 +114,10 @@ test("I02 ordered 240 CLI turns, 12 process restarts, 12 compactions, alternatin
   Object.defineProperty(process.stdin,"isTTY",{value:true});
   Object.defineProperty(process.stdout,"isTTY",{value:true});
   let answers=[];
-  Terminal.prototype.write=function(){};
+  Terminal.prototype.write=(text)=>{
+      const diagnostics = String(text).match(/Network failure|unknown|timed? ?out|refused|failed|blocked|cancelled|expired|revoked|limit|pause|denied|context pressure|approval|busy|error/ig);
+      if(diagnostics)process.stdout.write(diagnostics.join(" ")+" ");
+    };
   Terminal.prototype.ask=async function(label){
    assert(answers.length,"Unexpected prompt "+label);return answers.shift();
   };
@@ -142,7 +145,7 @@ test("I02 ordered 240 CLI turns, 12 process restarts, 12 compactions, alternatin
       if (turn === 19) steps.push(["/compact"]);
     }
     steps.push(["/model " + (round % 2 ? "a" : "b"), "summary", "yes"]);
-    await promisify(execFile)(
+    const diagnostic = await promisify(execFile)(
       process.execPath,
       [
         "--import",
@@ -165,7 +168,7 @@ test("I02 ordered 240 CLI turns, 12 process restarts, 12 compactions, alternatin
         },
       },
     );
-    assert.equal(seen, 20 * (round + 1));
+    assert.equal(seen, 20 * (round + 1), "Unexpected HTTP count. CLI signals: " + diagnostic.stdout.slice(-600));
     assert.equal(
       queue.length,
       seen,
