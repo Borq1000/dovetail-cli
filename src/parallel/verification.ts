@@ -1,3 +1,4 @@
+import { checkCommand } from "../core/check-command.js";
 import type { Broker } from "../broker.js";
 import type { Check } from "../core/index.js";
 import { fail } from "../config.js";
@@ -49,8 +50,9 @@ export function replays(
     const spec = specs.get(data.operationId);
     if (!spec || /\[(secret|redacted)\]/.test(JSON.stringify(spec)))
       fail("Missing exact test specification", 6);
-    const command = [spec.executable, ...spec.argv].join(" ");
-    if (r.check.command !== command || !required.has(command)) continue;
+    const display = [spec.executable, ...spec.argv].join(" ");
+    const command = checkCommand(spec, display);
+    if (r.check.command !== display || !required.has(command)) continue;
     missing.delete(command);
     verified.set(JSON.stringify(spec), { name: "test", arguments: spec });
   }
@@ -103,10 +105,14 @@ export async function replay(
         "Verification failed or unavailable: " + result.content.slice(-1000),
         6,
       );
-    emit(check.name, result.check);
+    const receipt = {
+      ...result.check,
+      command: checkCommand(check.arguments, result.check.command),
+    };
+    emit(check.name, receipt);
     if (snapshot() !== expected)
       fail("Workspace changed during verification", 6);
-    results.push(result.check);
+    results.push(receipt);
   }
   return results;
 }

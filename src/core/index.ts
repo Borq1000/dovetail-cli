@@ -1,3 +1,4 @@
+import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
 import { evaluate, type Evaluation } from "../obligations.js";
 import { Ajv } from "ajv";
@@ -639,32 +640,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           }
         }
         if (result.check) {
-          // A flat command string is ambiguous when cwd, env or whitespace differ.
-          // Preserve the familiar root form only for unambiguous calls.
-          const { executable, argv, cwd, env } = call.arguments;
-          if (
-            typeof executable === "string" &&
-            Array.isArray(argv) &&
-            ((cwd && cwd !== ".") ||
-              (env && Object.keys(env).length) ||
-              [executable, ...argv].some((arg) => !arg || /\s/.test(arg)))
-          ) {
-            result.check = {
-              ...result.check,
-              command: JSON.stringify({
-                executable,
-                argv,
-                cwd: cwd || ".",
-                ...(env
-                  ? {
-                      envDigest: createHash("sha256")
-                        .update(JSON.stringify(env))
-                        .digest("hex"),
-                    }
-                  : {}),
-              }),
-            };
-          }
+          result.check = {
+            ...result.check,
+            command: checkCommand(call.arguments, result.check.command),
+          };
           if (!result.ok && result.check.exitCode === 0)
             result.check = {
               ...result.check,
