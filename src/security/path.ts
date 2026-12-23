@@ -7,7 +7,7 @@
   fstatSync,
   constants,
 } from "node:fs";
-import { relative, resolve, isAbsolute, sep, join } from "node:path";
+import { relative, resolve, isAbsolute, sep, join, basename, posix } from "node:path";
 import ignore from "ignore";
 
 const secretName =
@@ -152,7 +152,28 @@ function ignored(root: string, rel: string, dir: boolean) {
   }
   return rules.patterns.ignores(rel.split(sep).join("/") + (dir ? "/" : ""));
 }
-export function safePath(root: string, path: string, write = false): string {
+// A selected leaf may be inside a nested checkout or a bare repository
+// without having a literal .git component anywhere in its own path.
+export function checkTreeParents(root: string, path: string) {
+  if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) throw forbidden();
+  for (let parent = posix.dirname(path); ; parent = posix.dirname(parent)) {
+    const dir = safePath(root, parent);
+    const exists = (name: string) => !!lstat(join(dir, name));
+    if (
+      basename(dir).toLowerCase() === ".git" ||
+      (parent !== "." && exists(".git")) ||
+      (exists("HEAD") && exists("objects") && exists("refs"))
+    )
+      throw Error("Cannot snapshot Git metadata or cross a nested repository");
+    if (parent === ".") return;
+  }
+}
+export function safePath(
+  root: string,
+  path: string,
+  write = false,
+  directory = false,
+): string {
   checkFormat(root);
   checkFormat(path);
   const base = resolve(root);
@@ -194,7 +215,7 @@ export function safePath(root: string, path: string, write = false): string {
       ignored(
         canonical,
         within(canonical, current),
-        i + 1 < parts.length || !!stat?.isDirectory(),
+        i + 1 < parts.length || directory || !!stat?.isDirectory(),
       )
     )
       throw forbidden();

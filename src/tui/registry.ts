@@ -112,6 +112,12 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   ["diff", "[path]", "Сравнить изменения", "Inspect changes"],
   [
+    "tree",
+    "move SOURCE DEST | delete SOURCE",
+    "Проверить и перенести или удалить дерево (DOVETAIL_TREE=1)",
+    "Review and move or delete a tree (DOVETAIL_TREE=1)",
+  ],
+  [
     "checkpoint",
     "[name|list|restore NAME_OR_ID]",
     "Сохранить точку восстановления",

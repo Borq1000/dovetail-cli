@@ -6,16 +6,23 @@ import {
 } from "../security/file-rules.js";
 import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
-import { join, dirname, relative, isAbsolute } from "node:path";
+import { join, dirname, relative, isAbsolute, posix } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTwoFilesPatch } from "diff";
-import { safePath, redact } from "../security/path.js";
+import { checkTreeParents, safePath, redact, readChecked } from "../security/path.js";
 import { isDeepStrictEqual } from "node:util";
 
 export const sha = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
 export const MAX = 1048576;
-export type Version = { hash: string; mode: number; directory?: true } | null;
+export type Version = {
+  hash: string;
+  mode: number;
+  directory?: true;
+  // Tree snapshots are opaque. Show a manifest, never render the payload.
+  tree?: true;
+  size?: number;
+} | null;
 export const directoryVersion = {
   hash: sha("Dovetail directory"),
   mode: 0o700,
@@ -34,9 +41,43 @@ function identity(path: string) {
   if (!s.isDirectory()) throw Error("Not directory");
   return [s.dev, s.ino, s.birthtimeNs].join(":");
 }
-function objectAt(root: string, path: string) {
+export function treeObject(
+  root: string,
+  path: string,
+): { version: NonNullable<Version>; data?: Buffer } {
+  const absolute = safePath(root, path, true);
+  const stat = fs.lstatSync(absolute);
+  const mode = stat.mode & 0o777;
+  const required =
+    process.platform === "win32" ? 0o600 : stat.isDirectory() ? 0o700 : 0o400;
+  if (stat.mode & 0o7000 || (mode & required) !== required)
+    throw Error("Unsupported tree permissions");
+  if (stat.isDirectory())
+    return { version: { ...directoryVersion, mode, tree: true as const } };
+  const data = readChecked(absolute, MAX);
+  return {
+    version: { hash: sha(data), mode, tree: true as const, size: data.length },
+    data,
+  };
+}
+function treeLabel(v: NonNullable<Version>) {
+  const mode = "0" + v.mode.toString(8);
+  return v.directory
+    ? "directory " + mode
+    : "file " + mode + " " + v.size + " B SHA256 " + v.hash;
+}
+function objectAt(
+  root: string,
+  path: string,
+  hint?: Version,
+): { version: Version; text: string } {
   const absolute = safePath(root, path);
-  if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isDirectory())
+  const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
+  if (stat && hint?.tree) {
+    const { version } = treeObject(root, path);
+    return { version, text: treeLabel(version) };
+  }
+  if (stat?.isDirectory())
     return { version: directoryVersion, text: "[directory]" };
   return current(root, path);
 }
@@ -49,6 +90,26 @@ export interface Change {
   move?: true;
   before: Version;
   after: Version;
+}
+export function treeRow({ path, before, after }: Change) {
+  return (
+    (after ? "Create " : "Delete ") +
+    JSON.stringify(path) +
+    " " +
+    treeLabel((before ?? after)!)
+  );
+}
+function directoryCovered(dir: string, path: string, changes: Change[]) {
+  const children = fs.opendirSync(dir);
+  try {
+    for (let entry; (entry = children.readSync());) {
+      if (!changes.some((d) => d.path === path + "/" + entry.name))
+        return false;
+    }
+    return true;
+  } finally {
+    children.closeSync();
+  }
 }
 interface Transaction {
   id: string;
@@ -68,6 +129,7 @@ export type Recovery = {
   kind: "undo" | "redo" | "edit";
   paths: (Change & {
     current: Version | undefined;
+    identity?: string;
     state: "applied" | "unchanged" | "conflict" | "unreadable";
   })[];
 };
@@ -228,16 +290,26 @@ export class Journal {
   private persist(h: History) {
     save(this.manifest, JSON.stringify(h));
   }
+  private bytes(v: NonNullable<Version>) {
+    if (!/^[a-f0-9]{64}$/.test(v.hash)) throw Error("Invalid snapshot ID");
+    const path = join(this.folder, v.hash);
+    const stat = fs.lstatSync(path);
+    // Forked sessions may share a blob by hard link.
+    if (!stat.isFile() || stat.size > MAX) throw Error("Invalid snapshot");
+    const data = fs.readFileSync(path);
+    if (sha(data) !== v.hash || (v.tree && v.size !== data.length))
+      throw Error("Invalid snapshot");
+    return data;
+  }
   private content(v: Version) {
     if (!v) return null;
-    if (v.directory) return "[directory]";
-    const text = fs.readFileSync(join(this.folder, v.hash), "utf8");
-    if (sha(text) !== v.hash) throw Error("Invalid snapshot");
-    return text;
+    if (v.directory) return v.tree ? treeLabel(v) : "[directory]";
+    const data = this.bytes(v);
+    return v.tree ? treeLabel(v) : textFile(data);
   }
   private check(path: string, expected: Version) {
     this.binding.check();
-    const now = objectAt(this.root, path);
+    const now = objectAt(this.root, path, expected);
     if (!same(now.version, expected))
       throw Error(
         "Conflict: " + path + " changed; inspect /diff before retrying",
@@ -263,10 +335,14 @@ export class Journal {
       if (before?.directory) fs.rmdirSync(dest);
       else fs.unlinkSync(dest);
     } else {
-      const made = fs.mkdirSync(dirname(dest), {
-        recursive: true,
-        mode: 0o700,
-      });
+      // Tree transactions list every directory explicitly. Never recreate
+      // a missing ancestor that wasn't reviewed, even during recovery.
+      const made = after.tree
+        ? undefined
+        : fs.mkdirSync(dirname(dest), {
+            recursive: true,
+            mode: 0o700,
+          });
       if (made && parents) {
         let dir = dirname(dest);
         while (dir !== this.root && dir !== dirname(dir)) {
@@ -282,10 +358,12 @@ export class Journal {
       if (after.directory) {
         this.check(path, before);
         fs.mkdirSync(dest, { mode: 0o700 });
+        if (after.tree && process.platform !== "win32")
+          fs.chmodSync(safePath(this.root, path, true), after.mode);
         this.check(path, after);
         return;
       }
-      const bytes = this.content(after)!;
+      const bytes = this.bytes(after);
       const tmp = join(dirname(dest), ".dovetail-" + randomUUID() + ".tmp");
       this.check(path, before);
       const fd = fs.openSync(tmp, "wx", 0o600);
@@ -346,13 +424,20 @@ export class Journal {
     const paths = changes.map((change): Recovery["paths"][number] => {
       const { path, rename, before, after } = change;
       try {
-        const { version } = objectAt(this.root, path);
+        const { version } = objectAt(this.root, path, before ?? after);
+        const tree = before?.tree || after?.tree;
+        const extra =
+          version?.tree &&
+          version.directory &&
+          !directoryCovered(safePath(this.root, path, true), path, changes);
         return {
           ...change,
+          ...(tree && { identity: this.identities([change])[0] }),
           current: version,
-          state:
-            same(version, after) &&
-            (!rename || normalize(this.root, rename) === rename)
+          state: extra
+            ? "conflict"
+            : same(version, after) &&
+                (!rename || normalize(this.root, rename) === rename)
               ? "applied"
               : same(version, before) &&
                   (!rename || normalize(this.root, path) === path)
@@ -368,9 +453,10 @@ export class Journal {
   inspectRecovery() {
     return this.inspect(this.history());
   }
-  recover(expected?: Recovery) {
+  recover(expected?: Recovery, guard?: () => void) {
     return this.lock((h) => {
       const observed = this.inspect(h);
+      guard?.();
       if (expected && !isDeepStrictEqual(expected, observed))
         throw Error("Conflict: pending patch changed after approval");
       if (!observed) return "";
@@ -383,14 +469,20 @@ export class Journal {
       else {
         if (report.some((item) => item.state === "unreadable"))
           return JSON.stringify(report);
-        checkChanges(
-          this.root,
-          this.fileRules(),
-          reverse(changes.filter((c) => c.state === "applied")),
-          h.pending?.tx.move,
-        );
+        const tree = changes.some((c) => c.before?.tree || c.after?.tree);
+        // A conflict inside a tree can affect several other paths, e.g.
+        // removing a parent directory after encountering an extra child.
+        if (tree && report.some((item) => item.state === "conflict"))
+          return JSON.stringify(report);
+        const rollback = reverse(changes.filter((c) => c.state === "applied"));
+        checkChanges(this.root, this.fileRules(), rollback, h.pending?.tx.move);
+        if (tree) {
+          this.preflight(rollback);
+          for (const c of rollback) this.content(c.after);
+        }
         for (let i = changes.length - 1; i >= 0; i--) {
           if (report[i].state !== "applied") continue;
+          guard?.();
           this.write(reverse([changes[i]])[0]);
           report[i].state = "rolled back";
         }
@@ -402,6 +494,34 @@ export class Journal {
       return JSON.stringify(report);
     });
   }
+  private preflight(changes: Change[]) {
+    const creatable = new Set<string>();
+    const removable: Change[] = [];
+    const paths = new Set(changes.map((c) => c.path));
+    for (const c of changes) {
+      if ((c.before?.tree || c.after?.tree) && !paths.has(posix.dirname(c.path)))
+        checkTreeParents(this.root, c.path);
+      const path = this.check(c.path, c.before);
+      if (
+        c.before?.directory &&
+        !c.after &&
+        !directoryCovered(path, c.path, removable)
+      )
+        throw Error("Directory no longer empty");
+      if (!c.after) removable.push(c);
+      if (c.after?.tree) {
+        if (c.after.directory) safePath(this.root, c.path, true, true);
+        if (
+          !fs
+            .lstatSync(dirname(path), { throwIfNoEntry: false })
+            ?.isDirectory() &&
+          !creatable.has(posix.dirname(c.path))
+        )
+          throw Error("Conflict: missing destination parent");
+      }
+      if (c.after?.directory) creatable.add(c.path);
+    }
+  }
   commit(
     kind: "edit" | "undo" | "redo",
     patch?: Change[],
@@ -409,10 +529,12 @@ export class Journal {
     review?: {
       checkpoint?: string;
       head: string;
+      binding?: string;
       identities: (string | undefined)[];
     },
     move = false,
     verify?: () => void,
+    guard?: () => void,
   ) {
     return this.lock((h) => {
       if (h.pending) throw Error("Pending patch: recover before writing");
@@ -434,35 +556,25 @@ export class Journal {
       if (
         review &&
         ((!review.checkpoint && tx.id !== review.head) ||
+          (review.binding && review.binding !== sha(JSON.stringify(tx))) ||
           !isDeepStrictEqual(review.identities, this.identities(changes)))
       )
         throw Error("Conflict: history or object changed after approval");
-      for (const c of changes) {
-        const path = this.check(c.path, c.before);
-        if (
-          c.before?.directory &&
-          !c.after &&
-          fs.readdirSync(path).length &&
-          fs
-            .readdirSync(path)
-            .some(
-              (n) =>
-                !changes.some((d) => d.path === c.path + "/" + n && !d.after),
-            )
-        )
-          throw Error("Directory no longer empty");
-      }
+      this.preflight(changes);
       for (const [hash, text] of blobs ?? [])
         save(join(this.folder, hash), text);
       for (const c of changes) {
         this.content(c.before);
         this.content(c.after);
       }
+      guard?.();
       h.pending = { kind, tx };
       this.persist(h);
       if (kind !== "undo") tx.parents = [];
-      for (const c of changes)
+      for (const c of changes) {
+        guard?.();
         this.write(c, kind === "undo" ? undefined : tx.parents);
+      }
       this.finalize(h);
       return JSON.stringify({
         id: tx.id,
@@ -474,22 +586,42 @@ export class Journal {
     });
   }
   private identities(changes: Change[]) {
-    return changes.map((c) => objectIdentity(this.root, c.path));
+    return changes.map((c) => {
+      const object = objectIdentity(this.root, c.path);
+      if (!(c.before?.tree || c.after?.tree)) return object;
+      let parent = posix.dirname(c.path);
+      while (parent !== "." && !objectIdentity(this.root, parent))
+        parent = posix.dirname(parent);
+      return JSON.stringify([
+        object,
+        parent,
+        objectIdentity(this.root, parent),
+      ]);
+    });
   }
-  prepareHistory(kind: "undo" | "redo") {
+  prepareHistory(kind: "undo" | "redo", guard?: () => void) {
     const h = this.history();
     if (h.pending) throw Error("Pending patch: recover before writing");
     const tx = (kind === "undo" ? h.done : h.redo).at(-1);
     if (!tx) throw Error("Nothing to " + kind);
     const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
     checkChanges(this.root, this.fileRules(), changes, tx.move);
-    const review = { head: tx.id, identities: this.identities(changes) };
+    const review = {
+      head: tx.id,
+      binding: sha(JSON.stringify(tx)),
+      identities: this.identities(changes),
+    };
+    this.preflight(changes);
     const diff =
       tx.id +
       "\n" +
       changes
         .map((c) => {
-          this.check(c.path, c.before);
+          if ((!c.before || !c.after) && (c.before?.tree || c.after?.tree)) {
+            this.content(c.before);
+            this.content(c.after);
+            return treeRow(c);
+          }
           return (
             (c.before?.hash ?? "new") +
             "\n" +
@@ -501,7 +633,9 @@ export class Journal {
         .join("\n");
     return {
       diff,
-      apply: () => this.commit(kind, undefined, undefined, review),
+      paths: changes.map((c) => c.path),
+      apply: () =>
+        this.commit(kind, undefined, undefined, review, false, undefined, guard),
     };
   }
   checkpoint() {
@@ -546,17 +680,20 @@ export class Journal {
           inverse.set(key, { path: c.path, before: c.after, after: c.before });
       }
     }
-    for (const c of inverse.values()) this.check(c.path, c.before);
     const patch = [...inverse.values()]
       .reverse()
       .filter((c) => !same(c.before, c.after));
     const moved = movePaths(transactions);
-    for (const c of patch)
+    for (const c of patch) {
+      if (c.before && c.after && (c.before.directory || c.after.directory))
+        throw Error("Use /undo for directory replacements");
       if ((!c.before || !c.after) && moved.has(c.path)) c.move = true;
+    }
+    for (const c of inverse.values()) this.check(c.path, c.before);
     if (!patch.length) throw Error("Nothing to restore");
     return patch;
   }
-  restoreCheckpoint(id: string) {
+  restoreCheckpoint(id: string, guard?: () => void) {
     const history = this.history();
     const patch = this.inverseSince(history, id);
     checkChanges(this.root, this.fileRules(), patch);
@@ -584,13 +721,15 @@ export class Journal {
       diff,
       paths: patch.map((c) => c.path),
       protected: true,
-      apply: () => this.commit("edit", patch, undefined, review),
+      apply: () =>
+        this.commit("edit", patch, undefined, review, false, undefined, guard),
     };
   }
   diff(path?: string) {
     const h = this.history();
     let result = "";
     const last = new Map<string, Version>();
+    const deleted = new Map<string, Version>();
     for (const tx of [
       ...(h.inherited ?? []),
       ...h.done,
@@ -627,11 +766,13 @@ export class Journal {
           "\n" +
           preview(c.path, this.content(c.before), this.content(c.after));
         last.set(c.path, c.after);
+        if (!c.after && c.before?.tree) deleted.set(c.path, c.before);
         if (result.length > 120000) return result.slice(0, 120000) + "\n…";
       }
     }
     for (const [name, v] of last) {
-      const now = objectAt(this.root, name);
+      // An external replacement at a deleted tree path may also be binary.
+      const now = objectAt(this.root, name, v ?? deleted.get(name));
       if (!same(now.version, v))
         result +=
           "External\n" +

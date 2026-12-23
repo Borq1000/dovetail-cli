@@ -704,6 +704,7 @@ export async function interactive(o: Options) {
         "review",
         "diff",
         "checkpoint",
+        "tree",
         "recover",
         "skills",
         "commands",
@@ -955,11 +956,16 @@ export async function interactive(o: Options) {
   function writer() {
     if (s.readOnly) fail("Read-only session • /fork", 3);
   }
+  function reviewPaths(paths: string[]) {
+    if (paths.some((path) => c.clean(path) !== path))
+      fail("Cannot approve a partially redacted path", 3);
+  }
   // A journal write may wait for another process. Keep the grant from
   // before the preview and recheck it after that wait, just before mutation.
   function historyGuard(signal: AbortSignal) {
     const generation = c.trustVersion;
     const permission = broker.permission;
+    const policy = JSON.stringify(c.fileRules);
     const session = s.id;
     return () => {
       signal.throwIfAborted();
@@ -970,6 +976,7 @@ export async function interactive(o: Options) {
         s.id !== session ||
         s.mode !== "build" ||
         broker.permission !== permission ||
+        JSON.stringify(c.fileRules) !== policy ||
         !["workspace", "ask"].includes(permission)
       )
         fail(
@@ -2610,6 +2617,58 @@ export async function interactive(o: Options) {
         if (latest("workspace.initial")) show(latest("workspace.initial"));
         show(broker.files.diff(arg || undefined) || "Нет правок агента");
         break;
+      case "tree": {
+        trusted();
+        writer();
+        if (!arg) fail("/tree move SOURCE DEST | /tree delete SOURCE");
+        if (
+          s.mode !== "build" ||
+          !["workspace", "ask"].includes(broker.permission)
+        )
+          fail("Use /build and ask or workspace for /tree", 3);
+        const history = historyGuard(signal);
+        const check = () => {
+          history();
+          if (
+            process.env.DOVETAIL_TREE !== "1" ||
+            !tty ||
+            pasted ||
+            c.delegated ||
+            runningGoal ||
+            team.active.size
+          )
+            fail("Use DOVETAIL_TREE=1 in an idle foreground terminal", 3);
+        };
+        check();
+        const patch = broker.files.prepareTree(
+          parseCommand(arg),
+          check,
+          (text) => c.clean(text),
+        );
+        check();
+        const warning = tr(
+          "Исходные байты останутся в локальном журнале. ACL, дополнительные потоки и метки времени не сохраняются.",
+          "The local journal keeps original bytes. ACLs, extra streams and timestamps are not preserved.",
+        );
+        if (!(await approve(patch.diff + "\n" + warning))) break;
+        check();
+        show(
+          await broker.effect(
+            {
+              name: "tree",
+              action: first,
+              paths: patch.paths,
+              binding: patch.binding,
+            },
+            async () => {
+              check();
+              return patch.apply();
+            },
+          ),
+        );
+        refreshEvidence();
+        break;
+      }
       case "recover": {
         trusted();
         writer();
@@ -2619,6 +2678,7 @@ export async function interactive(o: Options) {
           show("Нет незавершённого патча");
           break;
         }
+        reviewPaths(preview.paths.map((item) => item.path));
         show(preview);
         if (
           !["workspace", "ask"].includes(broker.permission) ||
@@ -2635,7 +2695,7 @@ export async function interactive(o: Options) {
         check();
         record("recovery.approved", preview);
         check();
-        const result = broker.files.recover(preview);
+        const result = broker.files.recover(preview, check);
         record("recovery.result", { result });
         show(result);
         if (db.unknown(id).length)
@@ -2674,7 +2734,8 @@ export async function interactive(o: Options) {
           );
           if (ids.size !== 1) fail("Use a unique checkpoint name or ID");
           const target = String([...ids][0]);
-          const patch = broker.files.restoreCheckpoint(target);
+          const patch = broker.files.restoreCheckpoint(target, check);
+          reviewPaths(patch.paths);
           check();
           if (!(await approve(patch.diff))) return;
           check();
@@ -2710,7 +2771,8 @@ export async function interactive(o: Options) {
         )
           fail("/build required", 3);
         const check = historyGuard(signal);
-        const patch = broker.files.prepareHistory(name);
+        const patch = broker.files.prepareHistory(name, check);
+        reviewPaths(patch.paths);
         check();
         if (await approve(name + "\n" + patch.diff)) {
           check();

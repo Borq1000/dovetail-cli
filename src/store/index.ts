@@ -617,7 +617,7 @@ export class Store {
       for (const tx of inherited)
         for (const change of tx.changes) {
           for (const v of [change.before, change.after]) {
-            if (!v) continue;
+            if (!v || v.directory) continue;
             if (typeof v.hash !== "string" || !/^[a-f0-9]{64}$/.test(v.hash))
               throw Error("Invalid snapshot ID");
             hashes.add(v.hash);

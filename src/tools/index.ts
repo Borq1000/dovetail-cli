@@ -32,6 +32,7 @@ import {
   type Recovery,
 } from "./files.js";
 import { git } from "./git.js";
+import { prepareTree } from "./trees.js";
 export { fileTools };
 export type { Prepared };
 
@@ -937,6 +938,25 @@ export class FileTools {
       },
     };
   }
+  prepareTree(
+    argv: readonly string[],
+    guard: () => void,
+    clean: (s: string) => string = redact,
+  ): Prepared {
+    const plan = prepareTree(this.journal, argv, this.fileRules, guard, clean);
+    return {
+      ...plan,
+      apply: () => {
+        const result = plan.apply();
+        for (const path of plan.paths) {
+          this.spans.delete(key(path));
+          this.local.delete(key(path));
+          this.versions.delete(key(path));
+        }
+        return result;
+      },
+    };
+  }
   undo() {
     return this.journal.commit("undo");
   }
@@ -946,8 +966,8 @@ export class FileTools {
   previewHistory(kind: "undo" | "redo") {
     return this.prepareHistory(kind).diff;
   }
-  prepareHistory(kind: "undo" | "redo") {
-    return this.journal.prepareHistory(kind);
+  prepareHistory(kind: "undo" | "redo", guard?: () => void) {
+    return this.journal.prepareHistory(kind, guard);
   }
   checkpoint() {
     return this.journal.checkpoint();
@@ -955,8 +975,8 @@ export class FileTools {
   checkpoints() {
     return this.journal.checkpoints();
   }
-  restoreCheckpoint(id: string): Prepared {
-    const planned = this.journal.restoreCheckpoint(id);
+  restoreCheckpoint(id: string, guard?: () => void): Prepared {
+    const planned = this.journal.restoreCheckpoint(id, guard);
     return {
       ...planned,
       apply: () => {
@@ -972,8 +992,8 @@ export class FileTools {
   hasPending() {
     return !!this.journal.history().pending;
   }
-  recover(expected?: Recovery) {
-    const report = this.journal.recover(expected);
+  recover(expected?: Recovery, guard?: () => void) {
+    const report = this.journal.recover(expected, guard);
     this.versions.clear();
     return report;
   }
