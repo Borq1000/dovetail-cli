@@ -1,3 +1,6 @@
+import { automate, type TeamPlan, type TeamReport } from "./automation.js";
+import { Config } from "./config.js";
+export type { TeamJob, TeamPlan, TeamReport, JobReport } from "./automation.js";
 import { Ajv } from "ajv";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -460,7 +463,57 @@ export class DovetailClient {
   get availableMicros() {
     return this.#available;
   }
+  #teamActive = false;
+  async runTeam(plan: TeamPlan): Promise<TeamReport> {
+    requireValid(
+      !this.#teamActive && !this.#busy.size,
+      "Client already active",
+    );
+    this.#teamActive = true;
+    const signatures = new Map<string, string>();
+    try {
+      return await automate(plan, {
+        available: this.#available,
+        prepare: (options) => {
+          const { root, env } = this.#prepare(options);
+          const config = new Config(this.#home, root);
+          const lease = config.trustVersion;
+          const signature = env.DOVETAIL_EXPECT_PROFILE_SHA256!;
+          const profile = options.profile ?? "demo";
+          requireValid(
+            !signatures.has(profile) || signatures.get(profile) === signature,
+            "Profile changed during scheduling",
+          );
+          signatures.set(profile, signature);
+          return {
+            root,
+            trusted: () => {
+              if (!lease || config.trustVersion !== lease) return false;
+              const p = profileFor(
+                this.#home,
+                options.profile ?? "demo",
+                options.consent,
+                this.#currency,
+              );
+              return (
+                createHash("sha256").update(JSON.stringify(p)).digest("hex") ===
+                signature
+              );
+            },
+          };
+        },
+        exec: (options) =>
+          this.#exec(options, signatures.get(options.profile ?? "demo")),
+      });
+    } finally {
+      this.#teamActive = false;
+    }
+  }
   async exec(options: ExecOptions): Promise<ExecResult> {
+    requireValid(!this.#teamActive, "Team active");
+    return this.#exec(options);
+  }
+  #prepare(options: ExecOptions) {
     const {
       project,
       task,
@@ -552,8 +605,42 @@ export class DovetailClient {
         "--currency",
         this.#currency!,
       );
-      this.#available -= consent.maxMicros;
     }
+    return {
+      root,
+      task,
+      mode,
+      profile,
+      permission,
+      signal,
+      onEvent,
+      consent,
+      args,
+      env,
+    };
+  }
+  async #exec(
+    options: ExecOptions,
+    expectedProfile?: string,
+  ): Promise<ExecResult> {
+    const {
+      root,
+      task,
+      mode,
+      profile,
+      permission,
+      signal,
+      onEvent,
+      consent,
+      args,
+      env,
+    } = this.#prepare(options);
+    if (expectedProfile)
+      requireValid(
+        env.DOVETAIL_EXPECT_PROFILE_SHA256 === expectedProfile,
+        "SDK profile changed",
+      );
+    if (consent) this.#available -= consent.maxMicros;
     this.#busy.add(root);
     try {
       const child = spawn(process.execPath, args, {
