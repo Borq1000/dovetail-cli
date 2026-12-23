@@ -143,6 +143,8 @@ try {
       "--verify-objective",
       "--check",
       "regression:" + command,
+      "--check",
+      `append:${task.testFile}=${Buffer.byteLength(task.visible.trimEnd())}:${sha(task.visible.trimEnd())}`,
       "--json",
       ...(local ? [] : ["--max-cost", String(maxCost), "--currency", "USD"]),
       task.prompt +

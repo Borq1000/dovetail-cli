@@ -2,17 +2,20 @@
 
 Команда | Действие | Action | Возможен запрос
 ---|---|---|---
+`/notify [on\|errors\|off]` | Уведомления о задачах | Task notifications | —
+`/paste-image question` | Изображение Windows с отдельным согласием | Windows clipboard image with explicit consent | →
 `/help [command]` | Справка по командам | Show command help | —
 `/status` | Текущий сеанс и права | Show session and permissions | —
 `/doctor [--probe]` | Диагностика, проба может быть платной | Diagnose setup, probe may cost money | →
 `/exit` | Сохранить сессию и выйти | Save and exit | —
 `/connect [provider]` | Подключить профиль | Configure a profile | —
 `/providers` | Поставщики и профили | List providers and profiles | —
-`/models [provider]` | Каталог моделей | List models | →
+`/models [provider\|favorites]` | Каталог моделей | List models | →
 `/model [profile]` | Выбор профиля и перенос данных | Switch profile and review handoff | —
 `/effort [level]` | Глубина рассуждения | Set reasoning effort | —
-`/profile` | Параметры модели | Show model settings | —
-`/permissions [read-only\|ask\|workspace\|custom]` | Изменить политику | Set permission policy | —
+`/profile [favorite on\|off]` | Параметры модели | Show model settings | —
+`/permissions [read-only\|ask\|accept-edits\|auto\|workspace\|custom]` | Изменить политику | Set permission policy | —
+`/approvals [list\|history\|revoke ID\|all]` | Просмотр и отзыв правил | Inspect and revoke grants | —
 `/trust [on\|off]` | Доверие к папке | Manage directory trust | —
 `/sandbox` | Границы изоляции | Show isolation limits | —
 `/ask [question]` | Консультация | Ask a question | →
@@ -22,6 +25,13 @@
 `/add path[:from-to]` | Вложить файл или строки | Attach file or range | —
 `/image source question` | Отправить один PNG после подтверждения | Send a reviewed PNG once | →
 `/drop [path]` | Убрать вложение | Remove attachment | —
+`/search terms` | Поиск по индексу FTS5 | Find indexed terms | —
+`/semantic terms` | Поиск по связанным понятиям | Search related concepts | —
+`/symbol name` | Объявления в исходном коде | Find declarations | —
+`/references name \| file:line:column` | Ссылки на символ | Find syntax occurrences or binding references | —
+`/definition file:line:column` | Определение символа | Resolve definition | —
+`/document file [key]` | Чтение документа | Inspect a document | —
+`/voice [status\|[ru\|en] [file path.wav]]` | Голосовой черновик с подтверждением | Review a local voice draft | →
 `/context` | Состав и размер запроса | Inspect context and size | —
 `/editor [text]` | Многострочный редактор | Edit a multiline prompt | →
 `/diff [path]` | Сравнить изменения | Inspect changes | —
@@ -34,6 +44,10 @@
 `/review [path]` | Проверить изменения без записи | Review changes read-only | →
 `/stop` | Прервать выполнение | Cancel current action | —
 `/log` | Последние события терминала | Show recent terminal output | —
+`/last` | Последний активный сеанс | Last active session | —
+`/history [text]` | Поиск сообщений | Search messages | —
+`/archive [on\|off]` | Архивирование сеанса | Archive or unarchive | —
+`/rewind SEQ` | Ответвить диалог без правки файлов | Branch conversation, preserve files | —
 `/sessions [query]` | Поиск сеансов | Search sessions | —
 `/resume [id\|--last]` | Вернуться к истории | Resume a session | —
 `/rename name` | Переименовать сеанс | Rename session | —
@@ -42,19 +56,40 @@
 `/clear` | Начать чистую сессию | Start fresh session | —
 `/forget [id\|--project]` | Удалить выбранную историю | Forget selected history | —
 `/export [path]` | Экспорт без секретов | Export redacted history | —
+`/stats [strategy\|profile\|session\|agentId\|taskId\|teamId\|attemptId\|goalId\|role\|day\|month]` | Статистика проекта | Workspace usage breakdown | —
 `/usage` | Расход токенов | Inspect token usage | —
-`/cost [reconcile ID input output [cached reasoning]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
-`/budget [amount currency]` | Лимит расходов | Set spending limit | —
+`/cost [review ID\|reconcile ID input output [cached reasoning]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
+`/budget [amount currency [strict] \| day amount \| month amount]` | Лимит расходов | Set spending limit | —
 `/limits [steps actions minutes]` | Пределы запуска | Set run limits | —
-`/goal [task]` | Долгая задача и критерии | Set goal and criteria | →
-`/tasks [add\|priority\|check\|constraint\|cancel\|start\|next\|done] [ID] [value]` | Цели и доказательства | Inspect goals and evidence | →
+`/goals` | Все цели | List goals | —
+`/todo [add task]` | Открытые задания | Open tasks | →
+`/goal [status\|edit\|pause\|resume\|stop\|approve] [ID] \| -- task` | Долгая задача и критерии | Set goal and criteria | →
+`/tasks [add\|priority\|check\|constraint\|pause\|cancel\|start\|next\|done] [ID] [value]` | Цели и доказательства | Inspect goals and evidence | →
 `/pause` | Приостановить задачу | Pause task | —
 `/continue` | Возобновить работу | Continue task | →
-`/memory [add\|forget] [text]` | Память проекта | Manage project memory | —
-`/skills [name] [args]` | Навыки | Inspect skills | →
+`/memory [help\|list\|add\|save\|edit\|pin\|unpin\|withdraw\|forget] [args]` | Управление памятью и получателями | Manage memory and recipients | —
+`/project [status\|set\|export] [args]` | Статус проекта и экспорт | Project status and export | —
+`/autostatus [on\|off]` | Собирать состояние проекта | Track local project status | —
+`/skills [find\|create\|edit\|run\|assign\|name] [args]` | Навыки | Skills and assignments | →
+`/hooks [enable user\|enable project\|log\|off]` | Правила автоматизации | Automation rules | —
+`/instructions [text\|off]` | Предпочтения текущего профиля | Session preferences | —
+`/workflow [start\|status\|next] [id]` | Рабочие процессы | Reviewed workflows | →
 `/commands [name] [args]` | Шаблоны команд | Browse command templates | →
 `/mcp [action] [server]` | Серверы и инструменты MCP | Manage MCP servers | →
+`/agent ID [pause\|resume\|stop\|log]` | Адресат и управление | Select and control agent | —
+`/mail [ID message]` | Доставка инструкций | Send or inspect queued instructions | —
+`/jobs [list\|lost\|log ID\|stop ID\|input ID]` | Управление процессами | Inspect or stop background processes | —
+`/background [command args...]` | Активные задачи и запуск в Docker | Active tasks or isolated command | —
+`/team [single\|auto\|review\|team] [roster]` | Стратегия делегирования | Delegation strategy | —
+`/board [run\|retry KEY ROLE TEXT\|discard]` | Граф задач | Task graph | —
+`/roster [list\|get\|create\|edit\|clone\|team\|import\|export]` | Специалисты и команды | Specialists and teams | —
 `/agents` | Роли и исполнители | Show roles and agents | —
+`/dashboard` | Панель команды · F6 | Team dashboard · F6 | —
+`/palette` | Палитра команд · Ctrl+P | Command palette · Ctrl+P | —
+`/follow` | Вернуться к текущим событиям | Follow latest activity | —
+`/statusline [fields\|reset]` | Поля строки состояния | Status widgets | —
+`/theme [plain\|dark\|light]` | Цвета вывода | Output colors | —
+`/tell ID message` | Инструкция адресату | Message an agent | —
 `/delegate role task` | Передать задачу исполнителю | Delegate a task | →
 `/route [role profile]` | Настроить маршруты | Configure routes | —
 `/compare profile,profile task` | Сравнить независимые решения | Compare solutions | →

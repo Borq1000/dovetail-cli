@@ -155,10 +155,14 @@ for (const task of selected)
           ...(verifyObjective ? ["--verify-objective"] : []),
           "--check",
           "regression:" + task.command.join(" "),
+          "--check",
+          `append:${task.testFile}=${Buffer.byteLength(task.visible.trimEnd())}:${digest(task.visible.trimEnd())}`,
           "--json",
           ...(cost ? ["--max-cost", cost, "--currency", currency] : []),
           task.prompt +
-            " First reproduce the failure on the unchanged tree. After the fix rerun that exact command until it passes.",
+            " First reproduce the failure on the unchanged tree. After the fix rerun that exact command until it passes. Append your new regression test to " +
+            task.testFile +
+            " and preserve all existing tests.",
         ],
         dir,
         env,

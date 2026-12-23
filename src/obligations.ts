@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { readChecked, safePath } from "./security/index.js";
 import type { Goal, Check } from "./core/index.js";
 
-type ArtifactKind = "file" | "sha256" | "contains" | "maxBytes" | "exists";
+type ArtifactKind =
+  "append" | "file" | "sha256" | "contains" | "maxBytes" | "exists";
 type Criterion =
   | { kind: ArtifactKind; path: string; expected: string }
   | {
@@ -35,6 +36,7 @@ function criterion(input: string): Criterion {
     return { kind, command: arg, expected: "fail then pass" };
   if (kind === "exists") return { kind, path: arg, expected: "exists" };
   if (
+    kind === "append" ||
     kind === "file" ||
     kind === "sha256" ||
     kind === "contains" ||
@@ -52,6 +54,8 @@ function criterion(input: string): Criterion {
     }
     if (!name || (!expected && kind !== "file"))
       throw Error("Missing criterion value");
+    if (kind === "append" && !/^[1-9][0-9]{0,6}:[a-f0-9]{64}$/.test(expected))
+      throw Error("Expected append:path=byteCount:sha256");
     if (kind === "sha256" && !/^[0-9a-f]{64}$/.test(expected))
       throw Error("Expected lowercase SHA256");
     if (
@@ -84,15 +88,20 @@ export function criteria(goal: Contract): Criterion[] {
     );
   // A named test, arbitrary output, or a pre-existing unrelated file cannot
   // establish a free-form requirement. Require a concrete deliverable of
-  // this attempt and an independent procedure for partial text matches.
+  // this attempt and a verification procedure for a general objective.
   const procedure = list.some((c) => "command" in c);
-  let subjective = !list.some(
+  let subjective = !procedure || !list.some(
     (c) =>
       "path" in c &&
       goal.artifacts?.includes(c.path) &&
       (c.kind === "file" ||
         c.kind === "sha256" ||
-        (c.kind === "contains" && procedure)),
+        (c.kind === "contains" && procedure) ||
+        (c.kind === "append" &&
+          list.some((item) => item.kind === "regression") &&
+          goal.artifacts.some(
+            (path) => path !== c.path && !/(?:test|spec)/i.test(path),
+          ))),
   );
   if (artifact) {
     const [, path, value] = artifact;
@@ -168,6 +177,20 @@ export function evaluate(
           throw Error();
         const data = readChecked(safePath(root(), c.path), 4 * 1024 * 1024);
         const digest = sha(data);
+        if (c.kind === "append") {
+          const [count, hash] = c.expected.split(":");
+          if (
+            !goal.artifacts?.includes(c.path) ||
+            sha(data.subarray(0, +count)) !== hash ||
+            data.length <= +count ||
+            !data
+              .subarray(+count)
+              .toString("utf8")
+              .split(/\r?\n/)
+              .some((line) => line.trim() && !/^\s*(#|\/\/|\/\*|\*)/.test(line))
+          )
+            throw Error();
+        }
         if (
           (c.kind === "file" && !data.equals(Buffer.from(c.expected))) ||
           (c.kind === "contains" && !data.includes(Buffer.from(c.expected))) ||

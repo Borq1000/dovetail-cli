@@ -237,3 +237,50 @@ test("G05 a pending effect in any project session suspends manual approval", asy
     "completed",
   );
 });
+
+import { createHash } from "node:crypto";
+test("regression with append requires a preserved prefix, real addition, code change and independent prior failure", (t) => {
+  const { root, artifact } = fixture(t);
+  const prefix = "Контроль";
+  const digest = createHash("sha256").update(prefix).digest("hex");
+  const check = {
+    command: "node --test",
+    summary: "ok",
+    exitCode: 0,
+    revision: "new",
+  };
+  const goal = {
+    objective: "repair",
+    constraints: [],
+    acceptanceChecks: [
+      "append:report.txt=" + Buffer.byteLength(prefix) + ":" + digest,
+      "regression:node --test",
+    ],
+    artifacts: ["report.txt", "app.js"],
+    doneEvidence: [{ ...check, exitCode: 1, revision: "old" }, check],
+  };
+  for (const value of [prefix, prefix + "\n// good", "tampered\ntest()"]) {
+    writeFileSync(artifact, value);
+    assert.ok(evaluate(goal, "new", () => root).missing.length);
+  }
+  writeFileSync(artifact, prefix + "\ntest()");
+  const evidence = evaluate(goal, "new", () => root);
+  assert.equal(evidence.passed.length, 2);
+  assert.equal(evidence.pending.length, 0);
+  assert.ok(
+    evaluate({ ...goal, artifacts: ["report.txt"] }, "new", () => root).pending
+      .length,
+  );
+  assert.ok(
+    evaluate({ ...goal, doneEvidence: [check] }, "new", () => root).missing
+      .length,
+  );
+});
+
+test("G03 compound product goal stays pending after producing a single correctly named file",t=>{
+ const {root,artifact}=fixture(t);
+ writeFileSync(artifact,"created");
+ const verdict=evaluate({objective:"Implement authentication for a new application and create a report",acceptanceChecks:["file:report.txt=created"],constraints:[],artifacts:["report.txt"],doneEvidence:[]},"head",()=>root);
+ assert.equal(verdict.artifacts.length,1);
+ assert.equal(verdict.pending.length,1);
+});

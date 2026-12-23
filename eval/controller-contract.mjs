@@ -97,8 +97,14 @@ try {
     assert.equal(row.candidate, false);
     assert.ok(calls.length >= 1);
     assert.ok(calls.every((c) => !c.privateData));
-    for (const c of calls)
-      assert.deepEqual(c.required, ["regression:node --test public.test.ts"]);
+    for (const c of calls) {
+      assert.equal(c.required.length, 2);
+      assert.equal(c.required[0], "regression:node --test public.test.ts");
+      assert.match(
+        c.required[1],
+        /^append:public\.test\.ts=[1-9]\d*:[a-f0-9]{64}$/,
+      );
+    }
     assert.equal(row.code, 6, JSON.stringify(row));
     result.push({
       name,
