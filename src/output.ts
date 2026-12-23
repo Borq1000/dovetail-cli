@@ -22,6 +22,12 @@ export class Transcript {
     if (rest) this.print(rest);
     this.reset();
   }
+  reject() {
+    this.reset();
+    this.print(
+      "Вызов инструмента отклонён из-за неверных аргументов. Запрошено исправление.",
+    );
+  }
   reset() {
     this.sent = 0;
     this.text = "";

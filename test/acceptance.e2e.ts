@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
+  readdirSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -71,6 +72,27 @@ test("A01 A21 offline startup, no TTY, explicit trust and policy, exit 3 and fin
   json(["--mode", "build", "--permissions", "ask", "fix"], 3);
   json(["--mode", "build", "--permissions", "read-only", "fix"], 3);
   json(["--mode", "plan", "--permissions", "read-only"], 0, "обзор");
+  const capped = json(
+    [
+      "--mode",
+      "plan",
+      "--permissions",
+      "read-only",
+      "--max-cost",
+      "0.25",
+      "--currency",
+      "USD",
+      "review",
+    ],
+    0,
+  );
+  assert.deepEqual(capped.at(-1).data.budget, {
+    maxCost: 0.25,
+    currency: "USD",
+    spentMicros: 0,
+    reservedMicros: 0,
+    remainingMicros: 250000,
+  });
   json(["--mode", "wrong", "hello"], 2);
 });
 test("A02 A16 demo reproduces, repairs and checks with user bytes and Git index preserved, resume works", (t) => {
@@ -145,4 +167,25 @@ test("A13 resume reports a partial patch without rolling back before consent", a
   assert.equal(readFileSync(join(root, "one"), "utf8"), "one2");
   assert.equal(readFileSync(join(root, "two"), "utf8"), "two");
   assert.ok(files.hasPending());
+});
+
+test("ephemeral exec honors preconfigured trust without retaining conversation or patch history", (t) => {
+  const { home, run, json } = project(t);
+  const task = [
+    "--ephemeral",
+    "--profile",
+    "demo",
+    "--mode",
+    "build",
+    "--permissions",
+    "workspace",
+    "fix",
+  ];
+  json(task, 3);
+  assert.equal(run(["trust", "--root", "."]).status, 0);
+  const before = readdirSync(home);
+  json(task, 0);
+  assert.deepEqual(readdirSync(home), before);
+  assert.equal(run(["untrust", "--root", "."]).status, 0);
+  json(task, 3);
 });

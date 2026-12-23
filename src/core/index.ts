@@ -34,6 +34,8 @@ export interface Result {
   paths?: string[];
   check?: Check;
   denied?: boolean;
+  /** Executor assertion. Command ran in a disposable copy and the source revision still matches. */
+  isolatedUnchanged?: boolean;
 }
 export interface Tool {
   name: string;
@@ -121,6 +123,7 @@ function instruction(mode: Mode, tools: Tool[]) {
   return [
     guidance,
     "Invoke native tools directly instead of announcing plans. Continue using tools until verification or a concrete blocker.",
+    "Use required arguments only unless the task needs an override. Omit optional timeouts, environment and hashes by default. For edits with complex escaping prefer replace_lines with a range from read_file.",
     tools.some((t) => t.name === "test")
       ? "For a bug with a known test command, start by calling the test tool with the executable and argv. Otherwise inspect the project and discover checks first."
       : "",
@@ -155,6 +158,18 @@ function registry(tools: Tool[]) {
       if (!c.id || ids.has(c.id)) throw fault(5, "Ambiguous tool call ID");
       ids.add(c.id);
       const valid = validators.get(c.name);
+      if (
+        c.name === "replace_lines" &&
+        calls.some(
+          (other) =>
+            other.name === "read_file" &&
+            other.arguments?.path === c.arguments?.path,
+        )
+      )
+        throw fault(
+          5,
+          "Read the file in a separate turn before replacing lines",
+        );
       if (
         !valid ||
         !c.arguments ||
@@ -259,6 +274,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
   const failures = new Map<string, number>();
   let lastRead: string | undefined;
   let reviewRequested = false;
+  let correcting = false;
+  let corrections = 0;
   const regression =
     o.verifyObjective &&
     o.mode === "build" &&
@@ -278,6 +295,32 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       if (clarification) user(clarification);
       const stepId = randomUUID();
       step++;
+      // Append once to preserve the stable prompt prefix and complete tool pairs.
+      if (
+        step > 1 &&
+        maxSteps - step === 3 &&
+        o.mode === "build" &&
+        o.tools.length
+      )
+        messages.push({
+          role: "user",
+          content:
+            "Runtime reminder: four model turns remain including this one. Prioritize outstanding requirements, repeat required checks after the last edit and reserve a turn for the final report. Avoid unrelated edits. Report any remaining blockers honestly.",
+        });
+      if (
+        step > 1 &&
+        step === maxSteps &&
+        o.mode === "build" &&
+        !requestedEvidence &&
+        !correcting &&
+        !regression?.missing &&
+        !missingChecks(goal).length
+      )
+        messages.push({
+          role: "user",
+          content:
+            "Runtime reminder: final turn. If all requirements have been met, give the final report now. Skip optional inspections. If work remains, identify what is incomplete and why.",
+        });
       const policy = {
         mode: o.mode,
         objective: goal.objective === o.task ? undefined : goal.objective,
@@ -396,7 +439,42 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         calls.some((call) => !request.tools?.some((t) => t.name === call.name))
       )
         throw fault(5, "Call not offered for this turn");
-      validate(calls);
+      try {
+        validate(calls);
+      } catch (error) {
+        // Only a single, complete, known call can be requested again. No output
+        // or arguments from the rejected turn are retained or dispatched.
+        if (
+          calls.length !== 1 ||
+          !calls[0].id ||
+          !calls[0].arguments ||
+          Array.isArray(calls[0].arguments) ||
+          typeof calls[0].arguments !== "object" ||
+          correcting ||
+          corrections >= 2 ||
+          step >= maxSteps
+        )
+          throw error;
+        correcting = true;
+        corrections++;
+        o.emit("tool.rejected", {
+          stepId,
+          name: calls[0].name,
+          reason: "schema",
+          executed: false,
+        });
+        messages.push({
+          role: "system",
+          content:
+            "Your last " +
+            calls[0].name +
+            " call did not satisfy its argument schema and was not executed. Submit a corrected native call using only declared properties. Use {} for a tool without parameters.",
+        });
+        continue;
+      }
+      if (correcting && !calls.length)
+        throw fault(5, "Invalid tool call was not corrected");
+      correcting = false;
       messages.push({
         role: "assistant",
         content,
@@ -455,7 +533,18 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         );
         change("verifying", call.name);
         regression?.observe(call, result);
-        if (result.paths?.length || call.name === "run_process") {
+        if (
+          result.paths?.length ||
+          (!(
+            result.ok &&
+            result.isolatedUnchanged &&
+            call.name === "run_process"
+          ) &&
+            ["run_process", "test", "build", "typecheck", "lint"].includes(
+              call.name,
+            ) &&
+            !result.check)
+        ) {
           for (const path of result.paths ?? []) paths.add(path);
           goal.artifacts = [...paths];
           for (const check of goal.doneEvidence) check.stale = true;

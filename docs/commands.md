@@ -24,7 +24,7 @@
 `/context` | Состав и размер запроса | Inspect context and size | —
 `/editor [text]` | Многострочный редактор | Edit a multiline prompt | →
 `/diff [path]` | Сравнить изменения | Inspect changes | —
-`/checkpoint [name]` | Сохранить точку восстановления | Create a checkpoint | —
+`/checkpoint [name\|list\|restore NAME_OR_ID]` | Сохранить точку восстановления | Create a checkpoint | —
 `/recover` | Проверить незавершённый патч и согласовать восстановление | Inspect and approve interrupted patch recovery | —
 `/undo` | Отменить правку агента | Undo agent edit | —
 `/redo` | Повторить правку | Redo agent edit | —

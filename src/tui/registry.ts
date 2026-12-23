@@ -46,7 +46,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["diff", "[path]", "Сравнить изменения", "Inspect changes"],
   [
     "checkpoint",
-    "[name]",
+    "[name|list|restore NAME_OR_ID]",
     "Сохранить точку восстановления",
     "Create a checkpoint",
   ],

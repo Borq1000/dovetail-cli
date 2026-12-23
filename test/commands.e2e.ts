@@ -170,3 +170,67 @@ test("Queue explicit dispatch, side questions, resume limits and cancellation", 
   assert.match(result, /Task already closed/);
   assert.match(result, /"objective": "修复 скидку"/);
 });
+
+test("A16 named checkpoints, budgets and routes remain explicit after clear", (t) => {
+  const { cli } = workspace(t);
+  const out = cli(
+    ["--plain", "--permissions", "workspace"],
+    [
+      "/budget 0.1 USD",
+      "/checkpoint baseline",
+      "/checkpoint list",
+      "/route editor demo",
+      "/route review demo",
+      "/clear",
+      "/budget",
+      "/agents",
+      "/exit",
+    ],
+  );
+  assert.match(out, /"name": "baseline"/);
+  assert.match(out, /"active": true/);
+  assert.match(out, /Unknown role/);
+  assert.match(out, /"review": "demo"/);
+  assert.match(out, /"routes": \{\}/);
+  assert.ok((out.match(/"remainingMicros": 100000/g) || []).length >= 2, out);
+});
+
+test("A16/A18 a rejected /resume preserves the active session and CLI spending cap", (t) => {
+  const { cli, root } = workspace(t);
+  const old = cli([
+    "exec",
+    "--permissions",
+    "read-only",
+    "--json",
+    "--max-cost",
+    "50",
+    "--currency",
+    "EUR",
+    "Other session",
+  ]);
+  const { sessionId } = JSON.parse(old.trim().split("\n").at(-1)!);
+  writeFileSync(join(root, "active.txt"), "selected");
+  const out = cli(
+    ["--plain", "--max-cost", "0", "--currency", "USD"],
+    [
+      "/rename Active",
+      "/add active.txt",
+      "/route review demo",
+      "/resume " + sessionId,
+      "/budget",
+      "/context",
+      "/agents",
+      "/status",
+      "/exit",
+    ],
+  );
+  const [, after] = out.split("Conflicting budget currencies");
+  assert.ok(after, out);
+  assert.match(after, /"name": "Active"/);
+  assert.match(after, /"attachments": \[\s*"active\.txt"/);
+  assert.match(after, /"review": "demo"/);
+  assert.match(after, /"currency": "USD"/);
+  assert.match(after, /"remainingMicros": 0/);
+  assert.ok(!after.includes(sessionId));
+  assert.doesNotMatch(after, /"EUR"|Other session/);
+});

@@ -335,3 +335,25 @@ test(
     );
   },
 );
+
+test("Responses enforces closed empty argument sets without requiring optional fields", async () => {
+  const { prepare } = await import("../src/providers/protocol.js");
+  const { fileTools } = await import("../src/tools/schema.js");
+  for (const provider of ["openai", "custom"]) {
+    const { body } = prepare(
+      { ...presets.openai, provider },
+      { ...req, tools: fileTools, toolChoice: "required" },
+    );
+    const wire = JSON.parse(JSON.stringify(body));
+    assert.equal(
+      wire.tool_choice,
+      provider === "openai" ? "required" : undefined,
+    );
+    assert.deepEqual(
+      wire.tools
+        .filter((t: { strict: boolean }) => t.strict)
+        .map((t: { name: string }) => t.name),
+      provider === "openai" ? ["git_status", "git_log"] : [],
+    );
+  }
+});

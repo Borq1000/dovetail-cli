@@ -1,7 +1,7 @@
 {
   "kind": "fixture validation only",
   "node": "v24.24.0",
-  "time": "2026-12-22T23:38:57.467Z",
+  "time": "2026-12-23T00:28:01.456Z",
   "observations": [
     {
       "id": "py-import",
@@ -11,7 +11,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 1508
+      "durationMs": 538
     },
     {
       "id": "py-pricing",
@@ -21,7 +21,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 506
+      "durationMs": 451
     },
     {
       "id": "py-batch",
@@ -31,7 +31,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 385
+      "durationMs": 416
     },
     {
       "id": "py-cache",
@@ -41,7 +41,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 360
+      "durationMs": 321
     },
     {
       "id": "ts-label",
@@ -51,7 +51,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 713
+      "durationMs": 745
     },
     {
       "id": "ts-stock",
@@ -61,7 +61,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 733
+      "durationMs": 587
     },
     {
       "id": "ts-sort",
@@ -71,7 +71,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 671
+      "durationMs": 751
     },
     {
       "id": "ts-pager",
@@ -81,7 +81,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 779
+      "durationMs": 599
     },
     {
       "id": "go-prefix",
@@ -91,7 +91,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 3785
+      "durationMs": 36923
     },
     {
       "id": "go-tax",
@@ -101,7 +101,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 3886
+      "durationMs": 5043
     },
     {
       "id": "go-filter",
@@ -111,7 +111,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 5463
+      "durationMs": 4792
     },
     {
       "id": "go-shifts",
@@ -121,10 +121,7 @@
         "visible": 1,
         "external": 1
       },
-      "durationMs": 3938
+      "durationMs": 4993
     }
-  ],
-  "platform": "Windows x64",
-  "python": "3.11.9",
-  "go": "1.27.5"
+  ]
 }

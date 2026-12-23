@@ -26,6 +26,14 @@ import { type Call } from "./providers/index.js";
 import { Store } from "./store/index.js";
 import { Config, fail, hash } from "./config.js";
 export type Approval = (detail: string, scope?: string) => Promise<boolean>;
+export type Registration = {
+  tool: Tool;
+  effect: Effect;
+  policy: { mode: Mode; permission: Permission };
+  timeoutMs: number;
+  maxOutputChars: number;
+  handle(call: Call, signal: AbortSignal, waiting: () => void): Promise<Result>;
+};
 export type Extension = {
   tools: Tool[];
   call: (call: Call, signal: AbortSignal) => Promise<string>;
@@ -61,6 +69,57 @@ export class Broker {
         );
     }
     return tools;
+  }
+  registry(mode: Mode, demo: boolean): Registration[] {
+    return this.tools(mode, demo).map((tool) => {
+      const { name } = tool;
+      const file = fileTools.find((t) => t.name === name);
+      const effect: Effect =
+        name === "move_file" || name === "delete_file"
+          ? "protected"
+          : file
+            ? file.effect
+            : name === demoTool.name
+              ? "read"
+              : name === httpTool.name
+                ? "network"
+                : processToolNames.some((n) => n === name)
+                  ? "process"
+                  : "external";
+      // Include startup and cleanup in the outer deadline. The executor also
+      // applies narrower limits to network I/O and the actual child process.
+      const timeoutMs = effect === "process" ? 720000 : 120000;
+      const maxOutputChars = 64000;
+      const policy = { mode, permission: this.permission };
+      return {
+        tool,
+        effect,
+        timeoutMs,
+        maxOutputChars,
+        policy,
+        handle: async (call, signal, waiting) => {
+          if (call.name !== name || this.permission !== policy.permission)
+            fail("Tool registration changed", 3);
+          const bounded = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(timeoutMs),
+          ]);
+          const result = await this.execute(
+            call,
+            policy.mode,
+            bounded,
+            waiting,
+          );
+          if (result.content.length <= maxOutputChars) return result;
+          const marker = "\n[truncated]";
+          return {
+            ...result,
+            content:
+              result.content.slice(0, maxOutputChars - marker.length) + marker,
+          };
+        },
+      };
+    });
   }
   async effect<T>(
     args: unknown,
@@ -135,10 +194,12 @@ export class Broker {
     if (action?.effect === "read" || name === "demo_test") {
       if (!(await check("read"))) return denied;
       if (name === "read_file") {
-        const value = JSON.parse(files.read(name, a));
-        const scoped = rules(config.root, [String(a.path)]);
-        if (scoped) value.untrustedRules = scoped;
-        return { ok: true, content: config.clean(JSON.stringify(value)) };
+        const content = files.read(name, a, {
+          callId: call.id,
+          clean: (text) => config.clean(text),
+          untrustedRules: rules(config.root, [String(a.path)]),
+        });
+        return { ok: true, content };
       }
       if (name === "demo_test") {
         const result = demoTest((path) => files.read("read_file", { path }));
@@ -257,10 +318,12 @@ export class Broker {
           const command = [spec.executable, ...spec.argv].join(" ");
           const ok = r.code === 0 && !r.cancelled && !r.timedOut;
           const valid = suite(spec, r.stdout + "\n" + r.stderr, ok);
-          const stable = valid && before === revision(config.root);
+          const unchanged = before === revision(config.root);
+          const stable = valid && unchanged;
           return {
             ok,
             content,
+            isolatedUnchanged: sandbox.available && unchanged,
             check: stable
               ? {
                   command,

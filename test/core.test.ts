@@ -437,3 +437,133 @@ test("Objective audit requires a real test edit for explicit test imperatives", 
     0,
   );
 });
+
+test("a single complete schema mismatch can be corrected without executing rejected arguments", async () => {
+  const bad = [call("bad", "test", { unexpected: "hidden_marker" }), done];
+  const repaired = setup([bad, [call("fixed"), done], ready]);
+  assert.equal((await repaired.run()).code, 0);
+  assert.deepEqual(repaired.executed, ["test"]);
+  assert.equal(
+    repaired.events.filter((e) => e.type === "tool.rejected").length,
+    1,
+  );
+  assert.doesNotMatch(JSON.stringify(repaired.requests), /hidden_marker/);
+  const blocked = setup([bad, bad, [call("third"), done]]);
+  assert.equal((await blocked.run()).code, 5);
+  assert.deepEqual(blocked.executed, []);
+  assert.equal(blocked.requests.length, 2);
+});
+
+test("A19 disposable diagnostics preserve verification only for a matching revision", async () => {
+  for (const isolatedUnchanged of [false, true]) {
+    const runner = setup(
+      [[call("test"), done], [call("diag", "run_process"), done], ready, ready],
+      {
+        tools: ["test", "run_process"].map((name) => ({ ...demoTool, name })),
+        async execute(c) {
+          return c.name === "test"
+            ? checked()
+            : { ok: true, content: "diagnostic", isolatedUnchanged };
+        },
+        currentRevision: () => "v1",
+      },
+    );
+    const result = await runner.run();
+    assert.equal(result.code, isolatedUnchanged ? 0 : 6);
+  }
+  const changed = setup(
+    [[call("test"), done], [call("diag", "run_process"), done], ready, ready],
+    {
+      tools: ["test", "run_process"].map((name) => ({ ...demoTool, name })),
+      async execute(c) {
+        return c.name === "test"
+          ? checked()
+          : { ok: true, content: "diagnostic", isolatedUnchanged: true };
+      },
+      currentRevision: () => "v2",
+    },
+  );
+  assert.equal((await changed.run()).code, 6);
+});
+
+test("turn reminder follows complete tool pairs, appears once and never relaxes checks", async () => {
+  const runner = setup([[call("s1"), done], [call("s2"), done], ready, ready], {
+    goal: { runLimits: { maxSteps: 5 } },
+    execute: async () => checked(1),
+  });
+  assert.equal((await runner.run()).code, 6);
+  for (const [i, request] of runner.requests.entries()) {
+    const hints = request.messages.filter((m) =>
+      m.content.includes("four model turns remain"),
+    );
+    assert.equal(hints.length, i === 0 ? 0 : 1);
+    if (i)
+      assert.equal(
+        request.messages[request.messages.indexOf(hints[0]) - 1].role,
+        "tool",
+      );
+  }
+});
+
+test("last turn prioritizes reporting only after verification, still checks the current tree", async () => {
+  for (const [result, revision, code, remind] of [
+    [0, "v1", 0, true],
+    [0, "v2", 6, true],
+    [1, "v1", 6, false],
+  ] as const) {
+    const runner = setup([[call("c"), done], ready], {
+      goal: { runLimits: { maxSteps: 2 } },
+      execute: async () => checked(result),
+      currentRevision: () => revision,
+    });
+    assert.equal((await runner.run()).code, code);
+    assert.equal(
+      runner.requests[1].messages.at(-1)?.content.includes("final turn"),
+      remind,
+    );
+  }
+});
+
+test("A19 failed isolated command without a receipt invalidates old checks", async () => {
+  for (const name of ["test", "run_process", "build", "lint", "typecheck"]) {
+    const runner = setup(
+      [[call("first"), done], [call("next", name), done], ready],
+      {
+        goal: { runLimits: { maxSteps: 3 } },
+        tools: Array.from(new Set(["test", name])).map((name) => ({
+          ...demoTool,
+          name,
+        })),
+        async execute(c) {
+          return c.id === "first"
+            ? checked()
+            : { ok: false, content: "failed", isolatedUnchanged: true };
+        },
+      },
+    );
+    assert.equal((await runner.run()).code, 6);
+    assert.doesNotMatch(
+      runner.requests[2].messages.at(-1)!.content,
+      /final turn/,
+    );
+  }
+});
+test("A12 cannot read and overwrite lines before observing the result", async () => {
+  const runner = setup(
+    [
+      [
+        call("read", "read_file", { path: "src.ts" }),
+        call("write", "replace_lines", {
+          path: "src.ts",
+          start: 1,
+          end: 1,
+          content: "new",
+        }),
+        done,
+      ],
+    ],
+    { tools: fileTools },
+  );
+  assert.equal((await runner.run()).code, 5);
+  assert.deepEqual(runner.executed, []);
+});

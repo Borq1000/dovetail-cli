@@ -66,13 +66,20 @@ export async function run(o: Run) {
     fail("Invalid egress policy");
   const adapter = p ? createAdapter(p) : undefined;
   const available =
-    p && capabilities(p).tools === "no" ? [] : broker.tools(mode, !p);
+    p && capabilities(p).tools === "no" ? [] : broker.registry(mode, !p);
   // A cross-file batch needs a separate decision. Unattended writers can propose
   // individual, version-checked edits without requesting an unavailable prompt.
-  const tools =
+  const registrations =
     p && send && broker.permission === "workspace"
-      ? available.filter((t) => t.name !== "apply_patch")
+      ? available.filter(
+          (t) =>
+            !["apply_patch", "move_file", "delete_file"].includes(t.tool.name),
+        )
       : available;
+  const tools = registrations.map((entry) => entry.tool);
+  const handlers = new Map(
+    registrations.map((entry) => [entry.tool.name, entry.handle]),
+  );
   const reservations = new Map<string, string>();
   const recipient = p ? p.baseURL + " • " + p.model : "demo";
   if (broker.files.hasPending())
@@ -186,7 +193,7 @@ export async function run(o: Run) {
       }
       signal.throwIfAborted();
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
-      bindCredential(config.home, p);
+      bindCredential(config.credentialHome, p);
       const reservation = db.reserve(
         id,
         profileId,
@@ -199,6 +206,7 @@ export async function run(o: Run) {
       );
       reservations.set(stepId, reservation);
       emit("request.reserved", { recipient, stepId, size });
+      broker.files.confirmReads(clean.messages);
       return clean;
     },
     settle(stepId, usage, timing, completed, rejected) {
@@ -231,7 +239,9 @@ export async function run(o: Run) {
     },
     async execute(call, signal, waiting) {
       try {
-        return await broker.execute(call, mode, signal, waiting);
+        const handle = handlers.get(call.name);
+        if (!handle) fail("Unregistered tool", 3);
+        return await handle(call, signal, waiting);
       } catch (error) {
         if (broker.db.unknown(broker.id).length) throw error;
         return { ok: false, content: config.clean(String(error)) };

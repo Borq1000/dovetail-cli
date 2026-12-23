@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { Ajv } from "ajv";
+import { createPrivateStateDir } from "./security/acl.js";
 import { join, resolve, dirname, relative, isAbsolute, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -47,7 +49,7 @@ export function stateDir(root: string, temporary: boolean) {
       "Dovetail",
     );
   const path = temporary
-    ? fs.mkdtempSync(join(tmpdir(), "dovetail-"))
+    ? join(tmpdir(), "dovetail-" + randomUUID())
     : resolve(base);
   let ancestor = path;
   while (!fs.existsSync(ancestor) && ancestor !== dirname(ancestor))
@@ -59,14 +61,37 @@ export function stateDir(root: string, temporary: boolean) {
   for (const rel of [relative(root, target), relative(target, root)])
     if (!(rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)))
       fail("Separate workspace and DOVETAIL_HOME");
-  fs.mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(target)) {
+    fs.mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    // A racing creator has not proved ownership or directory permissions.
+    // Propagate collisions even for a persistent home.
+    createPrivateStateDir(target);
+  } else if (temporary) fail("Temporary directory collision");
+  if (fs.realpathSync.native(path) !== target) fail("State directory changed");
   const real = fs.realpathSync.native(path),
     rel = relative(root, real);
+  if (process.platform !== "win32") {
+    const state = fs.lstatSync(real);
+    if (
+      !state.isDirectory() ||
+      state.uid !== process.getuid?.() ||
+      (state.mode & 0o077) !== 0
+    )
+      fail("Use a private state directory owned by this user with mode 0700");
+  }
   if (!(rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)))
     fail("DOVETAIL_HOME must be outside workspace");
   process.env.DOVETAIL_HOME = real;
   return real;
 }
+const validateSettings = new Ajv({ ownProperties: true }).compile(
+  JSON.parse(
+    fs.readFileSync(
+      new URL("../../schemas/settings.json", import.meta.url),
+      "utf8",
+    ),
+  ),
+);
 export class Config {
   profiles: Profiles | undefined;
   path: string;
@@ -79,14 +104,29 @@ export class Config {
   constructor(
     public home: string,
     public root: string,
+    public credentialHome: string = home,
   ) {
     this.path = join(home, "profiles.json");
     this.trustFile = join(home, "trust-" + hash(root) + ".json");
     this.settings = read(join(home, "settings.json"), {});
+    if (!validateSettings(this.settings))
+      fail(
+        "Invalid settings.json at " +
+          (validateSettings.errors?.[0]?.instancePath || "/"),
+      );
     if (fs.existsSync(this.path))
       this.profiles = parseProfiles(read(this.path, null));
   }
-  get trusted() {
+  private parent?: Config;
+  inheritConfiguration(parent: Config) {
+    this.parent = parent;
+    this.profiles = parent.profiles;
+    this.settings = parent.settings;
+    this.credentialHome = parent.credentialHome;
+  }
+  get trusted(): boolean {
+    if (this.parent && !fs.existsSync(this.trustFile))
+      return this.parent.trusted;
     const stat = fs.statSync(this.root, { bigint: true });
     return (
       read(this.trustFile, "") ===

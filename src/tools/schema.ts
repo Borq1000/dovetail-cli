@@ -91,7 +91,10 @@ export const fileTools: FileTool[] = [
     { path: directory, query },
     ["query"],
   ),
-  read("git_status", "Show changed files under workspace"),
+  read(
+    "git_status",
+    "Show changed files under workspace. No parameters. Use {}.",
+  ),
   read("git_diff", "Show worktree changes relative to HEAD", { path }),
   read("git_log", "Recent commits under workspace"),
   read(
@@ -105,6 +108,12 @@ export const fileTools: FileTool[] = [
     "After read_file, change one exact unique old substring to a DIFFERENT new value. Omit hash to use the last read version.",
     edit,
     required,
+  ),
+  write(
+    "replace_lines",
+    "Replace complete lines (inclusive) shown by read_file in a previous turn. Read again if folded, truncated or redacted. Omit hash by default. Supply replacement lines without a trailing newline.",
+    { path, hash, start, end: start, content: { ...content, minLength: 1 } },
+    ["path", "start", "end", "content"],
   ),
   write(
     "apply_patch",

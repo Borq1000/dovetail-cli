@@ -1,3 +1,4 @@
+import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
 import { bindCredential } from "./providers/binding.js";
@@ -187,6 +188,7 @@ export async function interactive(o: Options) {
       ui.refresh();
     }
     if (type === "message.assistant") output.finish(String(data.content));
+    if (type === "tool.rejected") output.reject();
     if (type === "tool.result")
       show(
         (data.ok ? "✓ " : "× ") +
@@ -226,6 +228,9 @@ export async function interactive(o: Options) {
   function profile() {
     return c.profile(s.profile);
   }
+  function showBudget() {
+    return db.budgetStatus(s.id, budget);
+  }
   function status() {
     show({
       root,
@@ -236,16 +241,27 @@ export async function interactive(o: Options) {
       permission: broker.permission,
       isolation,
       limits,
-      budget,
+      budget: showBudget(),
       unknown: db.unknown(s.id),
     });
   }
   async function reset(next: Session) {
+    // Interactive /resume catches errors and keeps reading commands. Reject an
+    // incompatible account before replacing any part of the active session.
+    let nextBudget = db.budget(next.id) || o.budget;
+    if (o.budget && nextBudget) {
+      if (o.budget.currency !== nextBudget.currency) {
+        if (s.id !== next.id && !next.readOnly) db.release(next.id);
+        fail("Conflicting budget currencies", 4);
+      }
+      if (o.budget.maxCost < nextBudget.maxCost) nextBudget = o.budget;
+    }
     await mcp?.close();
     mcp = undefined;
     if (s.id !== next.id) db.release(s.id);
     ui.clearHistory();
     s = next;
+    budget = nextBudget;
     approvals.clear();
     attached.clear();
     steering.length = 0;
@@ -258,12 +274,6 @@ export async function interactive(o: Options) {
       broker.permission === "workspace" ? "ask" : broker.permission,
     );
     limits = { ...(latest("limits") || o.limits), ...o.overrides };
-    budget = db.budget(s.id) || o.budget;
-    if (o.budget && budget) {
-      if (o.budget.currency !== budget.currency)
-        fail("Conflicting budget currencies", 4);
-      if (o.budget.maxCost < budget.maxCost) budget = o.budget;
-    }
     if (canRead()) {
       const pending = broker.files.inspectRecovery();
       if (pending)
@@ -443,7 +453,7 @@ export async function interactive(o: Options) {
       return;
     }
     show({ recipient: p.baseURL });
-    bindCredential(home, p);
+    bindCredential(c.credentialHome, p);
     show({
       models: await createAdapter(p).listModels(signal),
       time: new Date().toISOString(),
@@ -466,7 +476,7 @@ export async function interactive(o: Options) {
         ))
       )
         fail("Probe requires explicit consent", 3);
-      bindCredential(home, p);
+      bindCredential(c.credentialHome, p);
       const result = await meteredProbe(db, s.id, s.profile, p, signal, budget);
       record("probe", { ...result });
       show(result);
@@ -520,7 +530,7 @@ export async function interactive(o: Options) {
       checks: out.checks,
       next: out.next,
       usage: db.usage(s.id),
-      budget,
+      budget: showBudget(),
     });
     return out;
   }
@@ -625,6 +635,13 @@ export async function interactive(o: Options) {
         break;
       case "status":
         status();
+        if (canRead()) {
+          try {
+            show(broker.files.gitSummary());
+          } catch {
+            show("Git недоступен или отключён политикой");
+          }
+        }
         break;
       case "doctor":
         await doctor(arg === "--probe", signal);
@@ -771,12 +788,60 @@ export async function interactive(o: Options) {
           show("Проверьте /status. Сверьте результат операции в /continue.");
         break;
       }
-      case "checkpoint":
+      case "checkpoint": {
         trusted();
         writer();
-        record("checkpoint", { name: arg, id: broker.files.checkpoint() });
-        show("✓ " + arg);
+        const points = db
+          .events(id)
+          .filter((e) => e.type === "checkpoint")
+          .map((e) => e.data);
+        if (first === "list") {
+          const active = broker.files.checkpoints();
+          show(
+            points.map((point) => ({
+              ...point,
+              active: active.includes(point.id),
+            })),
+          );
+          break;
+        }
+        if (first === "restore") {
+          if (!rest) fail("/checkpoint restore NAME or ID");
+          if (
+            !["workspace", "ask"].includes(broker.permission) ||
+            s.mode !== "build"
+          )
+            fail("/build required", 3);
+          const ids = new Set(
+            points
+              .filter((p) => p.id === rest || p.name === rest)
+              .map((p) => p.id),
+          );
+          if (ids.size !== 1) fail("Use a unique checkpoint name or ID");
+          const target = String([...ids][0]);
+          const patch = broker.files.restoreCheckpoint(target);
+          if (!(await approve(patch.diff))) return;
+          signal.throwIfAborted();
+          trusted();
+          show(
+            await broker.effect(
+              {
+                name: "restore",
+                target,
+                paths: patch.paths,
+                hash: hash(patch.diff),
+              },
+              async () => patch.apply(),
+            ),
+          );
+          refreshEvidence();
+          break;
+        }
+        const point = { name: arg, id: broker.files.checkpoint() };
+        record("checkpoint", point);
+        show(point);
         break;
+      }
       case "undo":
       case "redo":
         trusted();
@@ -831,8 +896,7 @@ export async function interactive(o: Options) {
         show(db.compact(id, arg));
         break;
       case "clear": {
-        const next = db.create(s.profile);
-        if (budget) db.append(next.id, "budget", budget);
+        const next = db.clearSession(id, s.profile);
         db.append(next.id, "limits", limits);
         await reset(next);
         break;
@@ -948,10 +1012,26 @@ export async function interactive(o: Options) {
           )
             fail("/budget 2 EUR");
           const newBudget = { maxCost: Number(first), currency: rest };
+          const current = db.budget(id);
+          if (current && current.currency !== rest && db.usage(id).calls)
+            fail("Cannot mix currencies with prior charges", 4);
+          if (
+            o.budget &&
+            (o.budget.currency !== rest || cap(newBudget) > cap(o.budget))
+          )
+            fail("Cannot exceed the command-line budget", 4);
+          if (
+            current &&
+            cap(newBudget) > cap(current) &&
+            !(await approve(
+              fmt({ current, newBudget, scope: "All linked sessions" }),
+            ))
+          )
+            return;
           record("budget", newBudget);
           budget = newBudget;
         }
-        show(budget || "No monetary limit");
+        show(showBudget() || "No monetary limit");
         break;
       case "limits":
         if (arg) {
@@ -1129,8 +1209,13 @@ export async function interactive(o: Options) {
       case "agents":
       case "route":
         if (name === "route" && arg) {
-          c.profile(rest);
-          routes.set(first, rest);
+          if (!["plan", "research", "build", "review"].includes(first))
+            fail("Unknown role");
+          if (rest === "off") routes.delete(first);
+          else {
+            c.profile(rest);
+            routes.set(first, rest);
+          }
         }
         show({
           roles: ["plan", "research", "build", "review"],
@@ -1156,6 +1241,11 @@ export async function interactive(o: Options) {
     trusted();
     writer();
     if (!text) fail("Worker task required");
+    if (
+      kind === "delegate" &&
+      !["plan", "research", "build", "review"].includes(role)
+    )
+      fail("Unknown role");
     const profiles =
       kind === "compare" ? role.split(",") : [routes.get(role) || s.profile];
     const mode: Mode =
@@ -1202,7 +1292,11 @@ export async function interactive(o: Options) {
         signal,
         async run(path, id) {
           const { Store } = await import("./store/index.js");
-          const child = new Config(home, path);
+          const child = new Config(home, path, c.credentialHome);
+          // Ephemeral profiles live in memory. Share the effective redaction
+          // configuration without inheriting trust for a different root.
+          child.profiles = c.profiles;
+          child.settings = c.settings;
           child.trust(true);
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
@@ -1347,13 +1441,7 @@ export async function interactive(o: Options) {
       broker.permission === "custom" && !canRead() ? [] : discover(root);
     if (found.length) show(found);
     if (o.cmd === "resume") await reset(s);
-    if (canRead()) {
-      try {
-        show(broker.files.gitSummary());
-      } catch {
-        show("Без Git");
-      }
-    }
+    if (canRead()) show("Сводка Git • /status");
     await ui.run(async (line, signal) => {
       try {
         return await dispatch(line, signal);

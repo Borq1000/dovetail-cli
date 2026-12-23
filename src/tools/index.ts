@@ -42,8 +42,25 @@ const limit = 32000;
 const cap = (s: string) =>
   s.length > limit ? s.slice(0, limit) + "\n… truncated" : s;
 
+type ModelRead = {
+  callId: string;
+  clean: (text: string) => string;
+  untrustedRules?: string;
+};
+
 export class FileTools {
   private journal: Journal;
+  private spans = new Map<
+    string,
+    {
+      hash: string;
+      start: number;
+      end: number;
+      callId: string;
+      digest: string;
+      visible: boolean;
+    }
+  >();
   private versions = new Map<string, Version>();
   constructor(
     readonly root: string,
@@ -52,7 +69,7 @@ export class FileTools {
   ) {
     this.journal = new Journal(root, stateDir, sessionId);
   }
-  read(name: string, args: Args): string {
+  read(name: string, args: Args, model?: ModelRead): string {
     check(name, args, "read");
     if (name.startsWith("git_")) return cap(git(this.root, name, args));
     const path = normalize(this.root, String(args.path || "."));
@@ -60,21 +77,73 @@ export class FileTools {
       const { text, version } = current(this.root, path);
       if (!version) throw Error("File not found");
       this.versions.set(key(path), version);
-      const lines = text.replace(/^\uFEFF/, "").split("\n");
+      const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+      const terminalNewline = lines.length > 1 && lines.at(-1) === "";
+      if (terminalNewline) lines.pop();
       const start = Number(args.start ?? 1),
         end = Math.min(Number(args.end ?? lines.length), lines.length);
       if (start > end) throw Error("Invalid range");
-      const content = lines.slice(start - 1, end).join("\n");
-      return JSON.stringify({
+      const content =
+        lines.slice(start - 1, end).join("\n") +
+        (terminalNewline && end === lines.length ? "\n" : "");
+      // Mask profile credentials before JSON escaping can change their spelling.
+      const clean = model ? model.clean(content) : redact(content);
+      const truncated = content.length > limit || clean.length > limit;
+      const result = JSON.stringify({
         path: redact(path),
         hash: version.hash,
         start,
         end,
-        content: cap(redact(content)),
-        truncated: content.length > limit,
+        content: cap(clean),
+        truncated,
+        untrustedRules: model?.untrustedRules || undefined,
       });
+      if (!model) return result;
+      this.spans.delete(key(path));
+      const filtered = model.clean(result);
+      if (!truncated && clean === content && filtered === result) {
+        this.spans.set(key(path), {
+          hash: version.hash,
+          start,
+          end,
+          callId: model.callId,
+          digest: sha(result),
+          visible: false,
+        });
+      }
+      return filtered;
     }
     return scan(this.root, name, args);
+  }
+  // The core can clip an encoded result or fold it to a short excerpt. Only
+  // authorize the exact observation still present in the outbound request.
+  confirmReads(messages: { role: string; callId?: string; content: string }[]) {
+    if (!this.spans.size) return;
+    const results = new Map<string, string>();
+    for (const message of messages)
+      if (message.role === "tool" && message.callId)
+        results.set(message.callId, message.content);
+    for (const [path, span] of this.spans) {
+      const text = results.get(span.callId);
+      if (text) {
+        try {
+          const value = JSON.parse(text);
+          if (
+            value?.untrusted === true &&
+            value.ok === true &&
+            !value.folded &&
+            typeof value.content === "string" &&
+            sha(value.content) === span.digest
+          ) {
+            span.visible = true;
+            continue;
+          }
+        } catch {
+          // An unreadable envelope cannot prove visibility.
+        }
+      }
+      this.spans.delete(path);
+    }
   }
   search(name: string, args: Args, signal: AbortSignal) {
     if (name !== "complete") check(name, args, "read");
@@ -192,7 +261,35 @@ export class FileTools {
         changes.set(key(to), { path: to, before: null, after: version });
       }
       let after: Version = null;
-      if (name === "replace_text" || name === "apply_patch") {
+      if (name === "replace_lines") {
+        const span = this.spans.get(id);
+        const start = Number(arg.start),
+          end = Number(arg.end);
+        if (
+          !span?.visible ||
+          span.hash !== version.hash ||
+          start < span.start ||
+          end > span.end ||
+          end < start
+        )
+          throw Error(
+            "Read a smaller, complete unredacted range in a previous turn before replacing lines",
+          );
+        const eol = text.includes("\r\n") ? "\r\n" : "\n";
+        const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+        const lines = text.slice(bom.length).split("\n");
+        const replacement = String(arg.content)
+          .replace(/\r?\n$/, "")
+          .replace(/\r?\n/g, eol);
+        if (
+          !replacement.trim() ||
+          (end === lines.length && lines.at(-1) === "")
+        )
+          throw Error("Select nonempty lines, excluding the terminal newline");
+        const terminator = lines[end - 1].endsWith("\r") ? "\r" : "";
+        lines.splice(start - 1, end - start + 1, replacement + terminator);
+        after = remember(bom + lines.join("\n"), version.mode);
+      } else if (name === "replace_text" || name === "apply_patch") {
         const base = prior?.after ? blobs.get(prior.after.hash)! : text;
         const eol = base.includes("\r\n") ? "\r\n" : "\n";
         const old = String(arg.old).replace(/\r?\n/g, eol);
@@ -300,6 +397,20 @@ export class FileTools {
   }
   checkpoint() {
     return this.journal.checkpoint();
+  }
+  checkpoints() {
+    return this.journal.checkpoints();
+  }
+  restoreCheckpoint(id: string): Prepared {
+    const planned = this.journal.restoreCheckpoint(id);
+    return {
+      ...planned,
+      apply: () => {
+        const result = planned.apply();
+        this.versions.clear();
+        return result;
+      },
+    };
   }
   inspectRecovery() {
     return this.journal.inspectRecovery();

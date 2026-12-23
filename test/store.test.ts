@@ -544,3 +544,59 @@ test("v2 migration links old forks to existing charges without duplicating them"
     updated.close();
   }
 });
+
+test("A16/A18 clear does not refund spending or carry prior conversation", () => {
+  const db = new Store(process.cwd(), ":memory:");
+  try {
+    const old = db.create("demo");
+    db.append(old.id, "message.user", { content: "private user note" });
+    db.append(old.id, "budget", { currency: "USD", maxCost: 0.000002 });
+    const rate = { currency: "USD", input: 1, output: 1 };
+    const key = db.reserve(old.id, "demo", { input: 1, output: 1 }, rate);
+    db.settle(key, { input: 1, output: 1 });
+    const fresh = db.clearSession(old.id, "demo");
+    assert.equal(db.context(fresh.id), "");
+    assert.equal(db.usage(fresh.id).byCurrency.USD.spentMicros, 2);
+    assert.throws(
+      () => db.reserve(fresh.id, "demo", { input: 1, output: 1 }, rate),
+      /budget/i,
+    );
+    db.forget(old.id);
+    assert.equal(db.usage(fresh.id).byCurrency.USD.spentMicros, 2);
+  } finally {
+    db.close();
+  }
+});
+
+test("A18 conflicting linked budget currencies do not show spendable credit", (t) => {
+  const { root, home } = fixture(t);
+  const a = new Store(root, home);
+  const b = new Store(root, home);
+  try {
+    const { id } = a.create("worker");
+    const branch = b.fork(id);
+    const local = { maxCost: 5, currency: "USD" };
+    for (const maxCost of [1, 50]) {
+      a.append(id, "budget", { maxCost, currency: "EUR" });
+      const state = b.budgetStatus(branch.id, local);
+      assert.equal(state?.currency, "EUR");
+      assert.equal(state?.remainingMicros, null);
+      assert.equal(state?.conflictingCurrency, "USD");
+      assert.throws(
+        () =>
+          b.reserve(
+            branch.id,
+            "worker",
+            { input: 1, output: 1 },
+            undefined,
+            local,
+          ),
+        /currency/,
+      );
+      assert.equal(b.usage(id).calls, 0);
+    }
+  } finally {
+    b.close();
+    a.close();
+  }
+});

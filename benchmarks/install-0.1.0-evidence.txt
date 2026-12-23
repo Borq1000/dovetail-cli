@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-23",
+  "windows": {
+    "scenario": "A24",
+    "node": "v24.24.0",
+    "platform": "win32",
+    "archive": "dovetail-code-0.1.0.tgz",
+    "bytes": 267829,
+    "sha256": "b3666c99b638e76e4ddb01a3e386665017612f4d25d9762d4bcc8e0a705c8db4",
+    "checks": [
+      1,
+      0
+    ],
+    "events": 78,
+    "install": "pass",
+    "migration": "pass",
+    "uninstall": "pass"
+  },
+  "sameArchiveLinux": {
+    "sha256": "b3666c99b638e76e4ddb01a3e386665017612f4d25d9762d4bcc8e0a705c8db4",
+    "image": "node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f",
+    "install": "pass",
+    "demoChecks": [
+      1,
+      0
+    ],
+    "events": 79,
+    "budgetRemainingMicros": 250000,
+    "mixedCurrencyRemaining": null
+  }
+}

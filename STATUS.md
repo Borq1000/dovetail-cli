@@ -4,6 +4,13 @@
 
 Для продолжения см. [план](ROADMAP.md), [проверки](TEST_REPORT.md) и [ограничения](KNOWN_ISSUES.md). Обновлять docs/evidence.json и запускать node docs/matrix.mjs. Состояния verified, simulated, blocked и pending относятся к указанным проверкам. Дата, среда, команды и следующие действия — в TEST_REPORT.md и ROADMAP.md. Номер указывает на полный текст условия, включая все части абзаца.
 
+## Основная цель
+
+| ТЗ | Требование | Статус и проверка |
+|---|---|---|
+| [L5](mds/task.md#L5) | **Рабочая команда** — dovetail. **Основная среда** — Windows, PowerShell и встроенный терминал VS Code. **Результат** — устанавливаемый терминальный агент с с… | verified • A01, A02, A23, A24. Windows PowerShell, VS Code, npm, автономный цикл и установка |
+| [L7](mds/task.md#L7) | **Главное требование** — пользователь может заменить модель и продолжить задачу в том же терминале. История, права, расходы и проверка результата находятся под … | simulated • A03, A04, A25, handoff.e2e. Нужна проверка перехода между реальными поставщиками |
+
 ### Поручение исполнителю
 
 | ТЗ | Требование | Статус и проверка |
@@ -31,8 +38,8 @@
 |---|---|---|
 | [L54](mds/task.md#L54) | Определи фактический корень репозитория и worktree. Вне Git предложи текущую папку. Для монорепозитория позволь сузить область посредством --root. Покажи, что… | verified • config, extensions, acceptance.e2e, terminal.windows.py |
 | [L55](mds/task.md#L55) | До доверия каталогу не запускай скрипты, плагины, MCP и команды из проекта. Покажи список обнаруженных правил. Предложи локальную демонстрацию без ключей, подкл… | verified • config, extensions, acceptance.e2e, terminal.windows.py |
-| [L56](mds/task.md#L56) | Подключение проходит в три шага — провайдер, секрет через защищённый ввод или ссылка на переменную окружения, модель. Для локального сервера запроси адрес. По у… | pending • interactive, profiles.json, binding.test. Нужна живая проверка ключей и моделей |
-| [L57](mds/task.md#L57) | Покажи реальный статус профиля, режим работы, права, границы изоляции и рабочую папку. Открой редактор запроса. При повторном запуске не показывай мастер, если … | pending • interactive, profiles.json, binding.test. Нужна живая проверка ключей и моделей |
+| [L56](mds/task.md#L56) | Подключение проходит в три шага — провайдер, секрет через защищённый ввод или ссылка на переменную окружения, модель. Для локального сервера запроси адрес. По у… | pending • interactive, binding.test, docs/openai-live.json. Не весь путь настройки испытан на реальных аккаунтах |
+| [L57](mds/task.md#L57) | Покажи реальный статус профиля, режим работы, права, границы изоляции и рабочую папку. Открой редактор запроса. При повторном запуске не показывай мастер, если … | pending • interactive, binding.test, docs/openai-live.json. Не весь путь настройки испытан на реальных аккаунтах |
 
 ### Управление
 
@@ -50,8 +57,8 @@
 |---|---|---|
 | [L69](mds/task.md#L69) | Команды исполняются локальным диспетчером. Модель не может прислать управляющую команду в тексте ответа. Команды, которые вызывают модель или сетевой сервис, от… | verified • tui.test, docs/commands.md, commands.e2e. Отдельные аргументы см. README |
 | [L73](mds/task.md#L73) | `/help`, `/status`, `/doctor`, `/exit` · Команды, диагностика без секретов, корректный выход · M0 ·  | verified • tui.test, docs/commands.md, commands.e2e. Отдельные аргументы см. README |
-| [L74](mds/task.md#L74) | `/connect`, `/providers`, `/models`, `/model [профиль]` · Настройка ключа, каталог, выбор профиля и безопасный перенос · M1 ·  | pending • interactive, profiles.json, binding.test. Нужна живая проверка ключей и моделей |
-| [L75](mds/task.md#L75) | `/effort [уровень]`, `/profile` · Показываются только допустимые возможности выбранной модели · M1 ·  | pending • interactive, profiles.json, binding.test. Нужна живая проверка ключей и моделей |
+| [L74](mds/task.md#L74) | `/connect`, `/providers`, `/models`, `/model [профиль]` · Настройка ключа, каталог, выбор профиля и безопасный перенос · M1 ·  | pending • interactive, binding.test, docs/openai-live.json. Не весь путь настройки испытан на реальных аккаунтах |
+| [L75](mds/task.md#L75) | `/effort [уровень]`, `/profile` · Показываются только допустимые возможности выбранной модели · M1 ·  | pending • interactive, binding.test, docs/openai-live.json. Не весь путь настройки испытан на реальных аккаунтах |
 | [L76](mds/task.md#L76) | `/permissions [режим]`, `/trust`, `/sandbox` · Просмотр, изменение и отзыв прав с объяснением границ · M2 ·  | verified • policy.e2e, gateway.e2e, commands.e2e, security.test |
 | [L77](mds/task.md#L77) | `/ask`, `/plan [задача]`, `/build` · Консультация, анализ с чтением, реализация с проверкой · M2 ·  | verified • policy.e2e, gateway.e2e, commands.e2e, security.test |
 | [L78](mds/task.md#L78) | `/init`, `/add`, `/drop`, `/context`, `/editor` · Предпросмотр правил, вложения, состав запроса и его размер · M2 ·  | verified • commands.e2e, extensions.test, store.test, terminal.windows.py |
@@ -62,7 +69,7 @@
 | [L83](mds/task.md#L83) | `/usage`, `/cost`, `/budget`, `/limits` · Фактические токены, расчёт стоимости, остатки и пределы · M3 ·  | verified • store.test, queue.test, handoff.e2e, commands.e2e |
 | [L84](mds/task.md#L84) | `/goal`, `/tasks`, `/pause`, `/continue` · Длительная задача, критерии, остановка и продолжение · M3 ·  | verified • store.test, queue.test, handoff.e2e, commands.e2e |
 | [L85](mds/task.md#L85) | `/memory`, `/skills`, `/commands`, `/mcp` · Управление проектными знаниями, шаблонами и внешними инструментами · M4 ·  | verified • extensions.test, mcp.test, chrome.test. docs/mcp.md |
-| [L86](mds/task.md#L86) | `/agents`, `/delegate`, `/route`, `/compare` · Роли, маршруты и сравнение независимых решений · M4 ·  | pending • parallel.test, store.test. Нужен полный сравнительный прогон с независимым ревью |
+| [L86](mds/task.md#L86) | `/agents`, `/delegate`, `/route`, `/compare` · Роли, маршруты и сравнение независимых решений · M4 ·  | verified • workers.e2e, parallel.test, docs/openai-live.json, серия k. Два автора, конфликт, выбор, проверка и отдельное ревью |
 | [L88](mds/task.md#L88) | У каждой команды определены аргументы, выход, поведение при отказе и ошибки. Неизвестная команда предлагает ближайшие варианты. // передаёт буквальный слэш ка… | verified • tui.test, docs/commands.md, commands.e2e. Отдельные аргументы см. README |
 
 ### Внешний CLI и автоматизация
@@ -76,7 +83,7 @@
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
 | [L107](mds/task.md#L107) | **Предлагаемое решение** — TypeScript в строгом режиме, Node.js 24 как базовый runtime, npm workspaces, внутренние адаптеры и SQLite. Решение проверяется на цел… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
-| [L122](mds/task.md#L122) | Ядро не зависит от React, TUI, конкретного SDK и файловых API. Оно получает порты через конструктор. Реестр инструментов содержит описание, схему входа, класс э… | pending • core, broker, runner. Не все метаданные лимитов есть в реестре |
+| [L122](mds/task.md#L122) | Ядро не зависит от React, TUI, конкретного SDK и файловых API. Оно получает порты через конструктор. Реестр инструментов содержит описание, схему входа, класс э… | verified • Broker.registry, runner, regression.test. Контроль имени, режима, эффекта, предела вывода, времени и привязка обработчика |
 | [L126](mds/task.md#L126) | `apps/cli`, `packages/tui` · Аргументы, терминал, ввод, согласования, JSONL, локализация RU/EN ·  | verified • см. ARCHITECTURE. Внутренние модули одного пакета |
 | [L127](mds/task.md#L127) | `packages/core` · Состояния, цикл, цели, задачи, отмена, события ·  | verified • см. ARCHITECTURE. Внутренние модули одного пакета |
 | [L128](mds/task.md#L128) | `packages/providers` · Транспорт, каталоги, протоколы, нормализация, возможности ·  | verified • см. ARCHITECTURE. Внутренние модули одного пакета |
@@ -90,24 +97,24 @@
 
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
-| [L137](mds/task.md#L137) | [Pi](https://github.com/earendil-works/pi) и [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) — первый кандидат для унификации API. [pi-tui](… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
-| [L138](mds/task.md#L138) | [OpenCode SDK](https://opencode.ai/docs/build/sdk/) — сравнить в небольшом эксперименте на том же сценарии. Выбрать встроенный движок только если все действия м… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
-| [L139](mds/task.md#L139) | [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk), [ripgrep](https://github.com/BurntSushi/ripgrep), [Tree-sitter](https://github.com… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
-| [L140](mds/task.md#L140) | На M0 зафиксировать версии, лицензии и транзитивные зависимости. Для [Pi](https://github.com/earendil-works/pi/blob/main/LICENSE) и [OpenCode](https://github.co… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
+| [L137](mds/task.md#L137) | Pi и pi-ai — первый кандидат для унификации API. pi-tui — кандидат для терминального редактора. Проверить реальные имена пакетов, поддержку Windows, частичную п… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
+| [L138](mds/task.md#L138) | OpenCode SDK — сравнить в небольшом эксперименте на том же сценарии. Выбрать встроенный движок только если все действия можно пропустить через собственную полит… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
+| [L139](mds/task.md#L139) | MCP TypeScript SDK, ripgrep, Tree-sitter — кандидаты для клиентов инструментов, быстрого поиска и инкрементального индекса. Базовый текстовый поиск работает при… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
+| [L140](mds/task.md#L140) | На M0 зафиксировать версии, лицензии и транзитивные зависимости. Для Pi и OpenCode проверить MIT и включить применимые уведомления в поставку. Чужие ключи, брен… | verified • docs/adr/001-runtime.md, experiment.mjs, THIRD_PARTY_NOTICES |
 
 ## 4. Модели и протоколы
 
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
 | [L144](mds/task.md#L144) | Профиль объединяет идентификатор, адрес API с путём, источник ключа, протокол, точный ID модели, параметры запроса, область доверия и тариф. Одна модель у двух … | verified • schemas/profiles.json, providers.test, binding.test, docs/profiles.example.json |
-| [L148](mds/task.md#L148) | Hetzner GLM · https://inference.hetzner.com/v1, Chat Completions · zai-org/GLM-5.3, возможен zai-org/GLM-5.3-Flash. Уровни low/high/max. Проверить досту… | simulated • providers.test, live.e2e. Бюджет для живого API отсутствует |
-| [L149](mds/task.md#L149) | Mistral · https://api.mistral.ai/v1, Chat Completions · Например, devstral-latest, если доступен. Учесть capabilities, текстовые блоки и несколько tool call… | simulated • providers.test, live.e2e. Бюджет для живого API отсутствует |
-| [L150](mds/task.md#L150) | OpenAI · `https://api.openai.com/v1`, Responses · Выбор доступной модели с function calling. Chat Completions — отдельный профиль совместимости ·  | simulated • providers.test, live.e2e. Бюджет для живого API отсутствует |
-| [L151](mds/task.md#L151) | Z.ai напрямую · `https://api.z.ai/api/paas/v4`, Chat Completions · `glm-5.3` при наличии. Настройки потока инструментов проверять отдельно ·  | simulated • providers.test, live.e2e. Бюджет для живого API отсутствует |
-| [L152](mds/task.md#L152) | Ollama · `http://127.0.0.1:11434`, нативный Chat, дополнительно `/v1` · Установленные модели, реальное окно загруженной модели, поддержка tools ·  | blocked • NDJSON проверен, отдельный прогон A26 |
+| [L148](mds/task.md#L148) | Hetzner GLM · https://inference.hetzner.com/v1, Chat Completions · zai-org/GLM-5.3, возможен zai-org/GLM-5.3-Flash. Уровни low/high/max. Проверить досту… | simulated • providers.test. Нужен ключ и бюджет этого поставщика |
+| [L149](mds/task.md#L149) | Mistral · https://api.mistral.ai/v1, Chat Completions · Например, devstral-latest, если доступен. Учесть capabilities, текстовые блоки и несколько tool call… | simulated • providers.test. Нужен ключ и бюджет этого поставщика |
+| [L150](mds/task.md#L150) | OpenAI · `https://api.openai.com/v1`, Responses · Выбор доступной модели с function calling. Chat Completions — отдельный профиль совместимости ·  | verified • Responses, gpt-5.4-mini, docs/openai-live.json. Chat Completions проверен локально |
+| [L151](mds/task.md#L151) | Z.ai напрямую · `https://api.z.ai/api/paas/v4`, Chat Completions · `glm-5.3` при наличии. Настройки потока инструментов проверять отдельно ·  | simulated • providers.test. Нужен ключ и бюджет этого поставщика |
+| [L152](mds/task.md#L152) | Ollama · `http://127.0.0.1:11434`, нативный Chat, дополнительно `/v1` · Установленные модели, реальное окно загруженной модели, поддержка tools ·  | verified • docs/linux.md, Ollama 0.40.25, сеть отключена, nonce и CLI |
 | [L153](mds/task.md#L153) | Пользовательский сервер · Явный baseURL, Chat Completions или другой реализованный протокол · Переопределения возможностей и параметров. Неизвестный протокол … | verified • providers.test, gateway.e2e, локальная llama.cpp, docs/eval.md |
-| [L155](mds/task.md#L155) | M1 обязательно закрывает Hetzner, Mistral, OpenAI и пользовательский совместимый сервер. M4 добавляет нативную Ollama и прямой Z.ai. Следующими подключаются Ant… | simulated • providers.test, live.e2e. Бюджет для живого API отсутствует |
-| [L181](mds/task.md#L181) | Различай text.delta, tool.delta, tool.complete, usage, completed, cancelled и error. Внешние ID переводятся в собственные стабильные ID. Неоднозна… | simulated • providers.test, gateway.e2e. Реальные облачные ответы не проверены |
+| [L155](mds/task.md#L155) | M1 обязательно закрывает Hetzner, Mistral, OpenAI и пользовательский совместимый сервер. M4 добавляет нативную Ollama и прямой Z.ai. Следующими подключаются Ant… | simulated • контрактные проверки всех профилей, OpenAI Responses и Ollama проверены отдельно |
+| [L181](mds/task.md#L181) | Различай text.delta, tool.delta, tool.complete, usage, completed, cancelled и error. Внешние ID переводятся в собственные стабильные ID. Неоднозна… | simulated • providers.test, gateway.e2e. Для OpenAI есть docs/openai-live.json |
 | [L183](mds/task.md#L183) | **Пример пользовательского файла профилей для версии 1.0** | verified • schemas/profiles.json, providers.test, binding.test, docs/profiles.example.json |
 | [L209](mds/task.md#L209) | Подготовить JSON Schema, миграции и примеры ещё для OpenAI, Ollama и пользовательского сервера. При неизвестном поле выдавать путь ошибки. Приоритет значений — … | verified • schemas/profiles.json, providers.test, binding.test, docs/profiles.example.json |
 
@@ -115,10 +122,10 @@
 
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
-| [L213](mds/task.md#L213) | Каталог моделей кэшируется с отметкой времени. Разрешить ручной ID, если провайдер не поддерживает каталог. Поддержку определять по сочетанию адреса, модели, ве… | simulated • providers.test, gateway.e2e. Реальные облачные ответы не проверены |
-| [L214](mds/task.md#L214) | /doctor --probe запускается явно. Покажи, что возможна оплата. Не посылай файлы проекта. Дай тестовой модели безопасный локальный инструмент echo_nonce со с… | simulated • providers.test, live.e2e. Бюджет для живого API отсутствует |
-| [L215](mds/task.md#L215) | Поток SSE разбирай с учётом разбиения UTF-8, нескольких событий в буфере, аргументов по частям и перемежающихся вызовов. Исполняй только после однозначного заве… | simulated • providers.test, gateway.e2e. Реальные облачные ответы не проверены |
-| [L216](mds/task.md#L216) | OpenAI Responses использует function_call_output и call_id. Сохраняй порядок требуемых исходных элементов в нативном продолжении, в том числе непрозрачных з… | simulated • providers.test, gateway.e2e. Реальные облачные ответы не проверены |
+| [L213](mds/task.md#L213) | Каталог моделей кэшируется с отметкой времени. Разрешить ручной ID, если провайдер не поддерживает каталог. Поддержку определять по сочетанию адреса, модели, ве… | simulated • providers.test, gateway.e2e. Для OpenAI есть docs/openai-live.json |
+| [L214](mds/task.md#L214) | /doctor --probe запускается явно. Покажи, что возможна оплата. Не посылай файлы проекта. Дай тестовой модели безопасный локальный инструмент echo_nonce со с… | simulated • контрактные проверки всех профилей, OpenAI Responses и Ollama проверены отдельно |
+| [L215](mds/task.md#L215) | Поток SSE разбирай с учётом разбиения UTF-8, нескольких событий в буфере, аргументов по частям и перемежающихся вызовов. Исполняй только после однозначного заве… | simulated • providers.test, gateway.e2e. Для OpenAI есть docs/openai-live.json |
+| [L216](mds/task.md#L216) | OpenAI Responses использует function_call_output и call_id. Сохраняй порядок требуемых исходных элементов в нативном продолжении, в том числе непрозрачных з… | simulated • providers.test, gateway.e2e. Для OpenAI есть docs/openai-live.json |
 | [L217](mds/task.md#L217) | Смена профиля разрешена на завершённом шаге. Если есть вызов без результата — дождись завершения или зафиксируй отмену. Варианты передачи — пустой контекст, отр… | simulated • handoff.e2e, binding.test, providers.test. Локальный HTTP |
 | [L218](mds/task.md#L218) | Смена на меньшее окно сначала рассчитывает размер нового запроса. При переполнении предложи выбрать данные или сжать историю. Профиль меняется атомарно после со… | simulated • handoff.e2e, binding.test, providers.test. Локальный HTTP |
 
@@ -127,13 +134,13 @@
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
 | [L222](mds/task.md#L222) | **Состояния** — idle → planning → generating → validating → awaiting_approval → executing → verifying. Далее допускаются следующий шаг, paused, completed,… | verified • core.test, gateway.e2e, regression.test, commands.e2e |
-| [L224](mds/task.md#L224) | Зафиксируй задачу, ограничения, критерии приёмки, состояние Git и доступные проверки. Простые вопросы получают прямой ответ. Для изменения кода выбери минимальн… | pending • core.test, queue.test, docs/eval.md. Проверить полноту исправлений реальной моделью |
+| [L224](mds/task.md#L224) | Зафиксируй задачу, ограничения, критерии приёмки, состояние Git и доступные проверки. Простые вопросы получают прямой ответ. Для изменения кода выбери минимальн… | pending • core.test, docs/openai-runs.json. Автоматический контроль покрытия ограничен, см. KNOWN_ISSUES |
 | [L225](mds/task.md#L225) | Построй контекст из актуальных фрагментов. Перед вызовом проверь лимиты, разрешённого получателя и схему. Зарезервируй ресурсы и выдай идентификатор шага. | verified • core.test, gateway.e2e, regression.test, commands.e2e |
 | [L226](mds/task.md#L226) | Получи ответ. Если модель просит инструменты, проверь каждый аргумент, права и состояние файлов. Параллельное чтение допустимо для независимых операций. Записи … | verified • core.test, gateway.e2e, regression.test, commands.e2e |
-| [L227](mds/task.md#L227) | Для исправления дефекта воспроизведи падение, если это возможно. Затем внеси минимальный патч и повтори проверку. Для новой функции добавь тест наблюдаемого рез… | pending • core.test, queue.test, docs/eval.md. Проверить полноту исправлений реальной моделью |
+| [L227](mds/task.md#L227) | Для исправления дефекта воспроизведи падение, если это возможно. Затем внеси минимальный патч и повтори проверку. Для новой функции добавь тест наблюдаемого рез… | pending • core.test, docs/openai-runs.json. Автоматический контроль покрытия ограничен, см. KNOWN_ISSUES |
 | [L228](mds/task.md#L228) | Если запрос завершён без доказательств, обязательных для цели, проверь недостающие условия. Если проверка недоступна, назови конкретное препятствие. completed… | verified • core.test, gateway.e2e, regression.test, commands.e2e |
-| [L229](mds/task.md#L229) | По окончании покажи изменения, риски, результаты проверок, остаток бюджета и доступные действия. При отмене сохрани уже применённые правки и покажи /diff. При… | pending • core.test, queue.test, docs/eval.md. Проверить полноту исправлений реальной моделью |
-| [L231](mds/task.md#L231) | **Долгая работа.** /goal создаёт объект с objective, constraints, acceptanceChecks, plan, artifacts, runLimits, doneEvidence. Критерии доступны для редактир… | pending • core.test, queue.test, docs/eval.md. Проверить полноту исправлений реальной моделью |
+| [L229](mds/task.md#L229) | По окончании покажи изменения, риски, результаты проверок, остаток бюджета и доступные действия. При отмене сохрани уже применённые правки и покажи /diff. При… | pending • core, acceptance.e2e, run.finished и /budget. Проверять полноту описания рисков и итоговый ответ при исчерпании лимита |
+| [L231](mds/task.md#L231) | **Долгая работа.** /goal создаёт объект с objective, constraints, acceptanceChecks, plan, artifacts, runLimits, doneEvidence. Критерии доступны для редактир… | pending • core.test, docs/openai-runs.json. Автоматический контроль покрытия ограничен, см. KNOWN_ISSUES |
 
 ### Локальные инструменты
 
@@ -155,10 +162,10 @@
 | [L253](mds/task.md#L253) | `read-only` · Разрешённые пути · Запрещены · Отключено · Отключена ·  | verified • security.test, policy.e2e, Docker Desktop, docs/terminal.md |
 | [L254](mds/task.md#L254) | `ask`, по умолчанию · После доверия проекту · Предпросмотр патча и вопрос · Подтверждение точной команды · По запросу ·  | verified • security.test, policy.e2e, Docker Desktop, docs/terminal.md |
 | [L255](mds/task.md#L255) | workspace · Разрешённые пути · Автоматически, кроме защищённых операций · Автоматически внутри подтверждённой песочницы в заданных пределах · Закрыта по умолч… | verified • security.test, policy.e2e, Docker Desktop, docs/terminal.md |
-| [L256](mds/task.md#L256) | `custom` · По правилам · По правилам · По правилам и возможностям ОС · По получателям и правилам ·  | pending • custom, разовый и точный временный допуски. Нужна расширенная проверка всех сочетаний |
+| [L256](mds/task.md#L256) | `custom` · По правилам · По правилам · По правилам и возможностям ОС · По получателям и правилам ·  | verified • security.test, 480 комбинаций custom, binding.test, schemas/settings.json, policy.e2e |
 | [L258](mds/task.md#L258) | Разрешение на выбранный API рассматривается отдельно от сети дочерних процессов. Разрешённая запись в проект не разрешает передачу всего проекта. Локальный адре… | pending • привязка получателя и Docker. Сервер модели требует отдельной сетевой изоляции |
 | [L259](mds/task.md#L259) | Порядок принятия решения — обязательные запреты, реальные возможности изоляции, доверие, режим задачи, пользовательская политика, точный временный допуск. Более… | verified • security.test, policy.e2e, Docker Desktop, docs/terminal.md |
-| [L260](mds/task.md#L260) | Вопрос показывает действие, адресата, точные аргументы, каталог, сеть, объём, diff и причину. Выбор — однократно, до конца задачи для узкого шаблона, отказ, изм… | pending • custom, разовый и точный временный допуски. Нужна расширенная проверка всех сочетаний |
+| [L260](mds/task.md#L260) | Вопрос показывает действие, адресата, точные аргументы, каталог, сеть, объём, diff и причину. Выбор — однократно, до конца задачи для узкого шаблона, отказ, изм… | pending • custom, разовый и точный временный допуски. Требуется сквозная проверка отзыва при всех переходах |
 | [L261](mds/task.md#L261) | Перед чтением, изменением и запуском проверяй канонические пути и все промежуточные каталоги. Учитывай junction, symlink, hardlink, UNC, пути устройств, альтерн… | pending • security.test. Границы host и гонок описаны в SECURITY.md |
 | [L262](mds/task.md#L262) | Прямой запуск с массивом аргументов предпочтителен. Shell-строка, PowerShell-скрипт, тест, сборка, установка пакетов и запуск MCP могут исполнять произвольный к… | pending • security.test. Границы host и гонок описаны в SECURITY.md |
 | [L263](mds/task.md#L263) | Для Windows реализуй и проверь изолированный backend, например отдельную ограниченную среду с контролируемым монтированием либо нативное ограничение доступа с п… | verified • security.test, policy.e2e, Docker Desktop, docs/terminal.md |
@@ -177,7 +184,7 @@
 | [L274](mds/task.md#L274) | workspace, session · Канонический корень, worktree, ID, родитель, профиль, время, режим, версия схемы. Смена пути требует явной привязки ·  | verified • store.test, scripts/package-test.mjs, SQLite v3 |
 | [L275](mds/task.md#L275) | event, turn · Уникальная пара sessionId + seq, тип, время, причинный ID, очищенная полезная нагрузка ·  | verified • store.test, scripts/package-test.mjs, SQLite v3 |
 | [L276](mds/task.md#L276) | operation · ID, аргументы без секретов, решение, старт, результат, статус, хеши до и после ·  | pending • tools.test, regression.test, store.test. Для неизвестных внешних эффектов нужна ручная сверка |
-| [L277](mds/task.md#L277) | checkpoint, artifact · Базовая версия, обратный патч, содержимое, область доступа, срок хранения и ссылки ·  | pending • tools.test, regression.test, store.test. Для неизвестных внешних эффектов нужна ручная сверка |
+| [L277](mds/task.md#L277) | checkpoint, artifact · Базовая версия, обратный патч, содержимое, область доступа, срок хранения и ссылки ·  | verified • tools.test, store.test. Именованные точки, откат, снимки веток, очистка при удалении |
 | [L278](mds/task.md#L278) | summary, memory · Диапазон событий, цель, ограничения, источники, версия, область видимости ·  | verified • store.test, scripts/package-test.mjs, SQLite v3 |
 | [L279](mds/task.md#L279) | goal, task, reservation · Критерии, состояние, шаги, родитель, использование, незакрытые резервы, дедлайн ·  | verified • store.test, scripts/package-test.mjs, SQLite v3 |
 | [L281](mds/task.md#L281) | Перед эффектом сохрани намерение и решение, затем started, после выполнения — результат. Сбой между последними записями даёт unknown. Для файлов сравни исхо… | pending • tools.test, regression.test, store.test. Для неизвестных внешних эффектов нужна ручная сверка |
@@ -206,12 +213,12 @@
 
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
-| [L304](mds/task.md#L304) | **Учёт.** Для каждого обращения сохраняй модель, провайдера, время до первого ответа, длительность, входные, выходные и кэшированные токены, источник и версию т… | pending • store.test, docs/eval.md. Нет гарантии точности при пропуске usage |
+| [L304](mds/task.md#L304) | **Учёт.** Для каждого обращения сохраняй модель, провайдера, время до первого ответа, длительность, входные, выходные и кэшированные токены, источник и версию т… | pending • store.test, providers.ledger.test, /cost reconcile, TEST_REPORT. При пропуске usage нужна сверка |
 | [L306](mds/task.md#L306) | **Пример приёмки расчёта.** Тестовый тариф за миллион токенов — 2 EUR за обычный ввод, 0,5 EUR за чтение из кэша, 8 EUR за вывод. Ввод 10 000, из них 4 000 кэши… | verified • store.test, целые микросуммы, общий предел, неизвестная цена |
 | [L308](mds/task.md#L308) | **Ограничение.** В транзакции до запроса резервируй консервативную верхнюю оценку по входу и ограниченному выводу. После ответа освобождай разницу. Для неизвест… | verified • store.test, целые микросуммы, общий предел, неизвестная цена |
-| [L310](mds/task.md#L310) | **Роли.** Пользователь может выбрать одну модель на всё или настроить маршруты для планирования, поиска, реализации и ревью. Параллельная работа включается явно… | pending • parallel.test, store.test. Нужен полный сравнительный прогон с независимым ревью |
+| [L310](mds/task.md#L310) | **Роли.** Пользователь может выбрать одну модель на всё или настроить маршруты для планирования, поиска, реализации и ревью. Параллельная работа включается явно… | verified • workers.e2e, parallel.test, docs/openai-live.json, серия k. Два автора, конфликт, выбор, проверка и отдельное ревью |
 | [L312](mds/task.md#L312) | **Практический пример для Voice Studio.** Исследователь изучает код обработки аудио, разработчик исправляет ошибку в преобразовании частоты дискретизации, ревью… | pending • пример Voice Studio не выполнялся на пользовательских данных |
-| [L314](mds/task.md#L314) | **Сравнение моделей.** /compare запускает одинаковую задачу с одним исходным состоянием в независимых деревьях. До старта покажи каждого получателя и суммарны… | pending • parallel.test, store.test. Нужен полный сравнительный прогон с независимым ревью |
+| [L314](mds/task.md#L314) | **Сравнение моделей.** /compare запускает одинаковую задачу с одним исходным состоянием в независимых деревьях. До старта покажи каждого получателя и суммарны… | verified • workers.e2e, parallel.test, docs/openai-live.json, серия k. Два автора, конфликт, выбор, проверка и отдельное ревью |
 | [L316](mds/task.md#L316) | **Расширения.** Поддержи AGENTS.md с областью по каталогам, пользовательские и проектные SKILL.md, параметры команд и версионируемые манифесты. При коллизии… | verified • extensions.test, mcp.test, chrome.test. docs/mcp.md |
 | [L318](mds/task.md#L318) | **MCP.** Регистрируй серверы явно. Нужны stdio и Streamable HTTP, просмотр инструментов, объём доступа, повторное подключение, тайм-аут, отмена и отключение. Сх… | verified • extensions.test, mcp.test, chrome.test. docs/mcp.md |
 
@@ -223,7 +230,7 @@
 | [L325](mds/task.md#L325) | M1 · Провайдеры · Профили, каталог, streaming, отмена, проверка инструментов, передача между моделями · Для каждого обязательного адаптера проходит контрактный … | simulated • A03–A08, A25. npm test и npm run test:e2e |
 | [L326](mds/task.md#L326) | M2 · Работа с кодом · TUI, контекст файлов, Git, исполнитель, права, изоляция, тесты, патчи и откат · Корректная работа на грязном дереве, подтверждённая защита… | pending • A09–A13, A17, A20, A23. См. SECURITY.md |
 | [L327](mds/task.md#L327) | M3 · Ежедневная работа · SQLite, сессии, compact, clear, resume, goal, бюджеты, exec и JSONL · Длинная задача переживает рестарт, сжатие и смену модели. Повторн… | pending • A14–A16, A18–A21. Ручная сверка внешних эффектов |
-| [L328](mds/task.md#L328) | M4 · Расширения · Роли, сравнение моделей, MCP, skills, нативная Ollama и прямой Z.ai · Два параллельных автора, конфликт, объединение, независимое ревью и общи… | pending • A22, A26, Chrome MCP. Нужен полный цикл независимых моделей |
+| [L328](mds/task.md#L328) | M4 · Расширения · Роли, сравнение моделей, MCP, skills, нативная Ollama и прямой Z.ai · Два параллельных автора, конфликт, объединение, независимое ревью и общи… | pending • A22 с OpenAI, A26 с Ollama, Chrome MCP. Не проверен прямой Z.ai |
 | [L329](mds/task.md#L329) | M5 · Поставка 1.0 · Установочный пакет, матрица ОС, документация, стабильность, лицензии, отчёт eval · Пакет установлен вне репозитория. Все обязательные провер… | pending • A24, CI, оценки. Условия выпуска не выполнены |
 | [L331](mds/task.md#L331) | Первая полезная поставка — M0–M3. Выпуск 1.0 не маркировать готовым при невыполненных обязательных проверках. По каждому этапу записывай статус verified / simu… | pending • предварительная 0.1.0, публикация отключена |
 
@@ -252,20 +259,20 @@
 | [L355](mds/task.md#L355) | A19 · Тесты отсутствуют либо упали · Итог отражает реальное состояние. Обязательная проверка без доказательства блокирует завершение ·  | verified • core.test, regression.test, gateway.e2e |
 | [L356](mds/task.md#L356) | A20 · Прерывание дерева процессов и повторный ввод · Нет оставшихся процессов, терминал работает, сессия восстанавливается ·  | verified • security.test, policy.e2e, tui.test |
 | [L357](mds/task.md#L357) | A21 · CI без TTY требует подтверждения · Код выхода 3, валидный JSONL и конечное событие. Нет зависания и ANSI ·  | verified • acceptance.e2e, schemas/event.json |
-| [L358](mds/task.md#L358) | A22 · Два агента меняют один участок · Показан конфликт с обеими версиями. После выбора заново запущены проверки ·  | simulated • parallel.test, два worktree, конфликт, проверка |
+| [L358](mds/task.md#L358) | A22 · Два агента меняют один участок · Показан конфликт с обеими версиями. После выбора заново запущены проверки ·  | verified • workers.e2e, parallel.test, docs/openai-live.json, серия k. Два автора, конфликт, выбор, проверка и отдельное ревью |
 | [L359](mds/task.md#L359) | A23 · Запуск из PowerShell и VS Code в `C:\Тест кода\пример` · Ввод, вставка, ширина, CRLF, BOM, пробелы, переименование и отмена проверены на Windows ·  | verified • test/terminal.windows.py, docs/terminal.md |
 | [L360](mds/task.md#L360) | A24 · Установка из упакованного архива в пустом каталоге · Доступны команда, справка, демо, выбор модели, сохранение, миграция и удаление ·  | verified • scripts/package-test.mjs, SQLite v1→v3 |
 | [L361](mds/task.md#L361) | A25 · Сквозная замена адаптера · Новый совместимый сервер добавлен конфигурацией. Новая форма протокола добавлена без изменения ядра ·  | verified • providers.test, gateway.e2e |
-| [L362](mds/task.md#L362) | A26 · Локальная Ollama с отключённым облаком, внешний интернет блокирован · Тестовая задача завершается без внешнего трафика или честно фиксируется отсутствие л… | blocked • providers.test, не подтверждена реальная отключённая Ollama |
+| [L362](mds/task.md#L362) | A26 · Локальная Ollama с отключённым облаком, внешний интернет блокирован · Тестовая задача завершается без внешнего трафика или честно фиксируется отсутствие л… | verified • docs/linux.md, Ollama 0.40.25, сеть отключена, nonce и CLI |
 
 ### Оценка качества и готовность
 
 | ТЗ | Требование | Статус и проверка |
 |---|---|---|
 | [L366](mds/task.md#L366) | Создай минимум 12 воспроизводимых задач в небольших проектах Python, TypeScript и Go. Включи поиск причины, исправление, рефакторинг с сохранением API и изменен… | verified • eval/tasks.mjs, docs/eval-offline.json. Проверены задания, не решения модели |
-| [L367](mds/task.md#L367) | Разделяй три уровня — unit и контрактные тесты, E2E с управляемым сервером, реальные вызовы. Для основных облачных провайдеров живой минимум — получение доступн… | pending • docs/eval.md, docs/live.md. Нужны повторные живые проверки |
-| [L368](mds/task.md#L368) | Для сравнения повторяй одинаковые входы и условия, указывай число прогонов, долю корректных решений, регрессии, отказы, длительность и цену успешной задачи. Отд… | pending • docs/eval.md, docs/live.md. Нужны повторные живые проверки |
-| [L369](mds/task.md#L369) | Цели производительности для согласованного тестового компьютера с SSD — холодный запуск до доступного ввода p95 ≤ 1,5 с без сети, задержка локального ввода p95 … | verified • docs/performance.md, benchmarks/*.json |
+| [L367](mds/task.md#L367) | Разделяй три уровня — unit и контрактные тесты, E2E с управляемым сервером, реальные вызовы. Для основных облачных провайдеров живой минимум — получение доступн… | pending • docs/eval.md, docs/openai-live.json, docs/linux.md. Не проверены три облачных API |
+| [L368](mds/task.md#L368) | Для сравнения повторяй одинаковые входы и условия, указывай число прогонов, долю корректных решений, регрессии, отказы, длительность и цену успешной задачи. Отд… | verified • docs/openai-runs.json, попытки с контролем условий, регрессий, времени и расходов |
+| [L369](mds/task.md#L369) | Цели производительности для согласованного тестового компьютера с SSD — холодный запуск до доступного ввода p95 ≤ 1,5 с без сети, задержка локального ввода p95 … | verified • docs/performance.md, benchmarks/release.json. При высокой нагрузке зафиксировано превышение p95 в отдельной серии |
 | [L370](mds/task.md#L370) | CI охватывает Windows и Linux. Для macOS зафиксируй фактическую проверку или статус поддержки. Проверь PowerShell 7, Windows Terminal и VS Code. Сценарий с уста… | pending • .github/workflows/test.yml, docs/linux.md, docs/terminal.md. macOS не проверена |
 
 ### Комплект поставки
@@ -275,4 +282,4 @@
 | [L374](mds/task.md#L374) | Исходники, lockfile, миграции, воспроизводимый локальный пакет с командой dovetail. Проверенные npm ci, npm run build, npm test, npm run test:e2e, np… | verified • пакет, README, ARCHITECTURE, SECURITY, schemas, ADR и lockfile |
 | [L375](mds/task.md#L375) | README на русском и краткий Quickstart на английском. Примеры PowerShell, профилей и правил без секретов, настройка изоляции, перенос истории, устранение ошибок… | verified • пакет, README, ARCHITECTURE, SECURITY, schemas, ADR и lockfile |
 | [L376](mds/task.md#L376) | `STATUS.md`, `ARCHITECTURE.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES`, решения ADR, схемы конфигурации и JSONL. Спецификация создания адаптера за пределами ядра. | verified • пакет, README, ARCHITECTURE, SECURITY, schemas, ADR и lockfile |
-| [L377](mds/task.md#L377) | Набор контрольных проектов, автоматические сценарии A01–A26, результаты реальных запусков и перечень непроверенных условий. Не заменяй результаты заранее состав… | pending • docs/eval.md, docs/live.md. Нужны повторные живые проверки |
+| [L377](mds/task.md#L377) | Набор контрольных проектов, автоматические сценарии A01–A26, результаты реальных запусков и перечень непроверенных условий. Не заменяй результаты заранее состав… | pending • docs/eval.md, docs/openai-live.json, docs/linux.md. Не проверены три облачных API |

@@ -56,7 +56,8 @@ export const processSchema = {
       type: "integer",
       minimum: 1,
       maximum: 600000,
-      description: "milliseconds",
+      description:
+        "Optional milliseconds, from 1 to 600000 inclusive. Omit for the configured default.",
     },
     maxOutput: { type: "integer", minimum: 1, maximum: 1048576 },
     env: {

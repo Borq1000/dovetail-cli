@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Dovetail user settings",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lang": {
+      "enum": [
+        "ru",
+        "en"
+      ]
+    },
+    "bindings": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "custom": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "read",
+          "write",
+          "protected",
+          "process",
+          "network",
+          "external"
+        ]
+      },
+      "additionalProperties": {
+        "enum": [
+          "allow",
+          "ask",
+          "deny"
+        ]
+      }
+    }
+  }
+}

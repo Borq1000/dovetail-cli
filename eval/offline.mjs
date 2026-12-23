@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tasks } from "./tasks.mjs";
+import { tasks, dogfood } from "./tasks.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const serverEnv = {
@@ -95,7 +95,9 @@ function check(task) {
   }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const observations = tasks.map(check);
+  const observations = (
+    process.argv.includes("--dogfood") ? [dogfood] : tasks
+  ).map(check);
   const report = {
     kind: "fixture validation only",
     node: process.version,

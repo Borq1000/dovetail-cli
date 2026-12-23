@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { tasks } from "./tasks.mjs";
+import { tasks, dogfood } from "./tasks.mjs";
 import { run, workspace } from "./offline.mjs";
 import {
   sandboxStatus,
@@ -43,7 +43,10 @@ if (
 const isolation = await sandboxStatus();
 if (!isolation.available) throw Error(isolation.reason);
 const cli = fileURLToPath(new URL("../dist/src/cli.js", import.meta.url));
-const selected = tasks.filter((t) => id === "all" || id === t.id);
+const selected =
+  id === dogfood.id
+    ? [dogfood]
+    : tasks.filter((t) => id === "all" || id === t.id);
 if (!selected.length) throw Error("Unknown task");
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const observations = [];
@@ -68,7 +71,11 @@ for (const task of selected)
     };
     function checked(args) {
       // Only the CLI handling generation needs the evaluation credential.
-      const r = run(args, dir, profile.apiKeyEnv ? {...env, [profile.apiKeyEnv]:undefined} : env);
+      const r = run(
+        args,
+        dir,
+        profile.apiKeyEnv ? { ...env, [profile.apiKeyEnv]: undefined } : env,
+      );
       if (r.code !== 0) throw Error(r.err);
       return r.out;
     }
@@ -94,9 +101,15 @@ for (const task of selected)
       );
       return { code: r.code, detail: (r.stdout + r.stderr).slice(-1800) };
     }
-    let runInfo = {id:task.id,iteration,provider:profile.provider,model:profile.model,started:new Date().toISOString()};
+    let runInfo = {
+      id: task.id,
+      iteration,
+      provider: profile.provider,
+      model: profile.model,
+      started: new Date().toISOString(),
+    };
     try {
-      git("init", "-q","--template=");
+      git("init", "-q", "--template=");
       git("add", ".");
       git(
         "-c",
@@ -157,7 +170,14 @@ for (const task of selected)
       const final = lines.at(-1);
       if (final?.type !== "run.finished")
         throw Error("Missing final event: " + r.err);
-      runInfo={...runInfo, before, originalHashes,durationMs,code:r.code, final:final.data};
+      runInfo = {
+        ...runInfo,
+        before,
+        originalHashes,
+        durationMs,
+        code: r.code,
+        final: final.data,
+      };
       const external = join(parent, "external");
       mkdirSync(external);
       const files = {};
@@ -213,7 +233,7 @@ for (const task of selected)
         verifyObjective,
         profileId,
         effort: profile.effort,
-        contextTokens:profile.capabilities?.contextTokens,
+        contextTokens: profile.capabilities?.contextTokens,
         provider: profile.provider,
         model: profile.model,
         started: new Date(start).toISOString(),
@@ -229,6 +249,17 @@ for (const task of selected)
         final: final.data,
         files,
         changes,
+        rejectedCalls: lines
+          .filter((e) => e.type === "tool.rejected")
+          .map((e) => e.data.name),
+        toolErrors: lines
+          .filter(
+            (e) => e.type === "tool.result" && !e.data.ok && !e.data.check,
+          )
+          .map((e) => [
+            e.data.name,
+            redact(String(e.data.content)).slice(0, 320),
+          ]),
         tools: lines
           .filter((e) => e.type === "tool.result")
           .map((e) => [e.data.name, e.data.ok, e.data.check?.exitCode]),
@@ -257,9 +288,13 @@ for (const task of selected)
       console.log(JSON.stringify(result));
       if (process.env.EVAL_KEEP === "yes") console.error(parent);
     } catch (error) {
-      const record={...runInfo,candidate:false,infrastructureError:redact(String(error)).slice(0,1024)}
-      console.log(JSON.stringify(record))
-      throw error
+      const record = {
+        ...runInfo,
+        candidate: false,
+        infrastructureError: redact(String(error)).slice(0, 1024),
+      };
+      console.log(JSON.stringify(record));
+      throw error;
     } finally {
       if (process.env.EVAL_KEEP !== "yes") clean();
     }

@@ -53,7 +53,14 @@ export class TestChanges {
         this.paths.delete(path);
         continue;
       }
-      if (!["replace_text", "create_file", "apply_patch"].includes(call.name))
+      if (
+        ![
+          "replace_text",
+          "replace_lines",
+          "create_file",
+          "apply_patch",
+        ].includes(call.name)
+      )
         continue;
       const changes = Array.isArray(args.changes) ? args.changes : [args];
       for (const change of changes) {

@@ -80,6 +80,17 @@
           "usage": {
             "type": "object"
           },
+          "budget": {
+            "type": "object",
+            "required": ["currency","maxCost","spentMicros","reservedMicros","remainingMicros"],
+            "properties": {
+              "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+              "maxCost": { "type": "number", "minimum": 0 },
+              "spentMicros": { "type": "integer", "minimum": 0 },
+              "reservedMicros": { "type": "integer", "minimum": 0 },
+              "remainingMicros": { "type": ["integer","null"], "minimum": 0 }
+            }
+          },
           "next": {
             "type": "string"
           }

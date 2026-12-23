@@ -321,3 +321,34 @@ fixture(
     ["Overlap(-2,4,-3,1)", "true"],
   ],
 );
+
+// Regression extracted from Dovetail 23d196c processCommand. Keep it
+// separate from the 12-task benchmark, including its out-of-tree oracle.
+fixture(
+  "ts-dovetail",
+  "Repair Dovetail's direct argv tokenizer. Preserve Windows backslashes. Support single and double quotes, adjacent quoted and unquoted text, empty quoted arguments and whitespace separators. Reject unmatched quotes and a missing executable by throwing. Never evaluate shell syntax.",
+  {
+    "argv.ts":
+      "export function parseCommand(arg:string){\n const words=(arg||'npm test').match(/(?:[^\\s\"]+|\"[^\"]*\")+/g)?.map(x=>x.replace(/^\"|\"$/g,''))||[]\n if(!words.length)throw Error('Command required')\n return words\n}\n",
+  },
+  "import {parseCommand} from './argv.ts'\nfunction rejects(s:string){try{parseCommand(s);return false}catch{return true}}",
+  [
+    ["parseCommand('node --test')", "['node','--test']"],
+    ["parseCommand('node \"x y\"')", "['node','x y']"],
+  ],
+  [
+    ["rejects('node \"broken')", "true"],
+    ["parseCommand(\"node 'a b'\")", "['node','a b']"],
+  ],
+  [
+    [
+      'parseCommand(\'"C:\\\\Code Dir\\\\node.exe" a" b" ""\')',
+      "['C:\\\\Code Dir\\\\node.exe','a b','']",
+    ],
+    ["rejects('')", "true"],
+    ['rejects("node \'broken")', "true"],
+    ["parseCommand('cmd $(echo) $USER')", "['cmd','$(echo)','$USER']"],
+    ["rejects('\"\" ignored')", "true"],
+  ],
+);
+export const dogfood = tasks.pop();

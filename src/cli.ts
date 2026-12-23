@@ -53,13 +53,20 @@ function emit(type: string, data: Record<string, unknown>) {
       }),
     );
   else if (type === "message.assistant") stream.finish(clean.content);
+  else if (type === "tool.rejected") stream.reject();
   else if (type === "tool.result")
     console.log(
       clean.name,
       clean.ok ? "✓" : "×",
       clean.check?.summary || clean.paths || "",
     );
-  else if (type === "run.finished") console.log(clean.status, clean.next);
+  else if (type === "run.finished") {
+    if (clean.paths?.length) console.log("/diff", clean.paths.join(", "));
+    if (clean.budget) console.log("/budget", JSON.stringify(clean.budget));
+    if (clean.usage?.pending)
+      console.log("/cost", clean.usage.pending, "pending");
+    console.log(clean.status, clean.next);
+  }
 }
 function end(
   code: number,
@@ -75,6 +82,7 @@ function end(
     paths,
     checks,
     usage: session && db ? db.usage(session.id) : {},
+    budget: session && db ? db.budgetStatus(session.id) : undefined,
     next,
   };
   emit("run.finished", data);
@@ -121,10 +129,14 @@ async function main() {
     !["resume", "exec", "trust", "untrust", "doctor", "models"].includes(cmd)
   )
     fail(usage);
+  if (v.ephemeral && cmd && ["trust", "untrust", "resume"].includes(cmd))
+    fail("Persistent trust or resume cannot use --ephemeral");
   const root = rootOf(v.root),
-    home = stateDir(root, !!v.ephemeral);
+    persistent = stateDir(root, false),
+    home = v.ephemeral ? stateDir(root, true) : persistent;
   if (v.ephemeral) temp = home;
   config = new Config(home, root);
+  if (v.ephemeral) config.inheritConfiguration(new Config(persistent, root));
   if (cmd === "trust" || cmd === "untrust") {
     if (!v.root) fail("Specify --root DIR");
     config.trust(cmd === "trust");

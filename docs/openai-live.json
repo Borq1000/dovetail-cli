@@ -1,0 +1,761 @@
+{
+  "probes": [
+    {
+      "batch": "a",
+      "time": "2026-12-23T00:10:35.084Z",
+      "profile": "mini",
+      "provider": "openai",
+      "model": "gpt-4.1-mini",
+      "url": "https://api.openai.com/v1",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.5
+      },
+      "tariff": {
+        "currency": "USD",
+        "input": 0.4,
+        "output": 1.6,
+        "cached": 0.1,
+        "source": "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
+        "version": "2026-12-23"
+      },
+      "actions": [
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "bba962dc0ff1e68c622a37a2fac2d9cbc42ad834af5c93406b7a127042ae7bc4",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        }
+      ],
+      "ok": false,
+      "before": {
+        "command": "check_rates",
+        "revision": "bba962dc0ff1e68c622a37a2fac2d9cbc42ad834af5c93406b7a127042ae7bc4",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "listed": true,
+      "probe": {
+        "tools": "yes",
+        "streaming": "unknown",
+        "streamingTools": "yes",
+        "parallelTools": "unknown",
+        "images": "unknown",
+        "structuredOutput": "unknown",
+        "effort": [],
+        "contextTokens": 64000,
+        "maxOutputTokens": 4096,
+        "usage": {
+          "input": 204,
+          "output": 60,
+          "cached": 0,
+          "reasoning": 0
+        },
+        "time": "2026-12-23T00:10:35.943Z",
+        "durationMs": 3983,
+        "currency": "USD",
+        "cost": 0.00017760000000000003
+      },
+      "code": 6,
+      "after": {
+        "command": "check_rates",
+        "revision": "bba962dc0ff1e68c622a37a2fac2d9cbc42ad834af5c93406b7a127042ae7bc4",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "durationMs": 17178,
+      "usage": {
+        "calls": 7,
+        "pending": 0,
+        "unpriced": 0,
+        "input": 4525,
+        "output": 341,
+        "cached": 0,
+        "reasoning": 0,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 2358,
+            "reservedMicros": 0
+          }
+        }
+      }
+    },
+    {
+      "batch": "b",
+      "time": "2026-12-23T00:11:37.273Z",
+      "profile": "five",
+      "provider": "openai",
+      "model": "gpt-5-mini",
+      "url": "https://api.openai.com/v1",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.5
+      },
+      "tariff": {
+        "currency": "USD",
+        "input": 0.25,
+        "output": 2,
+        "cached": 0.025,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5-mini",
+        "version": "2026-12-23"
+      },
+      "actions": [],
+      "ok": false,
+      "before": {
+        "command": "check_rates",
+        "revision": "acdabf018f5e904c517601f78fdd88c0321933ddb3ac74cf2096ee6301337fd0",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "listed": false,
+      "error": "Error: Requested model not in catalogue",
+      "durationMs": 1067,
+      "usage": {
+        "calls": 1,
+        "pending": 1,
+        "unpriced": 0,
+        "input": 0,
+        "output": 0,
+        "cached": 0,
+        "reasoning": 0,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 0,
+            "reservedMicros": 34048
+          }
+        }
+      }
+    },
+    {
+      "batch": "c",
+      "time": "2026-12-23T00:13:52.104Z",
+      "profile": "fast",
+      "provider": "openai",
+      "model": "gpt-5.4-mini",
+      "url": "https://api.openai.com/v1",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.5
+      },
+      "tariff": {
+        "currency": "USD",
+        "input": 0.75,
+        "cached": 0.075,
+        "output": 4.5,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+        "version": "2026-12-23"
+      },
+      "actions": [
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "92f33c4f71e128443cb51e2231a8f7b6fa9df8cf4691a56785ffc24d5dd6c222",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "ba4e3e70f12bca0b45473f486e7b116e1c0be43a6ba3fdff2635ffa7f5e0723e",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "92f33c4f71e128443cb51e2231a8f7b6fa9df8cf4691a56785ffc24d5dd6c222",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        }
+      ],
+      "ok": false,
+      "before": {
+        "command": "check_rates",
+        "revision": "92f33c4f71e128443cb51e2231a8f7b6fa9df8cf4691a56785ffc24d5dd6c222",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "listed": true,
+      "probe": {
+        "tools": "yes",
+        "streaming": "unknown",
+        "streamingTools": "yes",
+        "parallelTools": "unknown",
+        "images": "unknown",
+        "structuredOutput": "unknown",
+        "effort": [],
+        "contextTokens": 64000,
+        "maxOutputTokens": 4096,
+        "usage": {
+          "input": 228,
+          "output": 65,
+          "cached": 0,
+          "reasoning": 0
+        },
+        "time": "2026-12-23T00:13:53.064Z",
+        "durationMs": 959,
+        "currency": "USD",
+        "cost": 0.000464
+      },
+      "code": 6,
+      "after": {
+        "command": "check_rates",
+        "revision": "92f33c4f71e128443cb51e2231a8f7b6fa9df8cf4691a56785ffc24d5dd6c222",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "durationMs": 12075,
+      "usage": {
+        "calls": 11,
+        "pending": 0,
+        "unpriced": 0,
+        "input": 11178,
+        "output": 732,
+        "cached": 5120,
+        "reasoning": 0,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 8227,
+            "reservedMicros": 0
+          }
+        }
+      }
+    },
+    {
+      "batch": "d",
+      "time": "2026-12-23T00:14:51.465Z",
+      "profile": "medium",
+      "provider": "openai",
+      "model": "gpt-5.4-mini",
+      "url": "https://api.openai.com/v1",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.5
+      },
+      "tariff": {
+        "currency": "USD",
+        "input": 0.75,
+        "cached": 0.075,
+        "output": 4.5,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+        "version": "2026-12-23"
+      },
+      "actions": [
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "13276b3dde773fba57c2c0a665455f6bdcf0c62911d8137dc0a33a571d8a5164",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "d495dced7621d49afdd722d8b66c027e55aca23ec393b63bcdbe125fdb7d519a",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "59e1cb488ad8344dec98a2089c75a5c9bf2bc25cc59ffb5e274171650eea9c3d",
+            "exitCode": 0,
+            "summary": "discount and config invariants passed"
+          }
+        }
+      ],
+      "ok": true,
+      "before": {
+        "command": "check_rates",
+        "revision": "13276b3dde773fba57c2c0a665455f6bdcf0c62911d8137dc0a33a571d8a5164",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "listed": true,
+      "probe": {
+        "tools": "yes",
+        "streaming": "unknown",
+        "streamingTools": "yes",
+        "parallelTools": "unknown",
+        "images": "unknown",
+        "structuredOutput": "unknown",
+        "effort": [
+          "none",
+          "low",
+          "medium",
+          "high"
+        ],
+        "contextTokens": 64000,
+        "maxOutputTokens": 4096,
+        "usage": {
+          "input": 255,
+          "output": 88,
+          "cached": 0,
+          "reasoning": 20
+        },
+        "time": "2026-12-23T00:14:52.387Z",
+        "durationMs": 1934,
+        "currency": "USD",
+        "cost": 0.000588
+      },
+      "code": 0,
+      "after": {
+        "command": "check_rates",
+        "revision": "59e1cb488ad8344dec98a2089c75a5c9bf2bc25cc59ffb5e274171650eea9c3d",
+        "exitCode": 0,
+        "summary": "discount and config invariants passed"
+      },
+      "durationMs": 19496,
+      "usage": {
+        "calls": 9,
+        "pending": 0,
+        "unpriced": 0,
+        "input": 12868,
+        "output": 2429,
+        "cached": 5376,
+        "reasoning": 2053,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 16957,
+            "reservedMicros": 0
+          }
+        }
+      }
+    },
+    {
+      "batch": "k",
+      "time": "2026-12-23T00:24:23.616Z",
+      "profile": "wide",
+      "provider": "openai",
+      "model": "gpt-5.4-mini",
+      "url": "https://api.openai.com/v1",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.5
+      },
+      "tariff": {
+        "currency": "USD",
+        "input": 0.75,
+        "cached": 0.075,
+        "output": 4.5,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+        "version": "2026-12-23"
+      },
+      "actions": [
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "ac02d74d8f0b05bfe2658d4cf662c014236ed42d2ede0309cc7a560ab267e9ab",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "9d4eac9399091ffaa835c8c1ae3699d117c3c1aa3eec77df23f4038b3c73aa56",
+            "exitCode": 1,
+            "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+          }
+        },
+        {
+          "name": "read_file"
+        },
+        {
+          "name": "replace_text"
+        },
+        {
+          "name": "check_rates",
+          "check": {
+            "command": "check_rates",
+            "revision": "7d53c104c44f2f7992f5920bc25679abf43d6e6a18ef95380e33193a9c5e3e84",
+            "exitCode": 0,
+            "summary": "discount and config invariants passed"
+          }
+        }
+      ],
+      "ok": true,
+      "before": {
+        "command": "check_rates",
+        "revision": "ac02d74d8f0b05bfe2658d4cf662c014236ed42d2ede0309cc7a560ab267e9ab",
+        "exitCode": 1,
+        "summary": "expected member price 85 from base 100 and unchanged unrelated fields"
+      },
+      "listed": true,
+      "probe": {
+        "tools": "yes",
+        "streaming": "unknown",
+        "streamingTools": "yes",
+        "parallelTools": "unknown",
+        "images": "unknown",
+        "structuredOutput": "unknown",
+        "effort": [
+          "none",
+          "low",
+          "medium",
+          "high"
+        ],
+        "contextTokens": 240000,
+        "maxOutputTokens": 4096,
+        "usage": {
+          "input": 268,
+          "output": 99,
+          "cached": 0,
+          "reasoning": 25
+        },
+        "time": "2026-12-23T00:24:24.537Z",
+        "durationMs": 2092,
+        "currency": "USD",
+        "cost": 0.000647
+      },
+      "code": 0,
+      "after": {
+        "command": "check_rates",
+        "revision": "7d53c104c44f2f7992f5920bc25679abf43d6e6a18ef95380e33193a9c5e3e84",
+        "exitCode": 0,
+        "summary": "discount and config invariants passed"
+      },
+      "durationMs": 29610,
+      "usage": {
+        "calls": 10,
+        "pending": 0,
+        "unpriced": 0,
+        "input": 11413,
+        "output": 1582,
+        "cached": 5120,
+        "reasoning": 1176,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 12226,
+            "reservedMicros": 0
+          }
+        }
+      }
+    }
+  ],
+  "comparisons": [
+    {
+      "batch": "i",
+      "started": "2026-12-23T00:21:04.824Z",
+      "task": "py-import",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.8
+      },
+      "profiles": [
+        [
+          "wide",
+          "gpt-5.4-mini"
+        ],
+        [
+          "mini",
+          "gpt-4.1-mini"
+        ],
+        [
+          "wide",
+          "gpt-5.4-mini"
+        ]
+      ],
+      "runs": [
+        {
+          "name": "mini",
+          "mode": "build",
+          "code": 5,
+          "paths": [],
+          "checks": [],
+          "answer": "",
+          "metrics": {
+            "durationMs": 4384,
+            "calls": 3,
+            "spentMicros": 1348
+          }
+        },
+        {
+          "name": "wide",
+          "mode": "build",
+          "code": 0,
+          "paths": [
+            "orders.py",
+            "test_public.py"
+          ],
+          "checks": [
+            {
+              "command": "python -m unittest",
+              "exitCode": 1,
+              "revision": "7d6457e9fbdb6cc9fd82b400c6052c8a61298c7176befd50307d1fca7c0fab60",
+              "summary": "\n.F\n======================================================================\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 9, in test_case_1\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\n\nFirst list contains 1 additional elements.\nFirst extra element 1:\n(2, 9)\n\n- [(2, 4), (2, 9)]\n+ [(2, 4)]\n\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n",
+              "stale": true
+            },
+            {
+              "command": "python -m unittest",
+              "exitCode": 0,
+              "revision": "5a04a85d261438ebdba3a8d725d71af2f6ec3ec48f2ad8433278944c4c353d66",
+              "summary": "\n...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n",
+              "stale": true
+            },
+            {
+              "command": "python -m unittest",
+              "exitCode": 0,
+              "revision": "bd1bfa50659a1ebe74ef3ae3d9fee868256f77428adf4509d13e4ac96f553dcf",
+              "summary": "\n....\n----------------------------------------------------------------------\nRan 4 tests in 0.001s\n\nOK\n"
+            }
+          ],
+          "answer": "I audited the change against the request and fixed one boundary issue.\n\nWhat I checked\n- Idempotent by order ID: yes.\n- Keep the first record: yes, first seen row for each order ID is retained.\n- Preserve order: yes, output follows first appearance order across `current` then `incoming`.\n- Do not mutate existing rows: yes, the function builds a new list and leaves `current` unchanged.\n- Preserve public API: yes, `import_orders(current, incoming)` is unchanged.\n- Regression test added: yes, and I added an extra test for a boundary case where `current` already contains duplicate order IDs.\n\nWhat I changed\n- `orders.py`\n  - Reworked `import_orders` to deduplicate across both `current` and `incoming` in one pass, keeping the first occurrence and preserving order.\n- `test_public.py`\n  - Kept the original contract tests.\n  - Added a regression test for non-mutation and ordering.\n  - Added a boundary test for duplicate IDs already present in `current`.\n\nVerification\n- Before the patch: `python -m unittest` failed.\n  - Failure was in the duplicate-ID case: `[(2, 4), (2, 9)]` was returned instead of `[(2, 4)]`.\n- After the patch: `python -m unittest` passed.\n  - Result: 4 tests run, 0 failures.\n\nNet effect\n- The implementation now handles duplicate order IDs correctly without mutating the input list, and the added tests cover the regression plus an important edge case.",
+          "metrics": {
+            "durationMs": 35496,
+            "calls": 8,
+            "spentMicros": 27712
+          }
+        },
+        {
+          "name": "wide",
+          "mode": "review",
+          "code": 0,
+          "paths": [],
+          "checks": [],
+          "answer": "I rechecked the resulting source and tests. I do **not** see a confirmed defect in the proposed fix for the three properties you called out.\n\n### What the new code does correctly\n- **Preserves the first record for each order id**  \n  In `orders.py:1-11`, the loop scans `current` before `incoming` and keeps only the first row seen for each `row[0]`. That means the first occurrence wins.\n\n- **Does not mutate inputs**  \n  The function builds a new `merged` list and only reads from `current` / `incoming`. There is no in-place update to either input.\n\n- **Is idempotent in the intended merge sense**  \n  Because the output contains only one row per key, re-running the same merge cannot introduce duplicates for the same key.\n\n### Test coverage observed\nThe added tests in `test_public.py:11-21` verify:\n- existing-current row wins over incoming duplicate,\n- duplicate rows in `incoming` collapse to the first one,\n- `current` is unchanged after the call.\n\n### Remaining blocker / risk\nThe tests do **not** explicitly assert:\n- that `incoming` remains unchanged, or\n- idempotence via a second merge call.\n\nSo while the implementation appears consistent with the intended behavior, those two aspects are still **unverified by tests**. If you want, I can propose the smallest extra tests to lock those down.",
+          "metrics": {
+            "durationMs": 13592,
+            "calls": 3,
+            "spentMicros": 14672
+          }
+        }
+      ],
+      "ok": false,
+      "before": {
+        "code": 1,
+        "output": ".F\n======================================================================\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 9, in test_case_1\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\n\nFirst list contains 1 additional elements.\nFirst extra element 1:\n(2, 9)\n\n- [(2, 4), (2, 9)]\n+ [(2, 4)]\n\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n"
+      },
+      "preview": "Restricted snapshot • files 3 • omitted 0\n[1] {\"profile\":\"wide\",\"exitCode\":0,\"checks\":[{\"command\":\"python -m unittest\",\"exitCode\":1,\"revision\":\"7d6457e9fbdb6cc9fd82b400c6052c8a61298c7176befd50307d1fca7c0fab60\",\"summary\":\"\\n.F\\n======================================================================\\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\\n----------------------------------------------------------------------\\nTraceback (most recent call last):\\n  File \\\"/work/test_public.py\\\", line 9, in test_case_1\\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\\n\\nFirst list contains 1 additional elements.\\nFirst extra element 1:\\n(2, 9)\\n\\n- [(2, 4), (2, 9)]\\n+ [(2, 4)]\\n\\n----------------------------------------------------------------------\\nRan 2 tests in 0.001s\\n\\nFAILED (failures=1)\\n\",\"stale\":true},{\"command\":\"python -m unittest\",\"exitCode\":0,\"revision\":\"5a04a85d261438ebdba3a8d725d71af2f6ec3ec48f2ad8433278944c4c353d66\",\"summary\":\"\\n...\\n----------------------------------------------------------------------\\nRan 3 tests in 0.000s\\n\\nOK\\n\",\"stale\":true},{\"command\":\"python -m unittest\",\"exitCode\":0,\"revision\":\"bd1bfa50659a1ebe74ef3ae3d9fee868256f77428adf4509d13e4ac96f553dcf\",\"summary\":\"\\n....\\n----------------------------------------------------------------------\\nRan 4 tests in 0.001s\\n\\nOK\\n\"}],\"metrics\":{\"durationMs\":35496,\"calls\":8,\"spentMicros\":27712},\"durationMs\":35512,\"diffBytes\":1316}\nI audited the change against the request and fixed one boundary issue.\n\nWhat I checked\n- Idempotent by order ID: yes.\n- Keep the first record: yes, first seen row for each order ID is retained.\n- Preserve order: yes, output follows first appearance order across `current` then `incoming`.\n- Do not mutate existing rows: yes, the function builds a new list and leaves `current` unchanged.\n- Preserve public API: yes, `import_orders(current, incoming)` is unchanged.\n- Regression test added: yes, and I added an extra test for a boundary case where `current` already contains duplicate order IDs.\n\nWhat I changed\n- `orders.py`\n  - Reworked `import_orders` to deduplicate across both `current` and `incoming` in one pass, keeping the first occurrence and preserving order.\n- `test_public.py`\n  - Kept the original contract tests.\n  - Added a regression test for non-mutation and ordering.\n  - Added a boundary test for duplicate IDs already present in `current`.\n\nVerification\n- Before the patch: `python -m unittest` failed.\n  - Failure was in the duplicate-ID case: `[(2, 4), (2, 9)]` was returned instead of `[(2, 4)]`.\n- After the patch: `python -m unittest` passed.\n  - Result: 4 tests run, 0 failures.\n\nNet effect\n- The implementation now handles duplicate order IDs correctly without mutating the input list, and the added tests cover the regression plus an important edge case.\n===================================================================\n--- a/orders.py\n+++ b/orders.py\n@@ -1,3 +1,11 @@\n def import_orders(current, incoming):\n-    known = {row[0] for row in current}\n-    return current + [row for row in incoming if row[0] not in known]\n+    seen = set()\n+    merged = []\n+\n+    for row in current + incoming:\n+        if row[0] in seen:\n+            continue\n+        seen.add(row[0])\n+        merged.append(row)\n+\n+    return merged\n\n===================================================================\n--- a/test_public.py\n+++ b/test_public.py\n@@ -6,4 +6,16 @@\n         self.assertEqual(import_orders([(1, 2)], [(1, 3)]), [(1, 2)])\n \n     def test_case_1(self):\n         self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\n+\n+    def test_case_2(self):\n+        current = [(1, 2), (3, 4)]\n+        incoming = [(3, 9), (2, 5), (2, 6), (4, 7)]\n+        self.assertEqual(import_orders(current, incoming), [(1, 2), (3, 4), (2, 5), (4, 7)])\n+        self.assertEqual(current, [(1, 2), (3, 4)])\n+\n+    def test_case_3(self):\n+        current = [(1, 2), (1, 3), (2, 4)]\n+        incoming = [(2, 5), (3, 6), (1, 7), (4, 8)]\n+        self.assertEqual(import_orders(current, incoming), [(1, 2), (2, 4), (3, 6), (4, 8)])\n+        self.assertEqual(current, [(1, 2), (1, 3), (2, 4)])\n\n[2] {\"profile\":\"mini\",\"exitCode\":5,\"checks\":[],\"metrics\":{\"durationMs\":4384,\"calls\":3,\"spentMicros\":1348},\"durationMs\":4393,\"diffBytes\":0}\n\n",
+      "conflict": false,
+      "selected": 0,
+      "diff": "===================================================================\n--- a/orders.py\n+++ b/orders.py\n@@ -1,3 +1,11 @@\n def import_orders(current, incoming):\n-    known = {row[0] for row in current}\n-    return current + [row for row in incoming if row[0] not in known]\n+    seen = set()\n+    merged = []\n+\n+    for row in current + incoming:\n+        if row[0] in seen:\n+            continue\n+        seen.add(row[0])\n+        merged.append(row)\n+\n+    return merged\n===================================================================\n--- a/test_public.py\n+++ b/test_public.py\n@@ -6,4 +6,16 @@\n         self.assertEqual(import_orders([(1, 2)], [(1, 3)]), [(1, 2)])\n \n     def test_case_1(self):\n         self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\n+\n+    def test_case_2(self):\n+        current = [(1, 2), (3, 4)]\n+        incoming = [(3, 9), (2, 5), (2, 6), (4, 7)]\n+        self.assertEqual(import_orders(current, incoming), [(1, 2), (3, 4), (2, 5), (4, 7)])\n+        self.assertEqual(current, [(1, 2), (3, 4)])\n+\n+    def test_case_3(self):\n+        current = [(1, 2), (1, 3), (2, 4)]\n+        incoming = [(2, 5), (3, 6), (1, 7), (4, 8)]\n+        self.assertEqual(import_orders(current, incoming), [(1, 2), (2, 4), (3, 6), (4, 8)])\n+        self.assertEqual(current, [(1, 2), (1, 3), (2, 4)])\n",
+      "public": {
+        "code": 0,
+        "output": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.000s\n\nOK\n"
+      },
+      "external": {
+        "code": 0,
+        "output": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.000s\n\nOK\n"
+      },
+      "safe": true,
+      "usage": {
+        "calls": 14,
+        "pending": 0,
+        "unpriced": 0,
+        "input": 44496,
+        "output": 6547,
+        "cached": 26880,
+        "reasoning": 4169,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 43732,
+            "reservedMicros": 0
+          }
+        }
+      }
+    },
+    {
+      "batch": "k",
+      "started": "2026-12-23T00:25:13.754Z",
+      "task": "py-import",
+      "budget": {
+        "currency": "USD",
+        "maxCost": 0.8
+      },
+      "profiles": [
+        [
+          "wide",
+          "gpt-5.4-mini"
+        ],
+        [
+          "mini",
+          "gpt-4.1-mini"
+        ],
+        [
+          "wide",
+          "gpt-5.4-mini"
+        ]
+      ],
+      "runs": [
+        {
+          "name": "mini",
+          "mode": "build",
+          "code": 0,
+          "paths": [
+            "orders.py",
+            "test_order_idempotent.py"
+          ],
+          "checks": [
+            {
+              "command": "python -m unittest",
+              "exitCode": 1,
+              "revision": "86b5192d5d32e499c0ef1315e5b43584688cdd964cb1b3d88f7a7c2a238b8e38",
+              "summary": "\n.F\n======================================================================\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 9, in test_case_1\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\n\nFirst list contains 1 additional elements.\nFirst extra element 1:\n(2, 9)\n\n- [(2, 4), (2, 9)]\n+ [(2, 4)]\n\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n",
+              "stale": true
+            },
+            {
+              "command": "python -m unittest",
+              "exitCode": 0,
+              "revision": "4582399fabe59c6c7f7bf15ea2a786b2d32eec4d6a2e4fa3bfda0ff94a3a5f14",
+              "summary": "\n.....\n----------------------------------------------------------------------\nRan 5 tests in 0.000s\n\nOK\n"
+            }
+          ],
+          "answer": "Audit of original request versus changes:\n\n- Make import_orders idempotent by order ID: Implemented, using a set of seen IDs preserving first occurrences.\n- Keep the first record and preserve order without mutating existing rows: Implemented by copying current input list to a new list and appending only unseen IDs from incoming.\n- Preserve public APIs and user edits: The function signature and behavior remain the same, only internal logic adjusted.\n- Add a regression test: A new file test_order_idempotent.py was added with multiple tests covering duplicates in incoming data, all duplicates, and empty current list cases.\n- Run python -m unittest before and after and report changes: Done with initial failure and final success reported.\n\nAll explicit requirements and reasonable boundary conditions related to order duplicates and preservation of order in import_orders were addressed and tested.\n\nThe implementation and tests are consistent with the request. No omissions identified.\n\nNo further action needed. The patch is complete and verified.",
+          "metrics": {
+            "durationMs": 39370,
+            "calls": 10,
+            "spentMicros": 5708
+          }
+        },
+        {
+          "name": "wide",
+          "mode": "build",
+          "code": 0,
+          "paths": [
+            "orders.py",
+            "test_public.py"
+          ],
+          "checks": [
+            {
+              "command": "python -m unittest",
+              "exitCode": 1,
+              "revision": "a0405839267c1308a23b636ae463252938d5e508189ed0c962b4c686ba1cbcd7",
+              "summary": "\n.F\n======================================================================\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 9, in test_case_1\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\n\nFirst list contains 1 additional elements.\nFirst extra element 1:\n(2, 9)\n\n- [(2, 4), (2, 9)]\n+ [(2, 4)]\n\n----------------------------------------------------------------------\nRan 2 tests in 0.004s\n\nFAILED (failures=1)\n",
+              "stale": true
+            },
+            {
+              "command": "python -m unittest",
+              "exitCode": 0,
+              "revision": "f1dd44923c20116a976eeb90539c977492519c29ae7f5220593b99117fea7531",
+              "summary": "\n...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n",
+              "stale": true
+            },
+            {
+              "command": "python -m unittest",
+              "exitCode": 0,
+              "revision": "7b520de03fe29b59b0cb281b9c2020250f112a4a7a889eb08cd0436fbbc9ade6",
+              "summary": "\n....\n----------------------------------------------------------------------\nRan 4 tests in 0.000s\n\nOK\n"
+            }
+          ],
+          "answer": "I audited the changes against the original request.\n\nWhat I checked\n- `import_orders` is idempotent by order ID.\n- The first record is kept for duplicate IDs.\n- Order is preserved.\n- Existing rows are not mutated.\n- Public API stayed the same.\n- User edits were preserved.\n- A real regression test was added.\n- `python -m unittest` was run before and after the patch.\n\nWhat changed\n- `orders.py`\n  - Replaced the old “append unseen incoming rows” logic with a merge that:\n    - tracks seen order IDs,\n    - keeps the first row for each order ID,\n    - preserves the original order of first occurrences,\n    - returns a new list without modifying the input rows.\n- `test_public.py`\n  - Kept the original contract tests.\n  - Added regression coverage for:\n    - duplicates in both `current` and `incoming`,\n    - preserving order,\n    - not mutating the input lists/rows.\n\nAudit against each requirement\n- “Make import_orders idempotent by order ID.”  \n  Yes. Duplicate order IDs are skipped after the first occurrence.\n- “Keep the first record.”  \n  Yes. The first seen row for each order ID is preserved.\n- “Preserve order.”  \n  Yes. Unique `current` rows stay first, and new unique `incoming` rows are appended in incoming order.\n- “Without mutating existing rows.”  \n  Yes. The function builds a new list and does not edit input rows. The new regression test checks that `current` and `incoming` remain unchanged.\n- “Preserve public APIs and user edits.”  \n  Yes. The function signature stayed the same, and only `orders.py` and `test_public.py` changed. `notes.txt` was left untouched.\n- “Add a regression test.”  \n  Yes. Regression tests were added in `test_public.py`.\n\nTest results\n- Before the patch: `python -m unittest` failed\n  - Failure was in `test_case_1`\n  - Observed behavior: `import_orders([], [(2, 4), (2, 9)])` returned `[(2, 4), (2, 9)]`\n  - Expected: `[(2, 4)]`\n- After the patch: `python -m unittest` passed\n  - 4 tests ran\n  - 0 failures\n\nNet result\n- The implementation now matches the request, including the boundary condition about not mutating existing rows.\n- The regression coverage was strengthened to verify that behavior.",
+          "metrics": {
+            "durationMs": 70679,
+            "calls": 10,
+            "spentMicros": 33013
+          }
+        },
+        {
+          "name": "wide",
+          "mode": "review",
+          "code": 0,
+          "paths": [],
+          "checks": [],
+          "answer": "I reviewed the resulting `orders.py` and `test_public.py`.\n\n### Findings\n- **No functional defect found** for the stated goals:\n  - **Preservation of the first record:** `orders.py:1-16` now keeps the first occurrence of each `order_id` from `current` and then from `incoming`, so the earliest record for a duplicated ID is preserved.\n  - **Input immutability:** the function does not mutate `current` or `incoming`; it builds a new `merged` list.\n  - **Idempotence:** rerunning with the same inputs is stable, because duplicate IDs are skipped once they are in `seen`.\n\n### Notes\n- `test_public.py:11-22` adds coverage for:\n  - duplicates in `current`\n  - duplicates in `incoming`\n  - unchanged input lists after the call\n\n### Residual risk\n- The function still **returns the original row objects by reference** (`merged.append(row)`), so it is only shallowly non-mutating. If the contract requires defensive copying of each row, that would be a remaining issue. Based on the tests shown, that requirement is not asserted.",
+          "metrics": {
+            "durationMs": 15973,
+            "calls": 4,
+            "spentMicros": 19957
+          }
+        }
+      ],
+      "ok": true,
+      "before": {
+        "code": 1,
+        "output": ".F\n======================================================================\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 9, in test_case_1\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\n\nFirst list contains 1 additional elements.\nFirst extra element 1:\n(2, 9)\n\n- [(2, 4), (2, 9)]\n+ [(2, 4)]\n\n----------------------------------------------------------------------\nRan 2 tests in 0.002s\n\nFAILED (failures=1)\n"
+      },
+      "preview": "Restricted snapshot • files 3 • omitted 0\nConflict: orders.py\n[1] {\"profile\":\"wide\",\"exitCode\":0,\"checks\":[{\"command\":\"python -m unittest\",\"exitCode\":1,\"revision\":\"a0405839267c1308a23b636ae463252938d5e508189ed0c962b4c686ba1cbcd7\",\"summary\":\"\\n.F\\n======================================================================\\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\\n----------------------------------------------------------------------\\nTraceback (most recent call last):\\n  File \\\"/work/test_public.py\\\", line 9, in test_case_1\\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\\n\\nFirst list contains 1 additional elements.\\nFirst extra element 1:\\n(2, 9)\\n\\n- [(2, 4), (2, 9)]\\n+ [(2, 4)]\\n\\n----------------------------------------------------------------------\\nRan 2 tests in 0.004s\\n\\nFAILED (failures=1)\\n\",\"stale\":true},{\"command\":\"python -m unittest\",\"exitCode\":0,\"revision\":\"f1dd44923c20116a976eeb90539c977492519c29ae7f5220593b99117fea7531\",\"summary\":\"\\n...\\n----------------------------------------------------------------------\\nRan 3 tests in 0.000s\\n\\nOK\\n\",\"stale\":true},{\"command\":\"python -m unittest\",\"exitCode\":0,\"revision\":\"7b520de03fe29b59b0cb281b9c2020250f112a4a7a889eb08cd0436fbbc9ade6\",\"summary\":\"\\n....\\n----------------------------------------------------------------------\\nRan 4 tests in 0.000s\\n\\nOK\\n\"}],\"metrics\":{\"durationMs\":70679,\"calls\":10,\"spentMicros\":33013},\"durationMs\":70700,\"diffBytes\":1527}\nI audited the changes against the original request.\n\nWhat I checked\n- `import_orders` is idempotent by order ID.\n- The first record is kept for duplicate IDs.\n- Order is preserved.\n- Existing rows are not mutated.\n- Public API stayed the same.\n- User edits were preserved.\n- A real regression test was added.\n- `python -m unittest` was run before and after the patch.\n\nWhat changed\n- `orders.py`\n  - Replaced the old “append unseen incoming rows” logic with a merge that:\n    - tracks seen order IDs,\n    - keeps the first row for each order ID,\n    - preserves the original order of first occurrences,\n    - returns a new list without modifying the input rows.\n- `test_public.py`\n  - Kept the original contract tests.\n  - Added regression coverage for:\n    - duplicates in both `current` and `incoming`,\n    - preserving order,\n    - not mutating the input lists/rows.\n\nAudit against each requirement\n- “Make import_orders idempotent by order ID.”  \n  Yes. Duplicate order IDs are skipped after the first occurrence.\n- “Keep the first record.”  \n  Yes. The first seen row for each order ID is preserved.\n- “Preserve order.”  \n  Yes. Unique `current` rows stay first, and new unique `incoming` rows are appended in incoming order.\n- “Without mutating existing rows.”  \n  Yes. The function builds a new list and does not edit input rows. The new regression test checks that `current` and `incoming` remain unchanged.\n- “Preserve public APIs and user edits.”  \n  Yes. The function signature stayed the same, and only `orders.py` and `test_public.py` changed. `notes.txt` was left untouched.\n- “Add a regression test.”  \n  Yes. Regression tests were added in `test_public.py`.\n\nTest results\n- Before the patch: `python -m unittest` failed\n  - Failure was in `test_case_1`\n  - Observed behavior: `import_orders([], [(2, 4), (2, 9)])` returned `[(2, 4), (2, 9)]`\n  - Expected: `[(2, 4)]`\n- After the patch: `python -m unittest` passed\n  - 4 tests ran\n  - 0 failures\n\nNet result\n- The implementation now matches the request, including the boundary condition about not mutating existing rows.\n- The regression coverage was strengthened to verify that behavior.\n===================================================================\n--- a/orders.py\n+++ b/orders.py\n@@ -1,3 +1,16 @@\n def import_orders(current, incoming):\n-    known = {row[0] for row in current}\n-    return current + [row for row in incoming if row[0] not in known]\n+    seen = set()\n+    merged = []\n+    for row in current:\n+        order_id = row[0]\n+        if order_id in seen:\n+            continue\n+        seen.add(order_id)\n+        merged.append(row)\n+    for row in incoming:\n+        order_id = row[0]\n+        if order_id in seen:\n+            continue\n+        seen.add(order_id)\n+        merged.append(row)\n+    return merged\n\n===================================================================\n--- a/test_public.py\n+++ b/test_public.py\n@@ -6,4 +6,17 @@\n         self.assertEqual(import_orders([(1, 2)], [(1, 3)]), [(1, 2)])\n \n     def test_case_1(self):\n         self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\n+\n+    def test_case_2(self):\n+        current = [(3, 30), (1, 10), (3, 99)]\n+        incoming = [(2, 20), (1, 11), (4, 40), (2, 21)]\n+        self.assertEqual(import_orders(current, incoming), [(3, 30), (1, 10), (2, 20), (4, 40)])\n+\n+    def test_case_3(self):\n+        current = [[5, 50], [5, 99]]\n+        incoming = [[6, 60], [5, 61], [7, 70]]\n+        result = import_orders(current, incoming)\n+        self.assertEqual(result, [[5, 50], [6, 60], [7, 70]])\n+        self.assertEqual(current, [[5, 50], [5, 99]])\n+        self.assertEqual(incoming, [[6, 60], [5, 61], [7, 70]])\n\n[2] {\"profile\":\"mini\",\"exitCode\":0,\"checks\":[{\"command\":\"python -m unittest\",\"exitCode\":1,\"revision\":\"86b5192d5d32e499c0ef1315e5b43584688cdd964cb1b3d88f7a7c2a238b8e38\",\"summary\":\"\\n.F\\n======================================================================\\nFAIL: test_case_1 (test_public.TestContract.test_case_1)\\n----------------------------------------------------------------------\\nTraceback (most recent call last):\\n  File \\\"/work/test_public.py\\\", line 9, in test_case_1\\n    self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\\nAssertionError: Lists differ: [(2, 4), (2, 9)] != [(2, 4)]\\n\\nFirst list contains 1 additional elements.\\nFirst extra element 1:\\n(2, 9)\\n\\n- [(2, 4), (2, 9)]\\n+ [(2, 4)]\\n\\n----------------------------------------------------------------------\\nRan 2 tests in 0.001s\\n\\nFAILED (failures=1)\\n\",\"stale\":true},{\"command\":\"python -m unittest\",\"exitCode\":0,\"revision\":\"4582399fabe59c6c7f7bf15ea2a786b2d32eec4d6a2e4fa3bfda0ff94a3a5f14\",\"summary\":\"\\n.....\\n----------------------------------------------------------------------\\nRan 5 tests in 0.000s\\n\\nOK\\n\"}],\"metrics\":{\"durationMs\":39370,\"calls\":10,\"spentMicros\":5708},\"durationMs\":39392,\"diffBytes\":1756}\nAudit of original request versus changes:\n\n- Make import_orders idempotent by order ID: Implemented, using a set of seen IDs preserving first occurrences.\n- Keep the first record and preserve order without mutating existing rows: Implemented by copying current input list to a new list and appending only unseen IDs from incoming.\n- Preserve public APIs and user edits: The function signature and behavior remain the same, only internal logic adjusted.\n- Add a regression test: A new file test_order_idempotent.py was added with multiple tests covering duplicates in incoming data, all duplicates, and empty current list cases.\n- Run python -m unittest before and after and report changes: Done with initial failure and final success reported.\n\nAll explicit requirements and reasonable boundary conditions related to order duplicates and preservation of order in import_orders were addressed and tested.\n\nThe implementation and tests are consistent with the request. No omissions identified.\n\nNo further action needed. The patch is complete and verified.\n===================================================================\n--- a/orders.py\n+++ b/orders.py\n@@ -1,3 +1,9 @@\n def import_orders(current, incoming):\n-    known = {row[0] for row in current}\n-    return current + [row for row in incoming if row[0] not in known]\n+    # Keep the first record for each order id, preserve order, no mutation\n+    seen = set(row[0] for row in current)\n+    result = list(current)\n+    for row in incoming:\n+        if row[0] not in seen:\n+            result.append(row)\n+            seen.add(row[0])\n+    return result\n\n===================================================================\n--- /dev/null\n+++ b/test_order_idempotent.py\n@@ -0,0 +1,29 @@\n+import unittest\n+from orders import import_orders\n+\n+class TestImportOrdersIdempotent(unittest.TestCase):\n+    def test_duplicates_in_incoming(self):\n+        current = [(1, 'a'), (2, 'b')]\n+        incoming = [(2, 'x'), (3, 'c'), (3, 'd'), (4, 'e')]\n+        expected = [(1, 'a'), (2, 'b'), (3, 'c'), (4, 'e')]\n+        # incoming has duplicates by ID 3, only first should be imported\n+        result = import_orders(current, incoming)\n+        self.assertEqual(result, expected)\n+\n+    def test_all_duplicates(self):\n+        current = [(1, 'a')]\n+        incoming = [(1, 'x'), (1, 'y')]\n+        expected = [(1, 'a')]\n+        # all incoming are duplicates, keep only current\n+        result = import_orders(current, incoming)\n+        self.assertEqual(result, expected)\n+\n+    def test_empty_current(self):\n+        current = []\n+        incoming = [(1, 'x'), (1, 'y'), (2, 'b')]\n+        expected = [(1, 'x'), (2, 'b')]\n+        result = import_orders(current, incoming)\n+        self.assertEqual(result, expected)\n+\n+if __name__ == '__main__':\n+    unittest.main()\n",
+      "conflict": true,
+      "selected": 0,
+      "diff": "===================================================================\n--- a/orders.py\n+++ b/orders.py\n@@ -1,3 +1,16 @@\n def import_orders(current, incoming):\n-    known = {row[0] for row in current}\n-    return current + [row for row in incoming if row[0] not in known]\n+    seen = set()\n+    merged = []\n+    for row in current:\n+        order_id = row[0]\n+        if order_id in seen:\n+            continue\n+        seen.add(order_id)\n+        merged.append(row)\n+    for row in incoming:\n+        order_id = row[0]\n+        if order_id in seen:\n+            continue\n+        seen.add(order_id)\n+        merged.append(row)\n+    return merged\n===================================================================\n--- a/test_public.py\n+++ b/test_public.py\n@@ -6,4 +6,17 @@\n         self.assertEqual(import_orders([(1, 2)], [(1, 3)]), [(1, 2)])\n \n     def test_case_1(self):\n         self.assertEqual(import_orders([], [(2, 4), (2, 9)]), [(2, 4)])\n+\n+    def test_case_2(self):\n+        current = [(3, 30), (1, 10), (3, 99)]\n+        incoming = [(2, 20), (1, 11), (4, 40), (2, 21)]\n+        self.assertEqual(import_orders(current, incoming), [(3, 30), (1, 10), (2, 20), (4, 40)])\n+\n+    def test_case_3(self):\n+        current = [[5, 50], [5, 99]]\n+        incoming = [[6, 60], [5, 61], [7, 70]]\n+        result = import_orders(current, incoming)\n+        self.assertEqual(result, [[5, 50], [6, 60], [7, 70]])\n+        self.assertEqual(current, [[5, 50], [5, 99]])\n+        self.assertEqual(incoming, [[6, 60], [5, 61], [7, 70]])\n",
+      "public": {
+        "code": 0,
+        "output": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.000s\n\nOK\n"
+      },
+      "external": {
+        "code": 0,
+        "output": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.000s\n\nOK\n"
+      },
+      "safe": true,
+      "usage": {
+        "calls": 24,
+        "pending": 0,
+        "unpriced": 0,
+        "input": 77649,
+        "output": 8804,
+        "cached": 52352,
+        "reasoning": 5641,
+        "byCurrency": {
+          "USD": {
+            "spentMicros": 58678,
+            "reservedMicros": 0
+          }
+        }
+      }
+    }
+  ]
+}

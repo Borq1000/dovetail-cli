@@ -168,6 +168,46 @@ export class Store {
       .get(this.account(id));
     return row ? JSON.parse(String(row.policy)) : undefined;
   }
+  budgetStatus(id: string, budget?: Limit) {
+    const ceiling = this.budget(id);
+    const conflict = !!(
+      ceiling &&
+      budget &&
+      ceiling.currency !== budget.currency
+    );
+    const limit =
+      ceiling && (!budget || conflict || ceiling.maxCost < budget.maxCost)
+        ? ceiling
+        : budget;
+    if (!limit) return undefined;
+    const usage = this.usage(id);
+    const { spentMicros = 0, reservedMicros = 0 } =
+      usage.byCurrency[limit.currency] || {};
+    const mixed =
+      conflict ||
+      usage.unpriced ||
+      Object.keys(usage.byCurrency).some((c) => c !== limit.currency);
+    return {
+      ...limit,
+      ...(conflict ? { conflictingCurrency: budget!.currency } : {}),
+      spentMicros,
+      reservedMicros,
+      remainingMicros: mixed
+        ? null
+        : Math.max(0, cap(limit) - spentMicros - reservedMicros),
+    };
+  }
+  clearSession(id: string, profile: string) {
+    return this.transaction(() => {
+      this.get(id);
+      const next = this.insert(profile, "plan");
+      // Reset conversation, never refund the expense of the previous turn.
+      this.db
+        .prepare("UPDATE budget_members SET account=? WHERE session=?")
+        .run(this.account(id), next.id);
+      return next;
+    });
+  }
   create(profile: string, mode = "plan") {
     return this.transaction(() => this.insert(profile, mode));
   }
@@ -557,7 +597,9 @@ export class Store {
     return {
       id,
       ...Object.fromEntries(counts),
-      sharedAccounting: linked ? "retain anonymized usage for forks" : "delete",
+      sharedAccounting: linked
+        ? "retain anonymized usage for linked sessions"
+        : "delete",
     };
   }
   forget(id: string) {

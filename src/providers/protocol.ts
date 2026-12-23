@@ -99,7 +99,20 @@ export function prepare(p: Profile, r: ModelRequest) {
         include: ["reasoning.encrypted_content"],
         reasoning: p.effort ? { effort: p.effort } : undefined,
         max_output_tokens: limit,
-        tools: tools?.map((t) => ({ type: "function", ...t, strict: false })),
+        tool_choice:
+          p.provider === "openai" && tools ? r.toolChoice : undefined,
+        tools: tools?.map((t) => ({
+          type: "function",
+          ...t,
+          // Closed zero-argument functions have no optional fields to normalize.
+          strict:
+            p.provider === "openai" &&
+            t.parameters.type === "object" &&
+            t.parameters.additionalProperties === false &&
+            JSON.stringify(t.parameters.properties) === "{}" &&
+            JSON.stringify(t.parameters.required) === "[]" &&
+            Object.keys(t.parameters).length === 4,
+        })),
       },
     };
   const chat = {

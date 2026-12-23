@@ -88,6 +88,11 @@ test("Transcript never releases a partial credential or repeats a completed line
   out.push("secret\nlast");
   out.finish("one\npersonal-secret\nlast");
   assert.deepEqual(lines, ["one", "hidden", "last"]);
+  out.push("REJECTED\n");
+  out.reject();
+  out.finish("Fixed.");
+  assert.match(lines.at(-2)!, /отклонён/);
+  assert.equal(lines.at(-1), "Fixed.");
 });
 
 test("direct argv preserves spaces, empty arguments, Windows paths and fails on unmatched quotes", async () => {
@@ -209,4 +214,60 @@ test("A13/A14 broker keeps partially applied patches unknown and blocks subseque
   db.finish(id, operation.operationId, { report });
   await more();
   assert.equal(count, 1);
+});
+
+test("registry binds the handler to the offered tool and permission, enforces output limits", async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "registry-")));
+  const root = join(base, "repo"),
+    home = join(base, "state");
+  mkdirSync(root);
+  mkdirSync(home, { mode: 0o700 });
+  const config = new Config(home, root);
+  const db = new Store(root, home);
+  t.after(() => {
+    db.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+  const broker = new Broker(
+    config,
+    db,
+    db.create("demo", "build").id,
+    async () => true,
+    "workspace",
+  );
+  assert.deepEqual(broker.registry("build", false), []);
+  config.trust(true);
+  broker.extension = {
+    tools: [
+      { name: "sample", parameters: { type: "object" }, description: "sample" },
+    ],
+    call: async (_call, signal) => {
+      assert(!signal.aborted);
+      return "x".repeat(68000);
+    },
+  };
+  const available = broker.registry("build", false);
+  assert(
+    available.every(
+      (t) =>
+        t.maxOutputChars > 0 &&
+        t.timeoutMs > 0 &&
+        t.policy.permission === "workspace",
+    ),
+  );
+  assert(broker.registry("plan", false).every((t) => t.effect === "read"));
+  const tool = available.find((t) => t.tool.name === "sample")!;
+  assert.equal(tool.effect, "external");
+  const invoke = (name: string) =>
+    tool.handle(
+      { name, id: "call", arguments: {} },
+      new AbortController().signal,
+      () => {},
+    );
+  await assert.rejects(invoke("delete_file"), /registration/);
+  const result = await invoke("sample");
+  assert.equal(result.content.length, tool.maxOutputChars);
+  assert.match(result.content, /\[truncated\]$/);
+  broker.permission = "read-only";
+  await assert.rejects(invoke("sample"), /registration/);
 });

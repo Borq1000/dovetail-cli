@@ -17,6 +17,121 @@ import {
 import { Store } from "../src/store/index.js";
 import { revision } from "../src/evidence.js";
 
+test("A09 ephemeral delegate and compare mask all configured profile values before generation", (t) => {
+  const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "worker mask ")));
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
+  const root = join(tmp, "repo"),
+    home = join(tmp, "home");
+  mkdirSync(root);
+  mkdirSync(home, { mode: 0o700 });
+  // This variable deliberately misses the generic secret-name patterns.
+  const marker = "synthetic-mask-sample-987654";
+  const env: NodeJS.ProcessEnv = {
+    DOVETAIL_HOME: home,
+    DOVETAIL_SAMPLE: marker,
+    PATH: process.env.PATH,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+  };
+  for (const key of [
+    "SystemRoot",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "PATHEXT",
+    "ComSpec",
+  ])
+    if (process.env[key]) env[key] = process.env[key];
+  execFileSync("git", ["init", "--template=", "-q"], { cwd: root, env });
+  writeFileSync(join(root, "sample.txt"), "public-marker " + marker);
+  const profile = {
+    provider: "custom",
+    protocol: "mask-fixture",
+    model: "fixture",
+    baseURL: "http://127.0.0.1:1",
+  };
+  writeFileSync(
+    join(home, "profiles.json"),
+    JSON.stringify({
+      version: 1,
+      defaultProfile: "first",
+      profiles: {
+        first: profile,
+        second: { ...profile, model: "second" },
+        unused: { ...profile, apiKeyEnv: "DOVETAIL_SAMPLE" },
+      },
+    }),
+  );
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ lang: "en" }));
+  const shim = join(tmp, "adapter.mjs");
+  writeFileSync(
+    shim,
+    `
+    import { Terminal } from "${new URL("../src/tui/index.js", import.meta.url).href}"
+    import { registerAdapter } from "${new URL("../src/providers/index.js", import.meta.url).href}"
+    import { Config } from "${new URL("../src/config.js", import.meta.url).href}"
+    import assert from "node:assert/strict"
+    Object.defineProperty(process.stdin,"isTTY",{value:true})
+    Object.defineProperty(process.stdout,"isTTY",{value:true})
+    let masked = 0, workers = 0
+    const trust = Config.prototype.trust
+    Config.prototype.trust = function(on) {
+      if (on && this.root !== process.cwd()) {
+        assert.equal(this.settings.lang, "en")
+        assert.equal(this.trusted, false)
+        workers++
+      }
+      return trust.call(this, on)
+    }
+    registerAdapter("mask-fixture", () => ({
+      estimate(){return {input:100,output:50}},
+      async *generate(request) {
+        const reply = request.messages.find(m => m.role === "tool")
+        if (!reply) {
+          yield {type:"tool.complete",call:{id:"read",name:"read_file",arguments:{path:"sample.txt"}}}
+        } else {
+          assert.ok(!JSON.stringify(request).includes(process.env.DOVETAIL_SAMPLE))
+          assert.ok(reply.content.includes("public-marker [secret]"))
+          masked++
+          yield {type:"text.delta",text:"checked"}
+        }
+        yield {type:"usage", usage:{input:100,output:50}}
+        yield {type:"completed"}
+      }
+    }))
+    Terminal.prototype.run = async function(dispatch) {
+      for (const [command, ...answers] of [
+        ["/trust on","yes"], ["/delegate review inspect","yes"],
+        ["/build"], ["/permissions workspace"], ["/compare first,second inspect","yes",""]
+      ]) {
+        this.ask = async () => {assert.ok(answers.length);return answers.shift()}
+        await dispatch(command,new AbortController().signal)
+        assert.equal(answers.length,0,command)
+      }
+      assert.equal(workers,3)
+      assert.equal(masked,3)
+    }
+  `,
+  );
+  const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(shim).href,
+      cli,
+      "--plain",
+      "--ephemeral",
+      "--max-steps",
+      "2",
+    ],
+    { cwd: root, env, encoding: "utf8", timeout: 60000, windowsHide: true },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.ok(!result.stdout.includes(marker));
+});
+
 // Only the model and keyboard are controlled. Worktrees, policy, verification,
 // child processes, accounting and transport all run through the production CLI.
 test("A22/A18 CLI /compare writes two conflicting patches, verifies selection and delegates read-only review under a shared ledger", async (t) => {

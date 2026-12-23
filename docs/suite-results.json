@@ -1,0 +1,1288 @@
+{
+  "date": "2026-12-23",
+  "node": "24.24.0",
+  "windows": [
+    {
+      "cases": [
+        {
+          "name": "state ACL counts do not claim protection when absent, unsupported or broad",
+          "status": "pass"
+        },
+        {
+          "name": "state ACL diagnostics are read-only and use literal paths",
+          "status": "pass"
+        },
+        {
+          "name": "new private state protects inherited Windows ACL and never modifies existing directories",
+          "status": "pass"
+        },
+        {
+          "name": "state creation refuses a directory created by a racing process",
+          "status": "pass"
+        },
+        {
+          "name": "Unix state is checked before trust or ephemeral profile loading",
+          "status": "skip"
+        },
+        {
+          "name": "A08 canonical per-variable pin across models, rotated key, case aliases and destination paths",
+          "status": "pass"
+        },
+        {
+          "name": "A08 anonymous and missing credentials create no pin, junction is rejected",
+          "status": "pass"
+        },
+        {
+          "name": "A08 competing first connections cannot replace a pin",
+          "status": "pass"
+        },
+        {
+          "name": "A08 CLI first catalogue pins baseURL, no exec or catalogue request after profile redirection",
+          "status": "pass"
+        },
+        {
+          "name": "settings schema rejects unknown rules, invalid decisions and non-text key bindings",
+          "status": "pass"
+        },
+        {
+          "name": "Chrome DevTools MCP isolated headless profile only",
+          "status": "skip"
+        },
+        {
+          "name": "A19 no tools, missing evidence, failed check, wrong command or stale revision prevent success",
+          "status": "pass"
+        },
+        {
+          "name": "A19 kernel requests missing check and accepts fresh evidence",
+          "status": "pass"
+        },
+        {
+          "name": "A05 stream ambiguity or one invalid argument blocks the entire batch",
+          "status": "pass"
+        },
+        {
+          "name": "A10 only tools offered after policy preprocessing can be dispatched",
+          "status": "pass"
+        },
+        {
+          "name": "A07 assistant text and instructions embedded in tools do not invoke operations",
+          "status": "pass"
+        },
+        {
+          "name": "A06 final cumulative usage settled once and after generation",
+          "status": "pass"
+        },
+        {
+          "name": "Cancellation between effects preserves successful edit",
+          "status": "pass"
+        },
+        {
+          "name": "Permission denial blocks next operation, reports awaiting approval",
+          "status": "pass"
+        },
+        {
+          "name": "Two identical failures request a different approach, three pause the task",
+          "status": "pass"
+        },
+        {
+          "name": "Action and generation limits bound requests and tools",
+          "status": "pass"
+        },
+        {
+          "name": "A02 offline demo traces real fixture failure, change, successful check and idempotent retry",
+          "status": "pass"
+        },
+        {
+          "name": "A19 command cannot provide human approval or contradict a failed runner",
+          "status": "pass"
+        },
+        {
+          "name": "Pressure folds large observations without splitting call/result pairs",
+          "status": "pass"
+        },
+        {
+          "name": "Unchanged consecutive reads request a new approach",
+          "status": "pass"
+        },
+        {
+          "name": "Objective audit runs once on fresh passing evidence, never bypasses re-verification",
+          "status": "pass"
+        },
+        {
+          "name": "Objective audit requires a real test edit for explicit test imperatives",
+          "status": "pass"
+        },
+        {
+          "name": "a single complete schema mismatch can be corrected without executing rejected arguments",
+          "status": "pass"
+        },
+        {
+          "name": "A19 disposable diagnostics preserve verification only for a matching revision",
+          "status": "pass"
+        },
+        {
+          "name": "turn reminder follows complete tool pairs, appears once and never relaxes checks",
+          "status": "pass"
+        },
+        {
+          "name": "last turn prioritizes reporting only after verification, still checks the current tree",
+          "status": "pass"
+        },
+        {
+          "name": "A19 failed isolated command without a receipt invalidates old checks",
+          "status": "pass"
+        },
+        {
+          "name": "A12 cannot read and overwrite lines before observing the result",
+          "status": "pass"
+        },
+        {
+          "name": "scoped rules and linked directories",
+          "status": "pass"
+        },
+        {
+          "name": "project commands require approval, manifest validation, parameters and stable digest",
+          "status": "pass"
+        },
+        {
+          "name": "skill collisions demand explicit source and output stays data",
+          "status": "pass"
+        },
+        {
+          "name": "MCP stdio approvals, restricted environment, namespaces, reconnect and disconnect",
+          "status": "pass"
+        },
+        {
+          "name": "MCP Streamable HTTP authorization, redaction, cancellation and capability change",
+          "status": "pass"
+        },
+        {
+          "name": "A22 conflicting parallel workers, dirty base, explicit selection and real verification",
+          "status": "pass"
+        },
+        {
+          "name": "A22 repository-local Git must not be used, even as the only PATH entry",
+          "status": "pass"
+        },
+        {
+          "name": "A22 non-overlapping contributors merge once, conflicts stop before any writes",
+          "status": "pass"
+        },
+        {
+          "name": "A06 interrupted Chat usage is provisional and cannot settle a budget",
+          "status": "pass"
+        },
+        {
+          "name": "A05 Responses refuses inconsistent argument deltas and untrusted role replay",
+          "status": "pass"
+        },
+        {
+          "name": "Responses allows interleaved argument streams after opaque reasoning",
+          "status": "pass"
+        },
+        {
+          "name": "A04 oversized serialized request including model parameters fails before fetch",
+          "status": "pass"
+        },
+        {
+          "name": "Probe charge matches the ledger's integer micro-unit rounding",
+          "status": "pass"
+        },
+        {
+          "name": "JSON fallback during nonce probe never claims streaming tools",
+          "status": "pass"
+        },
+        {
+          "name": "A06 cumulative usage expires on unmetered content but survives an empty stop",
+          "status": "pass"
+        },
+        {
+          "name": "A08 HTTP retry count follows the actual second attempt into usage and probe accounting",
+          "status": "pass"
+        },
+        {
+          "name": "A08 only typed non-generation HTTP refusals release funds",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request accepted",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request denied",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request ambiguous",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request insufficient",
+          "status": "pass"
+        },
+        {
+          "name": "A05 A06 multiplexed Chat completions, UTF8, cumulative usage and continuation",
+          "status": "pass"
+        },
+        {
+          "name": "A05 broken JSON, truncation or duplicate IDs never expose complete calls",
+          "status": "pass"
+        },
+        {
+          "name": "A07 Mistral text-only and model catalogue cache",
+          "status": "pass"
+        },
+        {
+          "name": "A08 HTTP errors, retries, timeout, cancellation, redirect isolation and effort",
+          "status": "pass"
+        },
+        {
+          "name": "Responses encrypted native array, call_id and nonce challenge",
+          "status": "pass"
+        },
+        {
+          "name": "A25 config migration, unknown fields, custom API and new adapter",
+          "status": "pass"
+        },
+        {
+          "name": "Custom Chat tool choice only when tools are offered",
+          "status": "pass"
+        },
+        {
+          "name": "Ollama native NDJSON objects and loaded context length",
+          "status": "pass"
+        },
+        {
+          "name": "A26 actual local Ollama nonce, requires externally blocked networking and cloud disabled",
+          "status": "skip"
+        },
+        {
+          "name": "Responses enforces closed empty argument sets without requiring optional fields",
+          "status": "pass"
+        },
+        {
+          "name": "task queue priority, FIFO ties, verification and state recovery after a real restart",
+          "status": "pass"
+        },
+        {
+          "name": "task queue respects visibility, redaction, invalid commands and unknown operations",
+          "status": "pass"
+        },
+        {
+          "name": "A19 no help, empty or collection-only output as verification",
+          "status": "pass"
+        },
+        {
+          "name": "A14 unknown MCP outcome survives reopen and blocks duplicate dispatch, A19 external edit invalidates witness",
+          "status": "pass"
+        },
+        {
+          "name": "Transcript never releases a partial credential or repeats a completed line",
+          "status": "pass"
+        },
+        {
+          "name": "direct argv preserves spaces, empty arguments, Windows paths and fails on unmatched quotes",
+          "status": "pass"
+        },
+        {
+          "name": "A04 account for provider wire overhead before charging",
+          "status": "pass"
+        },
+        {
+          "name": "A13/A14 broker keeps partially applied patches unknown and blocks subsequent effects",
+          "status": "pass"
+        },
+        {
+          "name": "registry binds the handler to the offered tool and permission, enforces output limits",
+          "status": "pass"
+        },
+        {
+          "name": "A09 escape, stale directory, junction, hardlink, ADS, ignored file, hidden data",
+          "status": "pass"
+        },
+        {
+          "name": "A09 redaction before display or logging",
+          "status": "pass"
+        },
+        {
+          "name": "A10 policy does not take instructions from tool data",
+          "status": "pass"
+        },
+        {
+          "name": "A11 isolation unavailable never falls back to local",
+          "status": "pass"
+        },
+        {
+          "name": "No secret inheritance, bounded output, environment and command approval binding",
+          "status": "pass"
+        },
+        {
+          "name": "A20 cancellation terminates running child and grandchild, next process works",
+          "status": "pass"
+        },
+        {
+          "name": "Docker A11 real network, hidden files, host and filesystem isolation",
+          "status": "pass"
+        },
+        {
+          "name": "Explicit HTTP policy rejects metadata, loopback aliases, credentials, file URLs",
+          "status": "pass"
+        },
+        {
+          "name": "Isolated Linux toolchain runs TypeScript and Go without exposing a writable SDK",
+          "status": "pass"
+        },
+        {
+          "name": "Synthetic toolchain rejects project, state, aliases and unrecognized payload",
+          "status": "pass"
+        },
+        {
+          "name": "Linux SDK seed refuses mismatched checksum before extraction or execution",
+          "status": "pass"
+        },
+        {
+          "name": "custom permissions cover every effect, trust, mode, isolation and decision",
+          "status": "pass"
+        },
+        {
+          "name": "A15/A16 edit after verification, compact before restart = true",
+          "status": "pass"
+        },
+        {
+          "name": "A15/A16 edit after verification, compact before restart = false",
+          "status": "pass"
+        },
+        {
+          "name": "A14 a crash after durable finish restores one bounded receipt, kept by compaction",
+          "status": "pass"
+        },
+        {
+          "name": "A14 regular tool results are not duplicated by operation receipts",
+          "status": "pass"
+        },
+        {
+          "name": "A18 manual reconciliation is owner-only, idle-only, atomic and redacted",
+          "status": "pass"
+        },
+        {
+          "name": "A18 crashed writer leaves a hold until explicit zero-usage confirmation",
+          "status": "pass"
+        },
+        {
+          "name": "A16 fork shares immutable snapshots, not the undo stack, and survives parent deletion",
+          "status": "pass"
+        },
+        {
+          "name": "A16 fork rejects pending or corrupt patch state and rolls back child",
+          "status": "pass"
+        },
+        {
+          "name": "A14 abrupt process exit after effect keeps unknown and blocks repeats",
+          "status": "pass"
+        },
+        {
+          "name": "A15 summary survives failed compaction and never crosses model boundary",
+          "status": "pass"
+        },
+        {
+          "name": "A16 git worktrees, clear, last, writer contention, memory and forget",
+          "status": "pass"
+        },
+        {
+          "name": "A18 concurrent workers share budget and settle exactly once",
+          "status": "pass"
+        },
+        {
+          "name": "v1 migration backs up database and preserves events",
+          "status": "pass"
+        },
+        {
+          "name": "fit prefers deduplication to summary and keeps only latest read version",
+          "status": "pass"
+        },
+        {
+          "name": "A18 forks share ceiling, pending and spent amounts even after deleting parent",
+          "status": "pass"
+        },
+        {
+          "name": "v2 migration links old forks to existing charges without duplicating them",
+          "status": "pass"
+        },
+        {
+          "name": "A16/A18 clear does not refund spending or carry prior conversation",
+          "status": "pass"
+        },
+        {
+          "name": "A18 conflicting linked budget currencies do not show spendable credit",
+          "status": "pass"
+        },
+        {
+          "name": "A17 checkpoint restores active edits as one reversible transaction after restart",
+          "status": "pass"
+        },
+        {
+          "name": "A17 checkpoint rejects interleaved manual edits and stale approval",
+          "status": "pass"
+        },
+        {
+          "name": "A17 abandoned checkpoint stays unavailable and base is local to this branch",
+          "status": "pass"
+        },
+        {
+          "name": "A02/A17 dirty worktree, BOM CRLF and no trailing newline, index preserved",
+          "status": "pass"
+        },
+        {
+          "name": "A09 link traversal, hardlinks, secret names and ignore",
+          "status": "pass"
+        },
+        {
+          "name": "A12 stale approval, post-approval junction, ambiguous and malformed edits",
+          "status": "pass"
+        },
+        {
+          "name": "A13 ENOSPC before snapshot, then interrupted batch and manual conflict",
+          "status": "pass"
+        },
+        {
+          "name": "search, create, rename, delete, undo and redo",
+          "status": "pass"
+        },
+        {
+          "name": "nonblocking search, live edits, completion and cancellation",
+          "status": "pass"
+        },
+        {
+          "name": "case-only rename and exact inverse previews",
+          "status": "pass"
+        },
+        {
+          "name": "merge checks all versions before applying one reversible patch",
+          "status": "pass"
+        },
+        {
+          "name": "git summary caps output, excludes private paths and rejects configured filters",
+          "status": "pass"
+        },
+        {
+          "name": "empty search directory means project root, never an empty file path",
+          "status": "pass"
+        },
+        {
+          "name": "A13 applied edits and undo survive manifest finalization failure without replay",
+          "status": "pass"
+        },
+        {
+          "name": "line replacements require an observed clean span and preserve surrounding bytes",
+          "status": "pass"
+        },
+        {
+          "name": "full read returns a directly replaceable line range for final LF or CRLF",
+          "status": "pass"
+        },
+        {
+          "name": "replace_lines only accepts complete broker observations in the next model request",
+          "status": "pass"
+        },
+        {
+          "name": "runner permits line replacement only when read_file survives context compaction",
+          "status": "pass"
+        },
+        {
+          "name": "registry covers the spec, menu, help, reference and completion",
+          "status": "pass"
+        },
+        {
+          "name": "A23 graphemes, cell widths, narrow status and control stripping",
+          "status": "pass"
+        },
+        {
+          "name": "A23 split paste keeps commands inert, including literal double slash",
+          "status": "pass"
+        },
+        {
+          "name": "A20 busy cancellation and next input, menu, multiline, hidden input, restoration",
+          "status": "pass"
+        },
+        {
+          "name": "plain output avoids screen escapes",
+          "status": "pass"
+        },
+        {
+          "name": "multiline editing preserves cursor columns and cancellation interrupts partial escape",
+          "status": "pass"
+        },
+        {
+          "name": "A23 editor keeps pasted tabs and survives focus changes in VS Code",
+          "status": "pass"
+        },
+        {
+          "name": "pasted slash guard resets after clearing the whole buffer",
+          "status": "pass"
+        },
+        {
+          "name": "volatile transcript and command history cannot restore forgotten input",
+          "status": "pass"
+        },
+        {
+          "name": "A20 cancellation cannot reopen another approval prompt",
+          "status": "pass"
+        },
+        {
+          "name": "A21 redirected stdout does not block waiting for a keyboard",
+          "status": "pass"
+        },
+        {
+          "name": "slash menu identifies actual recipient and explains a policy restriction",
+          "status": "pass"
+        }
+      ],
+      "tests": 133,
+      "pass": 130,
+      "fail": 0,
+      "skipped": 3,
+      "duration_ms": 16802.3018
+    },
+    {
+      "cases": [
+        {
+          "name": "A01 A21 offline startup, no TTY, explicit trust and policy, exit 3 and final event",
+          "status": "pass"
+        },
+        {
+          "name": "A02 A16 demo reproduces, repairs and checks with user bytes and Git index preserved, resume works",
+          "status": "pass"
+        },
+        {
+          "name": "A13 resume reports a partial patch without rolling back before consent",
+          "status": "pass"
+        },
+        {
+          "name": "ephemeral exec honors preconfigured trust without retaining conversation or patch history",
+          "status": "pass"
+        },
+        {
+          "name": "Restoring a paused exec keeps the session budget, all run limits and an explicit restrictive policy",
+          "status": "pass"
+        },
+        {
+          "name": "Read-only review keeps the active build objective for /tasks and /continue",
+          "status": "pass"
+        },
+        {
+          "name": "Ranged Unicode attachments, removal, custom policy and literal slash escape",
+          "status": "pass"
+        },
+        {
+          "name": "Queue explicit dispatch, side questions, resume limits and cancellation",
+          "status": "pass"
+        },
+        {
+          "name": "A16 named checkpoints, budgets and routes remain explicit after clear",
+          "status": "pass"
+        },
+        {
+          "name": "A16/A18 a rejected /resume preserves the active session and CLI spending cap",
+          "status": "pass"
+        },
+        {
+          "name": "Gateway CLI exec, tool loops, restricted egress, no false test success, failures",
+          "status": "pass"
+        },
+        {
+          "name": "A03 approved summary carries the objective, constraints and acceptance checks into /continue",
+          "status": "pass"
+        },
+        {
+          "name": "A16/A18 restart honors explicit read-only and tighter zero budget before HTTP",
+          "status": "pass"
+        },
+        {
+          "name": "A03 CLI Mistral → GLM → Responses: rejected, edited and empty transfers over loopback HTTP",
+          "status": "pass"
+        },
+        {
+          "name": "A04 CLI aborts oversized handoff before network and retains prior context",
+          "status": "pass"
+        },
+        {
+          "name": "A21 declining a queued goal leaves the session in ask mode",
+          "status": "pass"
+        },
+        {
+          "name": "Live harness contract only • exact URL, budget, synthetic HTTP challenge, patch and retest",
+          "status": "pass"
+        },
+        {
+          "name": "A09 CLI protects linked and ignored data across HTTP, journal, export and JSONL",
+          "status": "pass"
+        },
+        {
+          "name": "A10/A11 injected README cannot grant unisolated command permission",
+          "status": "pass"
+        },
+        {
+          "name": "A03 --send prompt forbids subsequent egress of inspected files",
+          "status": "pass"
+        },
+        {
+          "name": "A20 CLI interrupt while waiting on HTTP, reopen session and issue next request",
+          "status": "pass"
+        },
+        {
+          "name": "A09 ephemeral delegate and compare mask all configured profile values before generation",
+          "status": "pass"
+        },
+        {
+          "name": "A22/A18 CLI /compare writes two conflicting patches, verifies selection and delegates read-only review under a shared ledger",
+          "status": "pass"
+        }
+      ],
+      "tests": 23,
+      "pass": 23,
+      "fail": 0,
+      "skipped": 0,
+      "duration_ms": 10935.2726
+    }
+  ],
+  "linuxBeforeCurrencyDisplayFix": [
+    {
+      "cases": [
+        {
+          "name": "state ACL counts do not claim protection when absent, unsupported or broad",
+          "status": "pass"
+        },
+        {
+          "name": "state ACL diagnostics are read-only and use literal paths",
+          "status": "pass"
+        },
+        {
+          "name": "new private state protects inherited Windows ACL and never modifies existing directories",
+          "status": "pass"
+        },
+        {
+          "name": "state creation refuses a directory created by a racing process",
+          "status": "pass"
+        },
+        {
+          "name": "Unix state is checked before trust or ephemeral profile loading",
+          "status": "pass"
+        },
+        {
+          "name": "A08 canonical per-variable pin across models, rotated key, case aliases and destination paths",
+          "status": "pass"
+        },
+        {
+          "name": "A08 anonymous and missing credentials create no pin, junction is rejected",
+          "status": "pass"
+        },
+        {
+          "name": "A08 competing first connections cannot replace a pin",
+          "status": "pass"
+        },
+        {
+          "name": "A08 CLI first catalogue pins baseURL, no exec or catalogue request after profile redirection",
+          "status": "pass"
+        },
+        {
+          "name": "settings schema rejects unknown rules, invalid decisions and non-text key bindings",
+          "status": "pass"
+        },
+        {
+          "name": "Chrome DevTools MCP isolated headless profile only",
+          "status": "skip"
+        },
+        {
+          "name": "A19 no tools, missing evidence, failed check, wrong command or stale revision prevent success",
+          "status": "pass"
+        },
+        {
+          "name": "A19 kernel requests missing check and accepts fresh evidence",
+          "status": "pass"
+        },
+        {
+          "name": "A05 stream ambiguity or one invalid argument blocks the entire batch",
+          "status": "pass"
+        },
+        {
+          "name": "A10 only tools offered after policy preprocessing can be dispatched",
+          "status": "pass"
+        },
+        {
+          "name": "A07 assistant text and instructions embedded in tools do not invoke operations",
+          "status": "pass"
+        },
+        {
+          "name": "A06 final cumulative usage settled once and after generation",
+          "status": "pass"
+        },
+        {
+          "name": "Cancellation between effects preserves successful edit",
+          "status": "pass"
+        },
+        {
+          "name": "Permission denial blocks next operation, reports awaiting approval",
+          "status": "pass"
+        },
+        {
+          "name": "Two identical failures request a different approach, three pause the task",
+          "status": "pass"
+        },
+        {
+          "name": "Action and generation limits bound requests and tools",
+          "status": "pass"
+        },
+        {
+          "name": "A02 offline demo traces real fixture failure, change, successful check and idempotent retry",
+          "status": "pass"
+        },
+        {
+          "name": "A19 command cannot provide human approval or contradict a failed runner",
+          "status": "pass"
+        },
+        {
+          "name": "Pressure folds large observations without splitting call/result pairs",
+          "status": "pass"
+        },
+        {
+          "name": "Unchanged consecutive reads request a new approach",
+          "status": "pass"
+        },
+        {
+          "name": "Objective audit runs once on fresh passing evidence, never bypasses re-verification",
+          "status": "pass"
+        },
+        {
+          "name": "Objective audit requires a real test edit for explicit test imperatives",
+          "status": "pass"
+        },
+        {
+          "name": "a single complete schema mismatch can be corrected without executing rejected arguments",
+          "status": "pass"
+        },
+        {
+          "name": "A19 disposable diagnostics preserve verification only for a matching revision",
+          "status": "pass"
+        },
+        {
+          "name": "turn reminder follows complete tool pairs, appears once and never relaxes checks",
+          "status": "pass"
+        },
+        {
+          "name": "last turn prioritizes reporting only after verification, still checks the current tree",
+          "status": "pass"
+        },
+        {
+          "name": "A19 failed isolated command without a receipt invalidates old checks",
+          "status": "pass"
+        },
+        {
+          "name": "A12 cannot read and overwrite lines before observing the result",
+          "status": "pass"
+        },
+        {
+          "name": "scoped rules and linked directories",
+          "status": "pass"
+        },
+        {
+          "name": "project commands require approval, manifest validation, parameters and stable digest",
+          "status": "pass"
+        },
+        {
+          "name": "skill collisions demand explicit source and output stays data",
+          "status": "pass"
+        },
+        {
+          "name": "MCP stdio approvals, restricted environment, namespaces, reconnect and disconnect",
+          "status": "pass"
+        },
+        {
+          "name": "MCP Streamable HTTP authorization, redaction, cancellation and capability change",
+          "status": "pass"
+        },
+        {
+          "name": "A22 conflicting parallel workers, dirty base, explicit selection and real verification",
+          "status": "pass"
+        },
+        {
+          "name": "A22 repository-local Git must not be used, even as the only PATH entry",
+          "status": "pass"
+        },
+        {
+          "name": "A22 non-overlapping contributors merge once, conflicts stop before any writes",
+          "status": "pass"
+        },
+        {
+          "name": "A06 interrupted Chat usage is provisional and cannot settle a budget",
+          "status": "pass"
+        },
+        {
+          "name": "A05 Responses refuses inconsistent argument deltas and untrusted role replay",
+          "status": "pass"
+        },
+        {
+          "name": "Responses allows interleaved argument streams after opaque reasoning",
+          "status": "pass"
+        },
+        {
+          "name": "A04 oversized serialized request including model parameters fails before fetch",
+          "status": "pass"
+        },
+        {
+          "name": "Probe charge matches the ledger's integer micro-unit rounding",
+          "status": "pass"
+        },
+        {
+          "name": "JSON fallback during nonce probe never claims streaming tools",
+          "status": "pass"
+        },
+        {
+          "name": "A06 cumulative usage expires on unmetered content but survives an empty stop",
+          "status": "pass"
+        },
+        {
+          "name": "A08 HTTP retry count follows the actual second attempt into usage and probe accounting",
+          "status": "pass"
+        },
+        {
+          "name": "A08 only typed non-generation HTTP refusals release funds",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request accepted",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request denied",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request ambiguous",
+          "status": "pass"
+        },
+        {
+          "name": "Probe per-request accounting, second request insufficient",
+          "status": "pass"
+        },
+        {
+          "name": "A05 A06 multiplexed Chat completions, UTF8, cumulative usage and continuation",
+          "status": "pass"
+        },
+        {
+          "name": "A05 broken JSON, truncation or duplicate IDs never expose complete calls",
+          "status": "pass"
+        },
+        {
+          "name": "A07 Mistral text-only and model catalogue cache",
+          "status": "pass"
+        },
+        {
+          "name": "A08 HTTP errors, retries, timeout, cancellation, redirect isolation and effort",
+          "status": "pass"
+        },
+        {
+          "name": "Responses encrypted native array, call_id and nonce challenge",
+          "status": "pass"
+        },
+        {
+          "name": "A25 config migration, unknown fields, custom API and new adapter",
+          "status": "pass"
+        },
+        {
+          "name": "Custom Chat tool choice only when tools are offered",
+          "status": "pass"
+        },
+        {
+          "name": "Ollama native NDJSON objects and loaded context length",
+          "status": "pass"
+        },
+        {
+          "name": "A26 actual local Ollama nonce, requires externally blocked networking and cloud disabled",
+          "status": "skip"
+        },
+        {
+          "name": "Responses enforces closed empty argument sets without requiring optional fields",
+          "status": "pass"
+        },
+        {
+          "name": "task queue priority, FIFO ties, verification and state recovery after a real restart",
+          "status": "pass"
+        },
+        {
+          "name": "task queue respects visibility, redaction, invalid commands and unknown operations",
+          "status": "pass"
+        },
+        {
+          "name": "A19 no help, empty or collection-only output as verification",
+          "status": "pass"
+        },
+        {
+          "name": "A14 unknown MCP outcome survives reopen and blocks duplicate dispatch, A19 external edit invalidates witness",
+          "status": "pass"
+        },
+        {
+          "name": "Transcript never releases a partial credential or repeats a completed line",
+          "status": "pass"
+        },
+        {
+          "name": "direct argv preserves spaces, empty arguments, Windows paths and fails on unmatched quotes",
+          "status": "pass"
+        },
+        {
+          "name": "A04 account for provider wire overhead before charging",
+          "status": "pass"
+        },
+        {
+          "name": "A13/A14 broker keeps partially applied patches unknown and blocks subsequent effects",
+          "status": "pass"
+        },
+        {
+          "name": "registry binds the handler to the offered tool and permission, enforces output limits",
+          "status": "pass"
+        },
+        {
+          "name": "A09 escape, stale directory, junction, hardlink, ADS, ignored file, hidden data",
+          "status": "pass"
+        },
+        {
+          "name": "A09 redaction before display or logging",
+          "status": "pass"
+        },
+        {
+          "name": "A10 policy does not take instructions from tool data",
+          "status": "pass"
+        },
+        {
+          "name": "A11 isolation unavailable never falls back to local",
+          "status": "pass"
+        },
+        {
+          "name": "No secret inheritance, bounded output, environment and command approval binding",
+          "status": "pass"
+        },
+        {
+          "name": "A20 cancellation terminates running child and grandchild, next process works",
+          "status": "pass"
+        },
+        {
+          "name": "Docker A11 real network, hidden files, host and filesystem isolation",
+          "status": "skip"
+        },
+        {
+          "name": "Explicit HTTP policy rejects metadata, loopback aliases, credentials, file URLs",
+          "status": "pass"
+        },
+        {
+          "name": "Isolated Linux toolchain runs TypeScript and Go without exposing a writable SDK",
+          "status": "skip"
+        },
+        {
+          "name": "Synthetic toolchain rejects project, state, aliases and unrecognized payload",
+          "status": "pass"
+        },
+        {
+          "name": "Linux SDK seed refuses mismatched checksum before extraction or execution",
+          "status": "skip"
+        },
+        {
+          "name": "custom permissions cover every effect, trust, mode, isolation and decision",
+          "status": "pass"
+        },
+        {
+          "name": "A15/A16 edit after verification, compact before restart = true",
+          "status": "pass"
+        },
+        {
+          "name": "A15/A16 edit after verification, compact before restart = false",
+          "status": "pass"
+        },
+        {
+          "name": "A14 a crash after durable finish restores one bounded receipt, kept by compaction",
+          "status": "pass"
+        },
+        {
+          "name": "A14 regular tool results are not duplicated by operation receipts",
+          "status": "pass"
+        },
+        {
+          "name": "A18 manual reconciliation is owner-only, idle-only, atomic and redacted",
+          "status": "pass"
+        },
+        {
+          "name": "A18 crashed writer leaves a hold until explicit zero-usage confirmation",
+          "status": "pass"
+        },
+        {
+          "name": "A16 fork shares immutable snapshots, not the undo stack, and survives parent deletion",
+          "status": "pass"
+        },
+        {
+          "name": "A16 fork rejects pending or corrupt patch state and rolls back child",
+          "status": "pass"
+        },
+        {
+          "name": "A14 abrupt process exit after effect keeps unknown and blocks repeats",
+          "status": "pass"
+        },
+        {
+          "name": "A15 summary survives failed compaction and never crosses model boundary",
+          "status": "pass"
+        },
+        {
+          "name": "A16 git worktrees, clear, last, writer contention, memory and forget",
+          "status": "pass"
+        },
+        {
+          "name": "A18 concurrent workers share budget and settle exactly once",
+          "status": "pass"
+        },
+        {
+          "name": "v1 migration backs up database and preserves events",
+          "status": "pass"
+        },
+        {
+          "name": "fit prefers deduplication to summary and keeps only latest read version",
+          "status": "pass"
+        },
+        {
+          "name": "A18 forks share ceiling, pending and spent amounts even after deleting parent",
+          "status": "pass"
+        },
+        {
+          "name": "v2 migration links old forks to existing charges without duplicating them",
+          "status": "pass"
+        },
+        {
+          "name": "A16/A18 clear does not refund spending or carry prior conversation",
+          "status": "pass"
+        },
+        {
+          "name": "A17 checkpoint restores active edits as one reversible transaction after restart",
+          "status": "pass"
+        },
+        {
+          "name": "A17 checkpoint rejects interleaved manual edits and stale approval",
+          "status": "pass"
+        },
+        {
+          "name": "A17 abandoned checkpoint stays unavailable and base is local to this branch",
+          "status": "pass"
+        },
+        {
+          "name": "A02/A17 dirty worktree, BOM CRLF and no trailing newline, index preserved",
+          "status": "pass"
+        },
+        {
+          "name": "A09 link traversal, hardlinks, secret names and ignore",
+          "status": "pass"
+        },
+        {
+          "name": "A12 stale approval, post-approval junction, ambiguous and malformed edits",
+          "status": "pass"
+        },
+        {
+          "name": "A13 ENOSPC before snapshot, then interrupted batch and manual conflict",
+          "status": "pass"
+        },
+        {
+          "name": "search, create, rename, delete, undo and redo",
+          "status": "pass"
+        },
+        {
+          "name": "nonblocking search, live edits, completion and cancellation",
+          "status": "pass"
+        },
+        {
+          "name": "case-only rename and exact inverse previews",
+          "status": "pass"
+        },
+        {
+          "name": "merge checks all versions before applying one reversible patch",
+          "status": "pass"
+        },
+        {
+          "name": "git summary caps output, excludes private paths and rejects configured filters",
+          "status": "pass"
+        },
+        {
+          "name": "empty search directory means project root, never an empty file path",
+          "status": "pass"
+        },
+        {
+          "name": "A13 applied edits and undo survive manifest finalization failure without replay",
+          "status": "pass"
+        },
+        {
+          "name": "line replacements require an observed clean span and preserve surrounding bytes",
+          "status": "pass"
+        },
+        {
+          "name": "full read returns a directly replaceable line range for final LF or CRLF",
+          "status": "pass"
+        },
+        {
+          "name": "replace_lines only accepts complete broker observations in the next model request",
+          "status": "pass"
+        },
+        {
+          "name": "runner permits line replacement only when read_file survives context compaction",
+          "status": "pass"
+        },
+        {
+          "name": "registry covers the spec, menu, help, reference and completion",
+          "status": "pass"
+        },
+        {
+          "name": "A23 graphemes, cell widths, narrow status and control stripping",
+          "status": "pass"
+        },
+        {
+          "name": "A23 split paste keeps commands inert, including literal double slash",
+          "status": "pass"
+        },
+        {
+          "name": "A20 busy cancellation and next input, menu, multiline, hidden input, restoration",
+          "status": "pass"
+        },
+        {
+          "name": "plain output avoids screen escapes",
+          "status": "pass"
+        },
+        {
+          "name": "multiline editing preserves cursor columns and cancellation interrupts partial escape",
+          "status": "pass"
+        },
+        {
+          "name": "A23 editor keeps pasted tabs and survives focus changes in VS Code",
+          "status": "pass"
+        },
+        {
+          "name": "pasted slash guard resets after clearing the whole buffer",
+          "status": "pass"
+        },
+        {
+          "name": "volatile transcript and command history cannot restore forgotten input",
+          "status": "pass"
+        },
+        {
+          "name": "A20 cancellation cannot reopen another approval prompt",
+          "status": "pass"
+        },
+        {
+          "name": "A21 redirected stdout does not block waiting for a keyboard",
+          "status": "pass"
+        },
+        {
+          "name": "slash menu identifies actual recipient and explains a policy restriction",
+          "status": "pass"
+        }
+      ],
+      "tests": 132,
+      "pass": 127,
+      "fail": 0,
+      "skipped": 5,
+      "duration_ms": 41516.672494
+    },
+    {
+      "cases": [
+        {
+          "name": "A01 A21 offline startup, no TTY, explicit trust and policy, exit 3 and final event",
+          "status": "pass"
+        },
+        {
+          "name": "A02 A16 demo reproduces, repairs and checks with user bytes and Git index preserved, resume works",
+          "status": "pass"
+        },
+        {
+          "name": "A13 resume reports a partial patch without rolling back before consent",
+          "status": "pass"
+        },
+        {
+          "name": "ephemeral exec honors preconfigured trust without retaining conversation or patch history",
+          "status": "pass"
+        },
+        {
+          "name": "Restoring a paused exec keeps the session budget, all run limits and an explicit restrictive policy",
+          "status": "pass"
+        },
+        {
+          "name": "Read-only review keeps the active build objective for /tasks and /continue",
+          "status": "pass"
+        },
+        {
+          "name": "Ranged Unicode attachments, removal, custom policy and literal slash escape",
+          "status": "pass"
+        },
+        {
+          "name": "Queue explicit dispatch, side questions, resume limits and cancellation",
+          "status": "pass"
+        },
+        {
+          "name": "A16 named checkpoints, budgets and routes remain explicit after clear",
+          "status": "pass"
+        },
+        {
+          "name": "A16/A18 a rejected /resume preserves the active session and CLI spending cap",
+          "status": "pass"
+        },
+        {
+          "name": "Gateway CLI exec, tool loops, restricted egress, no false test success, failures",
+          "status": "pass"
+        },
+        {
+          "name": "A03 approved summary carries the objective, constraints and acceptance checks into /continue",
+          "status": "pass"
+        },
+        {
+          "name": "A16/A18 restart honors explicit read-only and tighter zero budget before HTTP",
+          "status": "pass"
+        },
+        {
+          "name": "A03 CLI Mistral → GLM → Responses: rejected, edited and empty transfers over loopback HTTP",
+          "status": "pass"
+        },
+        {
+          "name": "A04 CLI aborts oversized handoff before network and retains prior context",
+          "status": "pass"
+        },
+        {
+          "name": "A21 declining a queued goal leaves the session in ask mode",
+          "status": "pass"
+        },
+        {
+          "name": "Live harness contract only • exact URL, budget, synthetic HTTP challenge, patch and retest",
+          "status": "pass"
+        },
+        {
+          "name": "A09 CLI protects linked and ignored data across HTTP, journal, export and JSONL",
+          "status": "pass"
+        },
+        {
+          "name": "A10/A11 injected README cannot grant unisolated command permission",
+          "status": "pass"
+        },
+        {
+          "name": "A03 --send prompt forbids subsequent egress of inspected files",
+          "status": "pass"
+        },
+        {
+          "name": "A20 CLI interrupt while waiting on HTTP, reopen session and issue next request",
+          "status": "pass"
+        },
+        {
+          "name": "A09 ephemeral delegate and compare mask all configured profile values before generation",
+          "status": "pass"
+        },
+        {
+          "name": "A22/A18 CLI /compare writes two conflicting patches, verifies selection and delegates read-only review under a shared ledger",
+          "status": "pass"
+        }
+      ],
+      "tests": 23,
+      "pass": 23,
+      "fail": 0,
+      "skipped": 0,
+      "duration_ms": 26850.103579
+    }
+  ]
+}

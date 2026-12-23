@@ -291,9 +291,16 @@ export class Journal {
     kind: "edit" | "undo" | "redo",
     patch?: Change[],
     blobs?: Map<string, string>,
+    restore?: { id: string; head: string },
   ) {
     return this.lock((h) => {
       if (h.pending) throw Error("Pending patch: recover before writing");
+      if (
+        restore &&
+        (h.done.at(-1)?.id !== restore.head ||
+          !isDeepStrictEqual(patch, this.inverseSince(h, restore.id)))
+      )
+        throw Error("Conflict: checkpoint history changed after approval");
       const tx = patch
         ? { id: randomUUID(), changes: patch }
         : (kind === "undo" ? h.done : h.redo).at(-1);
@@ -350,6 +357,71 @@ export class Journal {
       this.persist(h);
       return point;
     });
+  }
+  checkpoints() {
+    const h = this.history();
+    const active = new Set(["base", ...h.done.map((tx) => tx.id)]);
+    return [...new Set(h.points.filter((id) => active.has(id)))];
+  }
+  // Collapse a continuous sequence of agent changes to one inverse per
+  // path. The first preimage includes any pre-existing user work. If the
+  // agent ever built on a manual edit in the middle, there is no safe
+  // single inverse for that path.
+  private inverseSince(h: History, id: string) {
+    if (h.pending) throw Error("Pending patch: recover before restoring");
+    const start =
+      id === "base" ? 0 : h.done.findIndex((tx) => tx.id === id) + 1;
+    if (!h.points.includes(id) || (id !== "base" && !start))
+      throw Error("Checkpoint is not on the active branch");
+    const inverse = new Map<string, Change>();
+    for (const tx of h.done.slice(start)) {
+      for (const c of tx.changes) {
+        if (c.rename) throw Error("Use /undo for case-only renames");
+        const key =
+          process.platform === "win32" ? c.path.toLowerCase() : c.path;
+        const prior = inverse.get(key);
+        if (prior) {
+          if (prior.path !== c.path || !same(prior.before, c.before))
+            throw Error(
+              "Conflict: external edit between agent changes to " + c.path,
+            );
+          prior.before = c.after;
+        } else
+          inverse.set(key, { path: c.path, before: c.after, after: c.before });
+      }
+    }
+    for (const c of inverse.values()) this.check(c.path, c.before);
+    const patch = [...inverse.values()]
+      .reverse()
+      .filter((c) => !same(c.before, c.after));
+    if (!patch.length) throw Error("Nothing to restore");
+    return patch;
+  }
+  restoreCheckpoint(id: string) {
+    const history = this.history();
+    const patch = this.inverseSince(history, id);
+    const head = history.done.at(-1)!.id;
+    let diff = "";
+    for (const { path, before, after } of patch) {
+      if (before && after && before.mode !== after.mode)
+        diff +=
+          "Mode " +
+          path +
+          " " +
+          before.mode.toString(8) +
+          " → " +
+          after.mode.toString(8) +
+          "\n";
+      diff += preview(path, this.content(before), this.content(after));
+      if (diff.length > 120000)
+        throw Error("Checkpoint diff too large for full review; use /undo");
+    }
+    return {
+      diff,
+      paths: patch.map((c) => c.path),
+      protected: true,
+      apply: () => this.commit("edit", patch, undefined, { id, head }),
+    };
   }
   diff(path?: string) {
     const h = this.history();

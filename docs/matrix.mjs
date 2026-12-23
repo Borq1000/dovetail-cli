@@ -10,7 +10,7 @@ for (let [i, line] of lines.entries()) {
     code ||
     !line || line===">" || line.startsWith("| Действие ") ||
     line.startsWith("```") ||
-    i < 10 ||
+    (i < 10 && ![2,4,6].includes(i)) ||
     i >= 378 ||
     /^\| (?:-|Команда|Пакет|Профиль |Группа |Сущность |Этап |ID )/.test(line)
   )
@@ -18,11 +18,13 @@ for (let [i, line] of lines.entries()) {
   if (line.startsWith("#")) {
     out +=
       "\n" +
-      line +
+      (i === 2 ? "## Основная цель" : line) +
       "\n\n| ТЗ | Требование | Статус и проверка |\n|---|---|---|\n";
     continue;
   }
+  if (!status[i+1]) throw Error("Missing evidence for line " + (i+1));
   let label = line
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/^([> |-]+|\d+\. )/, "")
     .replace(/\s*\|\s*/g, " · ")
     .replace(/\s+/g, " ");

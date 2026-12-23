@@ -23,7 +23,7 @@ function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "dovetail-binding-"));
   const home = join(dir, "home"),
     root = join(dir, "project");
-  mkdirSync(home);
+  mkdirSync(home, { mode: 0o700 });
   mkdirSync(root);
   const old = process.env[ref];
   process.env[ref] = value;
@@ -179,5 +179,31 @@ test("A08 CLI first catalogue pins baseURL, no exec or catalogue request after p
     "Hello",
   );
   await run(3, "models", "--provider", "m");
+  await run(3, "models", "--provider", "m", "--ephemeral");
   assert.deepEqual(requests, ["/first/models"]);
+});
+
+test("settings schema rejects unknown rules, invalid decisions and non-text key bindings", async (t) => {
+  const { Config } = await import("../src/config.js");
+  const home = mkdtempSync(join(tmpdir(), "settings-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const settings = join(home, "settings.json");
+  const valid = {
+    lang: "en",
+    bindings: { up: "down" },
+    custom: { read: "allow", process: "ask", write: "deny" },
+  };
+  writeFileSync(settings, JSON.stringify(valid));
+  assert.deepEqual(new Config(home, home).settings, valid);
+  for (const bad of [
+    null,
+    { custom: { reed: "allow" } },
+    { custom: { process: true } },
+    { bindings: { enter: 1 } },
+    { lang: "?" },
+    { trust: true },
+  ]) {
+    writeFileSync(settings, JSON.stringify(bad));
+    assert.throws(() => new Config(home, home), /Invalid settings/);
+  }
 });

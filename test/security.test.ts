@@ -416,3 +416,51 @@ test(
     }
   },
 );
+
+test("custom permissions cover every effect, trust, mode, isolation and decision", () => {
+  const effects = [
+    "read",
+    "write",
+    "protected",
+    "process",
+    "network",
+    "external",
+  ] as const;
+  for (const effect of effects)
+    for (const trusted of [false, true])
+      for (const sandbox of [false, true])
+        for (const mode of ["ask", "plan", "build", "review", "goal"])
+          for (const rule of [undefined, "deny", "ask", "allow"] as const) {
+            const custom = rule === undefined ? {} : { [effect]: rule };
+            const got = decide({
+              mode,
+              permission: "custom",
+              effect,
+              trusted,
+              sandbox,
+              custom,
+            });
+            const label = JSON.stringify({
+              effect,
+              mode,
+              trusted,
+              sandbox,
+              rule,
+            });
+            if (
+              !trusted ||
+              mode === "ask" ||
+              !rule ||
+              rule === "deny" ||
+              (effect !== "read" && ["review", "plan"].includes(mode))
+            ) {
+              assert.equal(got, "deny", label);
+            } else if (
+              rule === "ask" ||
+              ["protected", "external", "network"].includes(effect) ||
+              (effect === "process" && !sandbox)
+            ) {
+              assert.equal(got, "ask", label);
+            } else assert.equal(got, "allow", label);
+          }
+});
