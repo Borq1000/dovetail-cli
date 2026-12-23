@@ -237,3 +237,70 @@ test(
     assert.match(failed.content, /visible-failure/);
   },
 );
+
+import { Terminal } from "../src/tui/index.js";
+import { interactive } from "../src/interactive.js";
+
+test(
+  "F058 /deps test invokes a real isolated npm install and test after an explicit one-shot review",
+  { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
+  async (t) => {
+    const f = fixture(t, true);
+    process.env.DOVETAIL_SANDBOX_IMAGE = process.env.DOVETAIL_WORKER_TEST_IMAGE;
+    for (const stream of [process.stdin, process.stdout]) {
+      const descriptor = Object.getOwnPropertyDescriptor(stream, "isTTY");
+      Object.defineProperty(stream, "isTTY", {
+        value: true,
+        configurable: true,
+      });
+      t.after(() => {
+        if (descriptor) Object.defineProperty(stream, "isTTY", descriptor);
+        else Reflect.deleteProperty(stream, "isTTY");
+      });
+    }
+    const shown: string[] = [];
+    t.mock.method(Terminal.prototype, "write", (line: string) =>
+      shown.push(line),
+    );
+    let approvals = 0;
+    t.mock.method(
+      Terminal.prototype,
+      "run",
+      async function (
+        this: Terminal,
+        dispatch: Parameters<Terminal["run"]>[0],
+      ) {
+        this.ask = async () => {
+          approvals++;
+          return "yes";
+        };
+        await dispatch("/deps test", new AbortController().signal);
+      },
+    );
+    await interactive({
+      db: f.db,
+      session: f.session,
+      config: f.config,
+      permission: "workspace",
+      plain: true,
+      limits: { maxActions: 2, maxSteps: 2, timeoutMs: 120000 },
+    });
+    assert.equal(approvals, 1);
+    assert.match(shown.join(" "), /offline-verified/);
+    const events = f.db.events(f.session.id);
+    assert.ok(
+      events.some(
+        (e) =>
+          e.type === "tool.result" &&
+          e.data.name === "deps_test" &&
+          e.data.ok === true &&
+          e.data.snapshot,
+      ),
+    );
+    assert.equal(
+      events.filter((e) => e.type === "operation.process").length,
+      1,
+    );
+    assert.ok(!existsSync(join(f.root, "node_modules")));
+  },
+);

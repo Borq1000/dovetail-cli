@@ -354,6 +354,7 @@ export async function interactive(o: Options) {
         "build",
         "paste-image",
         "goal",
+        "deps",
         "test",
         "run",
         "mcp",
@@ -1614,6 +1615,21 @@ export async function interactive(o: Options) {
           else fail("Use /jobs [lost|log|stop|input <id>]");
         }
         break;
+      case "deps": {
+        writer();
+        trusted();
+        if (arg !== "test") fail("/deps test");
+        const { dependencyTest } = await import("./dependencies.js");
+        const result = await dependencyTest(broker, s, signal);
+        record("tool.result", {
+          name: "deps_test",
+          ok: result.ok,
+          snapshot: result.snapshot,
+          untrusted: true,
+        });
+        show(result);
+        break;
+      }
       case "run":
       case "test":
         if (name === "run" && !arg) fail("Command required");

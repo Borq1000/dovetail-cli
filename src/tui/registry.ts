@@ -107,6 +107,12 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   ["undo", "", "Отменить правку агента", "Undo agent edit"],
   ["redo", "", "Повторить правку", "Redo agent edit"],
+  [
+    "deps",
+    "test",
+    "Зависимости npm из кэша и тест в Docker",
+    "Offline npm install and test in Docker",
+  ],
   ["test", "[command]", "Запустить проверку", "Run a check"],
   ["run", "command", "Подтвердить и выполнить", "Approve and execute"],
   [
