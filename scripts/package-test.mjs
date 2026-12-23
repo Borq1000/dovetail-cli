@@ -158,14 +158,49 @@ try {
   const dbPath = join(home, "history.sqlite");
   const old = new DatabaseSync(dbPath);
   try {
-    const journal = old
-      .prepare("SELECT type FROM events WHERE session=? ORDER BY seq")
-      .all(last.sessionId)
-      .map((row) => row.type);
+    const rows = old
+      .prepare("SELECT type, data FROM events WHERE session=? ORDER BY seq")
+      .all(last.sessionId);
+    const journal = rows.map((row) => row.type);
+    // CLI JSONL is public. Each invocation also has a pair of local
+    // policy receipts around its private operation journal (when present).
     assert.deepEqual(
       journal.filter((type) => !type.startsWith("operation.")),
-      events.map((e) => e.type),
+      events.flatMap((e) => e.type === "tool.started"
+        ? [e.type, "permission.automatic", "permission.outcome"]
+        : [e.type]),
     );
+    const expected = [
+      ["read_file", "error"], ["create_file", "ok"], ["read_file", "ok"],
+      ["read_file", "error"], ["create_file", "ok"], ["demo_test", "failed"],
+      ["replace_text", "ok"], ["demo_test", "ok"],
+    ];
+    const operations = new Set();
+    for (const [i,row] of rows.entries()) {
+      if (row.type !== "tool.started") continue;
+      const decision = JSON.parse(rows[i+1].data);
+      assert.equal(decision.name, JSON.parse(row.data).name);
+      assert.equal(decision.approved, true);
+      assert.equal(decision.decision, "allow");
+      assert.ok(decision.operationId && !operations.has(decision.operationId));
+      operations.add(decision.operationId);
+      let j = i + 2;
+      while (rows[j].type.startsWith("operation.")) {
+        assert.equal(JSON.parse(rows[j].data).operationId, decision.operationId);
+        j++;
+      }
+      assert.equal(rows[j].type, "permission.outcome");
+      const outcome = JSON.parse(rows[j].data);
+      assert.equal(outcome.operationId, decision.operationId);
+      assert.equal(outcome.aborted, false);
+      assert.equal(outcome.revoked, false);
+      const result = JSON.parse(rows.slice(j+1).find(r=>r.type==="tool.result").data);
+      assert.equal(result.name, decision.name);
+      assert.deepEqual([result.name, outcome.outcome], expected[operations.size - 1]);
+      assert.equal(result.ok, outcome.outcome === "ok");
+      if (outcome.outcome === "error") assert.match(result.content, /File not found/);
+    }
+    assert.equal(operations.size, 8);
     assert.deepEqual(
       journal.filter((type) => type.startsWith("operation.")),
       Array(3)
