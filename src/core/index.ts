@@ -338,6 +338,16 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       throw fault(6, "Workspace changed during verification");
     return result;
   }
+  // Artifact and output criteria cannot be matched to a command name. Use
+  // the same verifier as completion, including its workspace revision check.
+  function readyForReview() {
+    if (!strict) return !missingChecks(goal).length;
+    const passing = () =>
+      goal.doneEvidence.some((c) => !c.stale && c.exitCode === 0);
+    if (!passing()) return false;
+    const result = assess();
+    return !result.missing.length && !result.pending.length && passing();
+  }
   const observations = new Observations();
   let reviewRequested = false;
   let correcting = false;
@@ -379,7 +389,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         !requestedEvidence &&
         !correcting &&
         !regression?.missing &&
-        !missingChecks(goal).length
+        readyForReview()
       )
         messages.push({
           role: "user",
@@ -766,8 +776,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         o.verifyObjective &&
         !reviewRequested &&
         o.mode === "build" &&
-        !missingChecks(goal).length &&
-        !adapt
+        !adapt &&
+        readyForReview()
       ) {
         reviewRequested = true;
         change(

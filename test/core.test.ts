@@ -1,5 +1,8 @@
 ﻿import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   demoAdapter,
   demoFiles,
@@ -333,6 +336,26 @@ test("Objective audit runs once on fresh passing evidence, never bypasses re-ver
   const plan = setup([[call("1"), done], ready], { ...options, mode: "plan" });
   assert.equal((await plan.run()).code, 0);
   assert.equal(plan.requests[1].messages.at(-1)!.role, "tool");
+});
+test("Objective audit requires the actual artifact and fresh command in a strict build", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-audit-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const content of ["wrong", "Hello"]) {
+    writeFileSync(join(root, "report.txt"), content);
+    const runner = setup([[call("test"), done], ready, ready], {
+      task: "Create report.txt containing the exact text Hello",
+      goal: { acceptanceChecks: ["file:report.txt=Hello", "node --test"] },
+      verifyObjective: true,
+      currentRevision: () => "v1",
+      verificationRoot: () => root,
+    });
+    const out = await runner.run();
+    const audits = out.messages.filter(
+      (m) => m.role === "user" && m.content.includes("audit the original request"),
+    );
+    assert.equal(audits.length, content === "Hello" ? 1 : 0);
+    assert.equal(out.status === "completed", content === "Hello");
+  }
 });
 test("Objective audit requires a real test edit for explicit test imperatives", async () => {
   const task =
