@@ -1,4 +1,4 @@
-import { price } from "../store/ledger.js";
+import { settlement } from "../store/ledger.js";
 import { randomUUID } from "node:crypto";
 import { capabilities, checkProfile } from "./config.js";
 import { generate, prepare, scope } from "./protocol.js";
@@ -53,6 +53,9 @@ async function list(p: Profile, signal: AbortSignal) {
       const data = await fetchList("/models");
       for (const row of data.data ?? data) {
         const supports = row.capabilities?.function_calling;
+        // Compatible APIs may provide an explicit per-model list. Boolean
+        // support alone does not tell us which values can be serialized.
+        const effort = row.capabilities?.reasoning_effort;
         models.push({
           id: row.id,
           capabilities: {
@@ -68,6 +71,11 @@ async function list(p: Profile, signal: AbortSignal) {
                   ? "yes"
                   : "no"
                 : "unknown",
+            ...(Array.isArray(effort)
+              ? { effort }
+              : effort === false
+                ? { effort: [] }
+                : {}),
             contextTokens: row.max_context_length ?? undefined,
             maxOutputTokens: row.max_output_tokens ?? undefined,
           },
@@ -126,7 +134,7 @@ async function probe(
   const cap = capabilities(p);
   if (cap.tools === "no")
     throw new ProtocolError(
-      "Model catalogue excludes tools. Choose another profile before probing.",
+      "Profile or catalogue excludes tools. Choose another profile before probing.",
     );
   const total: Usage = {
     input: 0,
@@ -137,7 +145,8 @@ async function probe(
   };
   let metered = true,
     streamed = true;
-  let billedMicros = 0;
+  let billedMicros = 0,
+    conservative = false;
   async function turn() {
     signal.throwIfAborted();
     credential(p);
@@ -184,7 +193,9 @@ async function probe(
     if (!usage) metered = false;
     else {
       settle(usage, true);
-      billedMicros += price(usage, p.tariff) ?? 0;
+      const charge = settlement(usage, p.tariff);
+      billedMicros += charge.cost ?? 0;
+      conservative ||= charge.unclassifiedInput !== undefined;
       for (const k of Object.keys(total) as (keyof Usage)[])
         if (usage[k] === undefined) delete total[k];
         else total[k] = total[k]! + usage[k]!;
@@ -220,6 +231,12 @@ async function probe(
     durationMs: Date.now() - start,
     currency: t?.currency,
     cost: micros === null ? undefined : micros / 1e6,
+    costBasis:
+      micros === null
+        ? undefined
+        : conservative
+          ? "conservative-estimate"
+          : "tariff-estimate",
   };
   if (scope(p) === account) observedProbe(p, result);
   return result;
@@ -232,12 +249,7 @@ const builtin: Factory = (p) => ({
       p,
       AbortSignal.any([signal, AbortSignal.timeout(p.timeoutMs ?? 15000)]),
     ),
-  probe: (model, signal, hooks) =>
-    probe(
-      { ...p, model, capabilities: { ...p.capabilities, tools: "unknown" } },
-      signal,
-      hooks,
-    ),
+  probe: (model, signal, hooks) => probe({ ...p, model }, signal, hooks),
   generate: (r, signal) => generate(p, r, signal),
   estimate: (r) => ({
     input: Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 64,

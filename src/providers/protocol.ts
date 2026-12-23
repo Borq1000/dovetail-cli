@@ -77,11 +77,7 @@ function messages(p: Profile, r: ModelRequest) {
 export function prepare(p: Profile, r: ModelRequest) {
   validateControls(p);
   const cap = capabilities(p);
-  if (
-    r.toolChoice === "required" &&
-    p.capabilities?.tools !== "no" &&
-    (!r.tools?.length || cap.tools === "no")
-  )
+  if (r.toolChoice === "required" && (!r.tools?.length || cap.tools === "no"))
     throw new ProtocolError("Required tools unsupported for model");
 
   const input = messages(p, r);

@@ -40,6 +40,20 @@ export function cacheModels(p: Profile, models: ModelDescriptor[]) {
     if (!m.id || ids.has(m.id))
       throw new ProtocolError("Invalid or ambiguous model ID");
     ids.add(m.id);
+    const effort = m.capabilities?.effort;
+    if (
+      effort !== undefined &&
+      (!Array.isArray(effort) ||
+        new Set(effort).size !== effort.length ||
+        effort.some(
+          (level) =>
+            typeof level !== "string" ||
+            !level.trim() ||
+            level.length > 2048 ||
+            /[\u0000-\u001f\u007f]/.test(level),
+        ))
+    )
+      throw new ProtocolError("Invalid model effort list");
     for (const n of [
       m.capabilities?.contextTokens,
       m.capabilities?.maxOutputTokens,
@@ -72,11 +86,11 @@ const flags = [
   "temperature",
 ] as const;
 const limits = ["contextTokens", "maxOutputTokens"] as const;
-export function capabilityReport(p: Profile) {
+export function capabilityReport(p: Profile, live = true) {
   const id = key(p);
-  const entry = catalogue.get(id);
+  const entry = live ? catalogue.get(id) : undefined;
   const row = entry?.models.find((m) => m.id === p.model)?.capabilities;
-  const probe = probing.has(p) ? undefined : probes.get(id + p.model);
+  const probe = !live || probing.has(p) ? undefined : probes.get(id + p.model);
   const asserted = p.capabilities;
   const builtin =
     p.provider === "hetzner" &&
@@ -107,6 +121,13 @@ export function capabilityReport(p: Profile) {
       ...(asserted?.effort ? ["profile"] : []),
     ],
   };
+  // A catalog can narrow a trusted wire contract, never expand it. Retain
+  // this restriction after expiry, like a negative capability observation.
+  if (row?.effort) {
+    const allowed = new Set(row.effort);
+    effective.effort = effective.effort.filter((level) => allowed.has(level));
+    sources.effort.push("catalog");
+  }
   for (const name of flags) {
     const values: Array<[string, Support | undefined]> = [
       ["profile", asserted?.[name]],
@@ -176,13 +197,15 @@ export function requestedOutput(p: Profile, r: ModelRequest) {
 export function validateControls(
   p: Profile,
   path = "profile",
-  staticOnly = false,
+  source: "adapter" | "profile" | "request" = "request",
 ) {
-  const cap = capabilities(p);
+  // Loading profiles or refreshing a catalog must remain possible when an
+  // observation narrows a saved control. Revalidate it at serialization time.
+  const cap = capabilityReport(p, source === "request").effective;
   if (
     p.effort &&
     !cap.effort.includes(p.effort) &&
-    !(staticOnly && p.provider === "hetzner" && !cap.effort.length)
+    !(source === "adapter" && p.provider === "hetzner" && !cap.effort.length)
   )
     throw new ProtocolError(path + ".effort unsupported");
   if (
@@ -204,7 +227,7 @@ export function validateControls(
   const params = p.params ?? {};
   for (const name of Object.keys(params)) {
     if (
-      !staticOnly &&
+      source !== "adapter" &&
       p.protocol === "responses" &&
       !["temperature", "top_p"].includes(name)
     )

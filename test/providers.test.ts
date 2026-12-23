@@ -277,11 +277,12 @@ test("Custom Chat tool choice only when tools are offered", async (t) => {
   const p = { ...presets.custom, baseURL };
   await read(p, req);
   await read(p, { ...req, toolChoice: "required" });
-  await read(
-    { ...p, capabilities: { tools: "no" } },
-    { ...req, toolChoice: "required" },
-  );
+  const textOnly: Profile = { ...p, capabilities: { tools: "no" } };
+  await read(textOnly, req);
   assert.deepEqual(choices, [undefined, "required", undefined]);
+  const refused = await read(textOnly, { ...req, toolChoice: "required" });
+  assert.equal(refused.at(-1)?.type, "error");
+  assert.equal(choices.length, 3);
 });
 test("Ollama native NDJSON objects and loaded context length", async (t) => {
   const baseURL = await local(t, (res, b, path) => {

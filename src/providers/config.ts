@@ -82,7 +82,7 @@ export function checkProfile(p: Profile, path = "profile", adapter = false) {
   }
   // Plugin callers can change the protocol or model before generation.
   // Persisted profiles and serialized requests always validate the full contract.
-  validateControls(p, path, adapter);
+  validateControls(p, path, adapter ? "adapter" : "profile");
   if (p.protocol === "ollama" && /(?:-cloud|:cloud)$/i.test(p.model))
     throw new Error(path + ".model must be local");
 }

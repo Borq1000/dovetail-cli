@@ -98,6 +98,7 @@ export interface Probe extends Capabilities {
   usage?: Usage;
   durationMs: number;
   cost?: number;
+  costBasis?: "conservative-estimate" | "tariff-estimate";
   currency?: string;
   time: string;
 }
