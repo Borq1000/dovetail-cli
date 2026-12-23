@@ -29,6 +29,9 @@ for (const name of probes) {
 
 const mandatory = {
   G01: [
+    "History upgrade backs up the final committed legacy write",
+    "History opener rejects a newer version",
+    "History restart rolls back an interrupted migration",
     "SDK concurrent first use from six projects",
     "SDK launches per-project isolated JSONL sessions",
     "F228 /export after restart",
@@ -41,6 +44,11 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "F070 exact denial survives reopening",
+    "F070 concurrent denial beats pending approval",
+    "F043 ask mode keeps both writers",
+    "F043 deny a worker deletion",
+    "F043 refusal in the parent stops delegated MCP",
     "F042 versioned planning",
     "F042 broker rejects writes",
     "F042 consent cannot cross attempts",
@@ -68,6 +76,7 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F241 hard exit during second worker",
     "F154 exec verifies an actual file",
     "F154 a green unrelated test",
     "F154 journal failure",
@@ -99,6 +108,8 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "F005 F083 two authors keep distinct routes",
+    "N02 coordinator allocation blocks one worker before dispatch: timeout",
     "N02 coordinator allocation blocks one worker before dispatch: tokens",
     "N02 coordinator allocation blocks one worker before dispatch: money",
     "F012 CLI with restricted read-only hierarchy and local HTTP model: policy",
@@ -150,6 +161,10 @@ const mandatory = {
     "G01/G06 re-trusting a replacement",
   ],
   G07: [
+    "F075 F078 /connect",
+    "F086 persisted Ollama and Z.ai booleans",
+    "F087 configured response ceiling",
+    "F087 a catalogue change after reservation",
     "F084 F085 F088 F089 F096 F141",
     "F096 429 cannot replay",
     "G07 discovered capabilities affect",
@@ -157,6 +172,8 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "G08 enforce actual dispatch budget on assignment",
+    "G08 enforce actual dispatch budget on ancestor-money",
     "F257 F259 paused team",
     "F258 two concurrent agents",
     "F272 /budget one dollar",
@@ -244,6 +261,9 @@ const mandatory = {
 const suites = [
   "sdk",
   "store-start",
+  "store-migration",
+  "model-options",
+  "project-denials",
   "plan44",
   "completion44",
   "access",
@@ -308,6 +328,9 @@ const suites = [
   .concat(
     [
       "identity",
+      "author-models",
+      "team-restart",
+      "connect",
       "plan44",
       "completion44",
       "experiments",
