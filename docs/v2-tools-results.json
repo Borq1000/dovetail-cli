@@ -1,0 +1,170 @@
+{
+  "F156": [
+    "Частично",
+    "src/tools/index.ts · FileTools.read, files.ts",
+    "developer-tools.test F156, tools.test A09",
+    "Прочитано окно большого UTF-8 файла с проверкой границ и фильтрацией секрета",
+    "Вход до 16 МиБ, большие файлы только для чтения"
+  ],
+  "F157": [
+    "Частично",
+    "FileTools.prepare · create_file, write_file",
+    "developer-tools.test F157, tools.test create",
+    "Полная замена текста и создание в свободном пути проверены по байтам",
+    "Существующий текст требуется полностью прочитать, двоичная запись не предусмотрена"
+  ],
+  "F158": [
+    "Полностью",
+    "FileTools.prepare · replace_text и replace_lines",
+    "access.test G10, tools.test line replacements",
+    "Изменена видимая часть текущей версии. Устаревший текст, скрытые строки и усечённый фрагмент отклонены",
+    "Текстовая замена с однозначным совпадением"
+  ],
+  "F159": [
+    "Полностью",
+    "FileTools.prepare · apply_patch",
+    "access.test G10 ordered patch, tools.test A13",
+    "Проверены последовательность замен, промежуточные вставки и отказ при невидимой области",
+    "Точные замены, до 50 за пакет"
+  ],
+  "F160": [
+    "Частично",
+    "FileTools.prepare · apply_patch, apply_unified_diff",
+    "developer-tools.test F160, access.test G10",
+    "Unified diff принят при точных координатах, смещение и устаревшие участки отклонены",
+    "Заголовки смены пути, создание и удаление файлов через diff не поддержаны"
+  ],
+  "F161": [
+    "Частично",
+    "FileTools.prepare · delete_file, remove_directory",
+    "tools.test search/create/rename/delete, developer-tools.test F164–166",
+    "Удаление текста и пустого каталога проверено с обратными изменениями",
+    "Без рекурсивного и двоичного удаления"
+  ],
+  "F162": [
+    "Полностью",
+    "FileTools.prepare · move_file",
+    "tools.test case-only rename, search/create/rename/delete",
+    "Подтверждена смена регистра с точным обратным изменением",
+    "Один допустимый текстовый файл"
+  ],
+  "F163": [
+    "Частично",
+    "FileTools.prepare · move_file",
+    "tools.test search/create/rename/delete",
+    "Проверен перенос файла в свободное назначение",
+    "Нет перемещения дерева каталогов и произвольных бинарных данных"
+  ],
+  "F164": [
+    "Частично",
+    "FileTools.prepare · copy_file",
+    "developer-tools.test F164–166",
+    "Копирование подтверждено. Повтор в занятый путь, смена исходника и выход из проекта отклонены",
+    "Только полностью прочитанный текст"
+  ],
+  "F165": [
+    "Полностью",
+    "FileTools.prepare · create_directory",
+    "developer-tools.test F164–166",
+    "Вложенный каталог создан и виден при перечислении. Защищённые пути отклонены",
+    "Создание в пределах проекта"
+  ],
+  "F166": [
+    "Полностью",
+    "src/tools/scan.ts · scan list_directory",
+    "developer-tools.test F164–166",
+    "Проверено содержимое страницы, включая пустой каталог с типом directory",
+    "Возвращает только непосредственно доступных потомков"
+  ],
+  "F167": [
+    "Полностью",
+    "src/tools/scan.ts · scan glob",
+    "tools.test search/create/rename/delete",
+    "Проверено совпадение шаблона **/*.ts по пути",
+    "Исключения проекта, таймер и пределы размера выдачи сохраняются"
+  ],
+  "F168": [
+    "Частично",
+    "src/tools/scan.ts · scan grep, FileTools.search",
+    "developer-tools.test F168, tools.test nonblocking search",
+    "Проверен поздний матч регулярного выражения с контекстом, ограничение покрытия и прерывание поиска",
+    "Ограниченный текстовый обход, без межстрочных выражений"
+  ],
+  "F169": [
+    "Частично",
+    "FileTools.search · code_search, src/intelligence/index.ts · queryProject",
+    "intelligence.test F180 F184, tools.test nonblocking search",
+    "На локальном индексе проверяются обновление и ранжирование, права перепроверяются перед обращением",
+    "Индекс ограничен объёмом и выборкой допустимых документов"
+  ],
+  "F170": [
+    "Частично",
+    "FileTools.search · symbols, queryProject",
+    "intelligence.test F181–183, tools.test nonblocking search",
+    "Проверены структурированные символы, исключение комментариев и строк",
+    "Покрытие грамматик зависит от языка"
+  ],
+  "F171": [
+    "Частично",
+    "FileTools.search · references, queryProject",
+    "intelligence.test F182 F183, tools.test search/create/rename/delete",
+    "Разрешение импорта проверяется по UTF-16 координатам, отдельный поиск возможен по имени",
+    "Поиск по имени сам по себе не доказывает тождество символов"
+  ],
+  "F172": [
+    "Частично",
+    "src/tools/git.ts · git_status_page",
+    "developer-tools.test F172–174, tools.test git summary",
+    "Проверены страница со смещением и фильтрация приватных путей",
+    "Ограничение размера ответа Git"
+  ],
+  "F173": [
+    "Частично",
+    "src/tools/git.ts · git_diff",
+    "developer-tools.test F172–174",
+    "В diff попал новый файл. Фильтры и индекс проверены до и после вызова",
+    "Текстовый diff с пределом объёма"
+  ],
+  "F174": [
+    "Частично",
+    "src/tools/git.ts · git_log_page, git_show",
+    "developer-tools.test F172–174",
+    "По offset=1 получен первый из двух коммитов",
+    "Без графа и сложного поиска по истории"
+  ],
+  "F175": [
+    "Частично",
+    "src/security/process.ts · runProcess, src/interactive.ts · /background --pty",
+    "job-tools.test F175, access.test G02",
+    "В локальном Docker проверены isatty обоих потоков, ввод строки и ответ. Инструменты модели не получили доступ к PTY",
+    "Нет эмулятора экрана или восстановления stdin. Требуется образ с Python и timeout"
+  ],
+  "F176": [
+    "Частично",
+    "src/security/jobs.ts · JobSupervisor.start, /background",
+    "job-tools.test F176–177, job-recovery.test F177",
+    "Проверены старт в Docker, отмена, отзыв доверия и отказ при отсутствии изоляции",
+    "Лимит 4 процесса и 10 минут. Без сети, записи в рабочий проект и фонового хоста"
+  ],
+  "F177": [
+    "Частично",
+    "JobSupervisor.recover, src/security/ownership.ts · inspectOwned",
+    "job-recovery.test F177, job-tools.test F177",
+    "После обрыва CLI получен очищенный лог, проверен отказ для чужой сессии, неверного образа и истёкшего доступа. Подтверждена адресная остановка и отсутствие ложной записи при exit 17",
+    "Без локальной квитанции вмешательство исключено. После аварии возможна оставшаяся временная копия"
+  ],
+  "F178": [
+    "Частично",
+    "src/security/search.ts · searchRequest, parseSearch, Broker.execute · web_search",
+    "job-tools.test F178",
+    "Проверены URL запроса, согласование, отсев опасных ссылок и очистка результата на локальных данных",
+    "Живой поиск не проверялся. Нужен доверенный публичный SearXNG с JSON и отдельное разрешение"
+  ],
+  "F179": [
+    "Частично",
+    "src/security · http_get, Broker.execute",
+    "job-tools.test F179, security.test",
+    "Публичный example.com ответил HTML с Example Domain. Проверены ограничения на адреса",
+    "Публичный HTTP(S) без авторизации, редиректов и двоичных данных, до 64 КиБ"
+  ]
+}

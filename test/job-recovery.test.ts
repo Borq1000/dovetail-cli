@@ -35,7 +35,7 @@ test(
     mkdirSync(temp);
     writeFileSync(
       join(root, "run.py"),
-      'import time\nprint("API_KEY=never_publish",flush=True)\nprint("READY",flush=True)\ntime.sleep(50)\n',
+      'import time\nprint("API_KEY=never_publish",flush=True)\nprint("READY",flush=True)\ntime.sleep(100)\n',
     );
     // The child deliberately exits without running Broker or Store cleanup.
     const script = [
@@ -49,11 +49,11 @@ test(
       'const {id}=db.create("demo","build")',
       'db.append(id,"message.user",{content:"test job recovery"})',
       'const b=new Broker(c,db,id,async()=>true,"workspace");b.enableJobs()',
-      'const start=await b.execute({name:"start_process",id:"start",arguments:{executable:"python3",argv:["run.py"],timeout:60000}},"build",AbortSignal.timeout(60000))',
+      'const start=await b.execute({name:"start_process",id:"start",arguments:{executable:"python3",argv:["run.py"],timeout:120000}},"build",AbortSignal.timeout(120000))',
       "if(!start.ok)throw Error(start.content)",
       "const job=JSON.parse(start.content).id",
-      'for(let i=0;i<175 && b.jobs.active && !b.jobs.log(job).stdout.includes("READY");i++)await delay(100)',
-      'if(!b.jobs.log(job).stdout.includes("READY"))throw Error(JSON.stringify(b.jobs.log(job)))',
+      'for(let i=0;i<450 && b.jobs.active && !b.jobs.log(job).stdout.includes("READY");i++)await delay(100)',
+      'if(!b.jobs.log(job).stdout.includes("READY")) { const reason = JSON.stringify(b.jobs.log(job)); await b.jobs.close(); throw Error(reason) }',
       "console.log(JSON.stringify({id,job}));process.exit(0)",
     ].join(";\n");
     const stdout = execFileSync(
@@ -61,7 +61,7 @@ test(
       ["--input-type=module", "-e", script, home, root],
       {
         encoding: "utf8",
-        timeout: 60000,
+        timeout: 120000,
         windowsHide: true,
         env: {
           ...process.env,

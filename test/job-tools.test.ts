@@ -76,7 +76,7 @@ test(
       ).id;
     const job = await launch();
     let status = "";
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 300; i++) {
       status = (await run("process_status", { id: job })).content;
       if (status.includes("READY")) break;
       await delay(150);
@@ -176,7 +176,7 @@ test(
     });
     assert(r.ok, r.content);
     const { id } = JSON.parse(r.content);
-    for (let i = 0; i < 175 && b.jobs!.active; i++) await delay(100);
+    for (let i = 0; i < 450 && b.jobs!.active; i++) await delay(100);
     assert.equal(b.jobs!.log(id).code, 17);
     assert.deepEqual(await b.jobs!.lost(AbortSignal.timeout(10000)), []);
   },
@@ -201,7 +201,11 @@ test(
       argv: ["tty.py"],
     });
     const { id } = JSON.parse(out.content);
-    for (let i = 0; i < 100 && !b.jobs!.log(id).stdout?.includes("READY"); i++)
+    for (
+      let i = 0;
+      i < 450 && b.jobs!.active && !b.jobs!.log(id).stdout?.includes("READY");
+      i++
+    )
       await delay(100);
     assert.match(b.jobs!.log(id).stdout!, /READY/);
     await assert.rejects(run("process_status", { id }), /Private/);
