@@ -12,7 +12,7 @@
 `/providers` | Поставщики и профили | List providers and profiles | —
 `/models [provider\|favorites]` | Каталог моделей | List models | →
 `/model [profile]` | Выбор профиля и перенос данных | Switch profile and review handoff | —
-`/effort [level]` | Глубина рассуждения | Set reasoning effort | —
+`/effort [level\|--clear]` | Глубина рассуждения | Set reasoning effort | —
 `/profile [favorite on\|off]` | Параметры модели | Show model settings | —
 `/permissions [read-only\|ask\|accept-edits\|auto\|workspace\|custom]` | Изменить политику | Set permission policy | —
 `/approvals [list\|history\|revoke ID\|all]` | Просмотр и отзыв правил | Inspect and revoke grants | —
@@ -69,7 +69,7 @@
 `/pause` | Приостановить задачу | Pause task | —
 `/continue` | Возобновить работу | Continue task | →
 `/memory [help\|list\|add\|save\|edit\|pin\|unpin\|withdraw\|forget] [args]` | Управление памятью и получателями | Manage memory and recipients | —
-`/project [status\|set\|export] [args]` | Статус проекта и экспорт | Project status and export | —
+`/project [status\|set\|issue\|export] [args]` | Статус проекта и экспорт | Project status and export | —
 `/autostatus [on\|off]` | Собирать состояние проекта | Track local project status | —
 `/skills [find\|create\|edit\|run\|assign\|name] [args]` | Навыки | Skills and assignments | →
 `/hooks [enable user\|enable project\|log\|off]` | Правила автоматизации | Automation rules | —
