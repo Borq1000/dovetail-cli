@@ -36,6 +36,8 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "F051 /delegate build",
+    "F051 custom protected denial",
     "F048 CLI restricts independent reviewer snapshots",
     "F048 each restricted worker",
     "F048 bounded read scopes",
@@ -145,6 +147,7 @@ const mandatory = {
 };
 const suites = [
   "access",
+  "file-rules",
   "browser-screenshot",
   "http-accounting",
   "hook-ingress",
@@ -187,6 +190,7 @@ const suites = [
   .concat(
     [
       "identity",
+      "file-rules",
       "context-pressure",
       "worker-report",
       "memory-coverage",
