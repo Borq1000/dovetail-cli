@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { atomic, hash, read } from "../config.js";
 import type {
   OAuthTokens,
@@ -54,47 +54,121 @@ export function validateOAuth(o: OAuth) {
   );
 }
 
-// Secrets only cross this process boundary through stdin/stdout. Windows
-// ProtectedData binds the sealed blob to the current user. Other platforms
-// retain authorizations in memory for this Mcp instance only.
-function protect(input: string, encrypt: boolean) {
-  const command =
-    '$ErrorActionPreference="Stop";Add-Type -AssemblyName System.Security;' +
-    "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());" +
-    "$result=[System.Security.Cryptography.ProtectedData]::" +
-    (encrypt ? "Protect" : "Unprotect") +
-    "($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Write([Convert]::ToBase64String($result))";
-  const result = spawnSync(
-    join(
-      process.env.SystemRoot!,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
+class GrantStorageError extends Error {
+  constructor() {
+    super(
+      "Cannot use Windows OAuth grant. Check state directory and file permissions, DPAPI and /doctor.",
+    );
+  }
+}
+
+// Use the principal allowlist from the Windows state diagnostic. Also require a
+// user ACE inheritable by new files and inspect existing grants independently.
+// Never repair a pre-existing directory or print account or path information.
+const checkAcl = [
+  '$ErrorActionPreference = "Stop"',
+  "$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+  '$allowed = @($user,"S-1-5-18","S-1-5-32-544")',
+  "function Assert-GrantAcl($item) {",
+  '  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "link" }',
+  "  $acl = $item.GetAccessControl()",
+  "  $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)",
+  '  if (!$raw.DiscretionaryAcl -or $allowed -notcontains $raw.Owner.Value) { throw "owner or DACL" }',
+  "  $inherits = $false",
+  "  foreach ($ace in $raw.DiscretionaryAcl) {",
+  "    if ($ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }",
+  '    if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or $allowed -notcontains $ace.SecurityIdentifier.Value) { throw "unexpected ACE" }',
+  "    if ($ace.SecurityIdentifier.Value -eq $user -and ($ace.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit)) { $inherits = $true }",
+  "  }",
+  '  if ($item -is [IO.DirectoryInfo] -and !$inherits) { throw "no file inheritance" }',
+  "}",
+  "$grant = [IO.FileInfo]::new($env:DOVETAIL_GRANT)",
+  "Assert-GrantAcl $grant.Directory",
+  "if ($grant.Exists) { Assert-GrantAcl $grant }",
+].join("\n");
+
+const local = /^[a-z]:\\[^<>:"|?*\x00-\x1f]+$/i;
+
+// NTFS records DACL changes in ChangeTime, including when ciphertext is unchanged.
+function grantStorage(file: string) {
+  check(local.test(file));
+  const home = dirname(file);
+  const dir = lstatSync(home, { bigint: true });
+  check(dir.isDirectory() && relative(realpathSync.native(home), home) === "");
+  const record = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (record)
+    check(
+      record.isFile() && record.nlink === 1n && record.size <= 128n * 1024n,
+    );
+  return {
+    present: !!record,
+    version: [dir.dev, dir.ino, dir.ctimeNs, record?.ino, record?.ctimeNs].join(
+      "/",
     ),
+  };
+}
+
+// Check the ACL before consent and again in the DPAPI process. Secrets cross
+// this boundary only through stdin/stdout. Non-Windows grants stay in memory.
+function protect(
+  file: string,
+  mode: "check" | "Protect" | "Unprotect",
+  input = "",
+) {
+  const root = process.env.SystemRoot;
+  check(root && local.test(root));
+  const system = join(root, "System32");
+  const exe = join(system, "WindowsPowerShell", "v1.0", "powershell.exe");
+  check(relative(realpathSync.native(exe), exe) === "");
+  const command =
+    checkAcl +
+    "\n" +
+    (mode === "check"
+      ? '[Console]::Write("ok")'
+      : (mode === "Unprotect"
+          ? 'if (!$grant.Exists) { throw "missing" };'
+          : "") +
+        "Add-Type -AssemblyName System.Security;" +
+        "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());" +
+        "$result=[System.Security.Cryptography.ProtectedData]::" +
+        mode +
+        "($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Write([Convert]::ToBase64String($result))");
+  const result = spawnSync(
+    exe,
     ["-NoProfile", "-NonInteractive", "-Command", command],
     {
-      input: encrypt ? Buffer.from(input).toString("base64") : input,
+      input: mode === "Protect" ? Buffer.from(input).toString("base64") : input,
+      cwd: system,
       encoding: "utf8",
       timeout: 10000,
       windowsHide: true,
       maxBuffer: 128 * 1024,
       env: {
-        SystemRoot: process.env.SystemRoot,
+        SystemRoot: root,
+        WINDIR: root,
+        PATH: system,
+        DOVETAIL_GRANT: file,
         USERPROFILE: process.env.USERPROFILE,
         LOCALAPPDATA: process.env.LOCALAPPDATA,
         TEMP: process.env.TEMP,
       },
     },
   );
-  check(result.status === 0 && /^[A-Za-z0-9+/]+=*$/.test(result.stdout));
-  return encrypt
-    ? result.stdout
-    : Buffer.from(result.stdout, "base64").toString("utf8");
+  if (
+    result.status !== 0 ||
+    result.stderr ||
+    !(mode === "check"
+      ? result.stdout === "ok"
+      : /^[A-Za-z0-9+/]+=*$/.test(result.stdout))
+  )
+    throw new GrantStorageError();
+  return mode === "Unprotect"
+    ? Buffer.from(result.stdout, "base64").toString("utf8")
+    : result.stdout;
 }
 export class OAuthSession {
   private grant?: Grant;
-  private ciphertext?: string;
+  private cached?: { ciphertext: string; version: string };
   private binding: string;
   private file: string;
   private inflight?: Promise<void>;
@@ -116,26 +190,49 @@ export class OAuthSession {
   get grantId() {
     return this.load()?.id;
   }
+  private forget() {
+    this.grant = undefined;
+    this.cached = undefined;
+  }
   private load() {
-    if (process.platform === "win32") {
-      const encoded = read(this.file, "");
-      if (this.ciphertext !== encoded) {
-        this.grant = undefined;
-        if (encoded) {
-          const saved: Grant = JSON.parse(protect(encoded, false));
-          check(saved.binding === this.binding);
-          // Earlier sealed grants have no ID. Give all readers of the same
-          // record a stable identity, carried forward on the first refresh.
-          saved.id ??= hash(encoded);
-          this.grant = saved;
-        }
-        this.ciphertext = encoded;
+    if (process.platform !== "win32") return this.grant;
+    try {
+      const { present, version } = grantStorage(this.file);
+      if (!present) {
+        this.forget();
+        return;
       }
+      const ciphertext = read(this.file, "");
+      check(
+        typeof ciphertext === "string" && /^[A-Za-z0-9+/]+=*$/.test(ciphertext),
+      );
+      if (this.cached?.ciphertext === ciphertext) {
+        if (this.cached.version === version) return this.grant;
+        // A sibling file write also changes the directory timestamp. Recheck
+        // ACLs without replacing the object a pending refresh is comparing.
+        protect(this.file, "check");
+      } else {
+        const saved: Grant = JSON.parse(
+          protect(this.file, "Unprotect", ciphertext),
+        );
+        check(saved.binding === this.binding);
+        // Earlier sealed grants have no ID. Give all readers of the same
+        // record a stable identity, carried forward on the first refresh.
+        saved.id ??= hash(ciphertext);
+        this.grant = saved;
+      }
+      check(version === grantStorage(this.file).version);
+      this.cached = { ciphertext, version };
+      return this.grant;
+    } catch {
+      // JSON errors can quote fragments of an invalid record, including
+      // on logout, where callers do not wrap parser errors.
+      this.forget();
+      throw new GrantStorageError();
     }
-    return this.grant;
   }
   private clear() {
-    this.grant = undefined;
+    this.forget();
     if (process.platform === "win32" && existsSync(this.file))
       unlinkSync(this.file);
   }
@@ -164,9 +261,14 @@ export class OAuthSession {
       revoke: metadata.revocation_endpoint,
     };
     if (process.platform === "win32") {
-      const encoded = protect(JSON.stringify(grant), true);
+      const before = grantStorage(this.file);
+      const encoded = protect(this.file, "Protect", JSON.stringify(grant));
+      if (before.version !== grantStorage(this.file).version)
+        throw new GrantStorageError();
       atomic(this.file, encoded);
-      this.ciphertext = encoded;
+      const { present, version } = grantStorage(this.file);
+      check(present);
+      this.cached = { ciphertext: encoded, version };
     }
     this.grant = grant;
     return id;
@@ -261,6 +363,13 @@ export class OAuthSession {
     const { issuer, scopes } = this.options;
     const listener = createServer();
     try {
+      let storageVersion: string | undefined;
+      if (process.platform === "win32") {
+        deadline.throwIfAborted();
+        guard();
+        storageVersion = grantStorage(this.file).version;
+        protect(this.file, "check");
+      }
       const { auth, checkActive, options } = await this.discover(
         deadline,
         guard,
@@ -324,6 +433,8 @@ export class OAuthSession {
         callback,
         Promise.resolve().then(() => notify(authorizationUrl)),
       ]);
+      if (storageVersion && storageVersion !== grantStorage(this.file).version)
+        protect(this.file, "check");
       const tokens = await auth.exchangeAuthorization(issuer, {
         ...options,
         authorizationCode,
@@ -332,7 +443,8 @@ export class OAuthSession {
       });
       checkActive();
       return this.save(tokens, options.metadata);
-    } catch {
+    } catch (error) {
+      if (error instanceof GrantStorageError) throw error;
       throw Error(
         "MCP OAuth failed. Check issuer, protected resource, scopes and registered loopback redirect.",
       );

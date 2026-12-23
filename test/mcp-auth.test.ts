@@ -2,12 +2,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Mcp } from "../src/mcp/index.js";
+import { createPrivateStateDir } from "../src/security/acl.js";
 
 test("local MCP OAuth public client with S256, resource binding, issuer check, refresh and logout", async (t) => {
+  const base = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "dovetail-oauth-")),
+  );
+  const home = join(base, "state");
+  createPrivateStateDir(home);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   let issuer = "",
     resource = "",
@@ -106,7 +118,6 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
   await new Promise<void>((r) => service.listen(0, "127.0.0.1", r));
   issuer = "http://127.0.0.1:" + (service.address() as { port: number }).port;
   resource = issuer + "/mcp";
-  const home = mkdtempSync(join(tmpdir(), "dovetail-oauth-"));
   const mcp = new Mcp(home, async () => true, {
     authorize: async (url: URL) => {
       assert.equal(url.searchParams.get("resource"), resource);
@@ -130,7 +141,7 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
     await mcp.close();
     service.closeAllConnections();
     service.close();
-    rmSync(home, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   });
   const cmd = (arg: string) => mcp.command(arg, AbortSignal.timeout(20000));
   await cmd(

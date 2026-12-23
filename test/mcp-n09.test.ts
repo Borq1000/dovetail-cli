@@ -16,6 +16,7 @@ import { Store } from "../src/store/index.js";
 import { Broker } from "../src/broker.js";
 import { Mcp } from "../src/mcp/index.js";
 import { OAuthSession } from "../src/mcp/oauth.js";
+import { createPrivateStateDir } from "../src/security/acl.js";
 
 for (const protocol of ["2026-07-28", undefined]) {
   test(`N09 ${protocol ?? "SDK"} resource-only MCP, schema drift, rejected refresh, reauthorization and ambiguous effect`, async (t) => {
@@ -23,7 +24,7 @@ for (const protocol of ["2026-07-28", undefined]) {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-n09-")));
     const home = join(base, "state"),
       root = join(base, "repo");
-    mkdirSync(home, { mode: 0o700 });
+    createPrivateStateDir(home);
     mkdirSync(root);
     const config = new Config(home, root);
     config.trust(true);
