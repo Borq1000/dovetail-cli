@@ -287,6 +287,10 @@ async function runCoordinator(
     });
   }
   const shown: string[] = [];
+  const remainingWorkers: (string | undefined)[] = [];
+  t.mock.method(Terminal.prototype, "notify", function (this: Terminal) {
+    remainingWorkers.push(this["options"].status().background);
+  });
   t.mock.method(Terminal.prototype, "write", (line: string) =>
     shown.push(line),
   );
@@ -406,6 +410,9 @@ async function runCoordinator(
     return;
   }
   assert.equal(children.length, 3);
+  // The coordinator stays live across both waves. Count only active workers
+  // after each completion, including the first of two concurrent workers.
+  assert.deepEqual(remainingWorkers, ["1 worker", "", ""]);
   assert.match(children[2], /Reviewed by left/);
   assert.match(children[2], /Reviewed by right/);
   for (const child of children)

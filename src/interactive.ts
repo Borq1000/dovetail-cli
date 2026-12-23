@@ -156,7 +156,6 @@ export async function interactive(o: Options) {
     size = 0,
     calls = 0;
   let mcp: Mcp | undefined,
-    background = "",
     turn = randomUUID();
   const attached = new Set<string>(),
     routes = new Map<string, string>();
@@ -277,6 +276,10 @@ export async function interactive(o: Options) {
       },
     );
   let team = openTeam();
+  function workerStatus() {
+    const active = team.active.size - Number(team.active.has("main"));
+    return active ? active + (active === 1 ? " worker" : " workers") : "";
+  }
   const appearancePath = join(home, "appearance.json");
   let fields: Widget[] | undefined;
   const tr = (ru: string, en: string) => (c.settings.lang === "en" ? en : ru);
@@ -612,13 +615,14 @@ export async function interactive(o: Options) {
         usage:
           current?.input !== undefined ? usageLabel(current) : calls + " calls",
         background: runningGoal?.detached
-          ? ["BG", runningGoal.id, background].filter(Boolean).join(" ")
-          : background,
+          ? ["BG", runningGoal.id, workerStatus()].filter(Boolean).join(" ")
+          : workerStatus(),
         warning: s.readOnly ? "read only" : c.trusted ? "" : "/trust",
       };
     },
   });
   function onFinish(id: string, state: string) {
+    ui.refresh();
     if (canRead()) ui.notify(id, state);
   }
   team.onFinish = onFinish;
@@ -3058,7 +3062,7 @@ export async function interactive(o: Options) {
           roles: ["plan", "research", "build", "review"],
           agents: canRead() ? team.list() : [],
           routes: Object.fromEntries(routes),
-          background,
+          background: workerStatus(),
         });
         break;
       case "delegate":
@@ -3298,9 +3302,7 @@ export async function interactive(o: Options) {
     const selection = () => [...selectedIndices].map((i) => i + 1);
     const batch = randomUUID();
     record("worker.started", { batch, recipients, mode, kind });
-    const previousBackground = background;
     const previousFocus = team.focus;
-    background = profiles.length + supervisors.length + " workers";
     team.focus = thread?.id ?? "all";
     if (!thread)
       show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
@@ -3965,7 +3967,6 @@ export async function interactive(o: Options) {
       });
       throw kind === "board" ? boardFailure(phase, error) : error;
     } finally {
-      background = previousBackground;
       team.focus = branch ? previousFocus : "main";
     }
   }

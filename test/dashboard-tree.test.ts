@@ -136,7 +136,7 @@ test("F018 F019 inspect and scroll full, sanitized task by attempt, including mo
   a.event("ui.model", { model: "model-a" });
   b.event("ui.model", { model: "model-b" });
   key("right");
-  assert.match(rows(), /profile-a \/ model-a[\s\S]*Task first/);
+  assert.match(rows(), /profile-a \/ model-a[\s\S]*Role role[\s\S]*Task first/);
   key("pagedown");
   const anchor = rows().split("\n")[2];
   assert.match(anchor, /line-/);

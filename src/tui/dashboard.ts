@@ -435,7 +435,14 @@ export class Dashboard {
           m.state +
           " " +
           time(m.elapsedMs),
-        ...(m.parent ? [(en ? "Parent " : "Родитель ") + m.parent] : []),
+        ...(m.parent
+          ? [
+              (en ? "Parent " : "Родитель ") +
+                m.parent +
+                (en ? " · Role " : " · Роль ") +
+                m.role,
+            ]
+          : []),
         ...(m.activeMs !== undefined
           ? [
               (en ? "Active " : "Работа ") +
