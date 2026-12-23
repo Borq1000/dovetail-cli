@@ -1,0 +1,58 @@
+{
+  "name": "dovetail-selection-review",
+  "displayName": "Dovetail Code • Selection Review",
+  "publisher": "dovetail-local",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./extension.cjs",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [
+    "onCommand:dovetail.reviewSelection",
+    "onCommand:dovetail.stopReview",
+    "onCommand:dovetail.showReviewedSelection"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "dovetail.reviewSelection",
+        "title": "Dovetail Code: Review Selection",
+        "enablement": "editorHasSelection && resourceScheme == file && isWorkspaceTrusted && !dovetail.reviewing"
+      },
+      {
+        "command": "dovetail.stopReview",
+        "title": "Dovetail Code: Stop Review",
+        "enablement": "dovetail.reviewing"
+      },
+      {
+        "command": "dovetail.showReviewedSelection",
+        "title": "Dovetail Code: Show Reviewed Selection",
+        "enablement": "isWorkspaceTrusted && !dovetail.reviewing"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "dovetail.reviewSelection",
+          "when": "editorHasSelection && resourceScheme == file && isWorkspaceTrusted",
+          "group": "navigation@10"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test test/review.test.cjs"
+  }
+}
