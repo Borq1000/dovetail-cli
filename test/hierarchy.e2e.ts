@@ -330,13 +330,13 @@ for (const scenario of [
         return "yes"
       }
       for(const line of ${JSON.stringify(steps)})await dispatch(line,new AbortController().signal)
-      assert.equal(approvals,["default","roster"].includes(scenario)?1:["decline","steer","quota","revoke","overdepth"].includes(scenario)?2:3)
+      assert.equal(approvals,["default","roster"].includes(scenario)?1:["decline","steer","policy","quota","revoke","overdepth"].includes(scenario)?2:3)
       assert.ok(this.options.dashboard().members.every(m=>!m.active))
     }
   `,
       );
       const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
-      await promisify(execFile)(
+      const { stdout } = await promisify(execFile)(
         process.execPath,
         ["--import", pathToFileURL(keyboard).href, cli, "--plain"],
         {
@@ -391,7 +391,7 @@ for (const scenario of [
         job.state,
         scenario === "nested" || scenario === "default"
           ? "reported"
-          : "blocked",
+          : scenario === "policy" ? "waiting" : "blocked",
       );
       if (scenario === "nested") {
         assert.deepEqual(seen, [
@@ -483,7 +483,14 @@ for (const scenario of [
         }
         if (scenario === "decline") assert.equal(reviewer, undefined);
         if (scenario === "steer" || scenario === "policy") {
-          if (scenario === "policy") assert.equal(job.tries, 2);
+          if (scenario === "policy") {
+            // Recipient validation precedes both approval and lease acquisition.
+            assert.match(stdout, /Mailbox recipient changed/);
+            assert.equal(job.tries, 1);
+            assert.equal(job.attempt, "");
+            assert.equal(job.started, undefined);
+            assert.equal(job.report, undefined);
+          }
           assert.equal(reviewer, undefined);
           const [pending] = new Team(db, id).inbox(captain.id);
           assert.equal(pending.text, "Stop and review");

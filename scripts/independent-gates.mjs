@@ -29,6 +29,9 @@ for (const name of probes) {
 
 const mandatory = {
   G01: [
+    "F228 /export after restart",
+    "F228 a concurrent writer",
+    "F228 a same-size modification",
     "G01/G06 re-trusting a replacement",
     "G01 G06 CLI does not expose a prior project",
     "G01 already-open handles",
@@ -55,6 +58,9 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F235 F236 CLI crash and resume during alternating",
+    "F235 F236 CLI crash and resume during failure",
+    "F235 F236 CLI crash and resume during fresh",
     "F245 F247 goal control during background",
     "G03 an inconclusive rerun",
     "G03 a reconciled operation",
@@ -77,6 +83,11 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "F012 CLI with restricted read-only hierarchy and local HTTP model: policy",
+    "F150 a denied CLI delegation",
+    "F150 failed journal insert",
+    "F150 F151 concurrent CLI workers",
+    "F151 a hard exit",
     "F014 selective stop",
     "F006 F138 F142 named",
     "F016 F017 F029 roster order",
@@ -100,6 +111,11 @@ const mandatory = {
     "G05 a pending effect in any project session",
   ],
   G06: [
+    "F210 F211 F214 v7 references",
+    "F210 F211 F214 local project notes",
+    "F211 F213 issue resolution",
+    "F208 F025 F026 loopback",
+    "F235 controller fingerprints",
     "F210 enabling autostatus",
     "F211 F212 F213 track",
     "F214 resume shows",
@@ -123,6 +139,7 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "F257 F259 paused team",
     "F258 two concurrent agents",
     "F272 /budget one dollar",
     "F256 linked deletion",
@@ -206,6 +223,8 @@ const suites = [
   "mcp-lifecycle",
   "mcp-auth",
   "dashboard-tree",
+  "export",
+  "context-indicator",
   "provider-timing",
   "cost-scope",
   "process-rules",
@@ -257,6 +276,11 @@ const suites = [
       "f009",
       "provider-switch",
       "agent-cost",
+      "goal-stall",
+      "cost-goals",
+      "export",
+      "hook-workers",
+      "handoff",
       "project",
       "recovered-handoff",
       "budget-fork",
