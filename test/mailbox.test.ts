@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { Store } from "../src/store/index.js";
 import { Team } from "../src/runtime/team.js";
 import { tmpdir } from "node:os";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { Config } from "../src/config.js";
@@ -70,6 +76,52 @@ test("G04 durable mailbox survives restart, rejects replay and preserves audienc
     db.close();
   }
 });
+test("F036 a new instruction after tool.started prevents the actual read for its recipient alone", async (t) => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-steer-")));
+  const home = join(dir, "home");
+  const root = join(dir, "root");
+  mkdirSync(home, { mode: 0o700 });
+  mkdirSync(root);
+  writeFileSync(join(root, "dovetail-demo.json"), '{"rates":{"standard":15}}');
+  const config = new Config(home, root);
+  config.trust(true);
+  const db = new Store(root, home);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const id = db.create("demo", "build").id;
+  const team = new Team(db, id);
+  const signal = AbortSignal.timeout(30000);
+  for (const agent of ["charlie", "alpha"]) {
+    const channel = team.start(agent, "demo", "review", "Inspect", signal);
+    const broker = new Broker(config, db, id, async () => false, "workspace");
+    const read = t.mock.method(broker.files, "read");
+    const results: unknown[] = [];
+    await run({
+      broker,
+      channel,
+      signal,
+      profileId: "demo",
+      mode: "build",
+      task: "Inspect",
+      context: "",
+      limits: { maxSteps: 1, maxActions: 1, timeoutMs: 30000 },
+      emit(type, data) {
+        if (type === "tool.started" && agent === "charlie")
+          team.send(agent, "Do not read dovetail-demo.json");
+        if (type === "tool.result") results.push([data.name, data.ok]);
+      },
+    });
+    assert.deepEqual(results, [["read_file", agent === "alpha"]]);
+    assert.equal(read.mock.callCount(), agent === "alpha" ? 1 : 0);
+  }
+  assert.deepEqual(
+    team.inbox().map((item) => item.to),
+    ["charlie"],
+  );
+});
+
 test("G04 individual pause, cancellation and parent abort are independent", async () => {
   const db = new Store(".", ":memory:");
   try {

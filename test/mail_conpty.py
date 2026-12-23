@@ -1,4 +1,4 @@
-"""N06. Real interactive CLI and persistent storage, local synthetic HTTP peers."""
+"""N06 / F036. Real interactive CLI and persistent storage, local synthetic HTTP peers."""
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
@@ -177,15 +177,39 @@ def visit(root, env, session):
         proc.close(force=True)
 
 
-def check(home, board, recovered, both, supersede):
+def check_history(enter, wait, recipient, message_id, expected):
+    # Inspect the operator's restored log independently of the SQLite assertions.
+    enter("/agent " + recipient + " log")
+    wait("\n[")
+    history = json.loads("[" + wait("\n]"))
+    mail = [item for e in history if e["type"] == "runtime.mail" for item in e["data"]["items"]]
+    assert [(item["id"], item["state"]) for item in mail] == [(message_id, "queued")], mail
+    receipts = [e["data"] for e in history if e["type"] == "runtime.receipt"]
+    assert receipts == [{"ids": [message_id], "state": state} for state in expected], receipts
+
+
+def wait_receipts(wait, message_id, states):
+    for state in states:
+        wait('"state": "' + state + '"')
+        wait(message_id)
+
+
+def check(home, board, message_id, recovered, both, supersede):
     with closing(sqlite3.connect(f"file:{home.as_posix()}/history.sqlite?mode=ro", uri=True)) as db:
         events = [(kind, json.loads(data)) for kind, data in
                   db.execute("SELECT type,data FROM events ORDER BY seq")]
         mail = [m for kind, data in events if kind == "runtime.mail" for m in data["items"]]
         assert len(mail) == 1 + supersede and mail[0]["to"] == board + "-charlie" and mail[0]["text"] == marker, mail
+        assert mail[0]["id"] == message_id and mail[0]["state"] == "queued", mail
         expected = ["delivered", "dispatched"] + (["delivered", "dispatched", "accepted"] if recovered else [])
         receipts = [data for kind, data in events if kind == "runtime.receipt"]
-        assert [data["state"] for data in receipts if data["ids"] == [mail[0]["id"]]] == expected
+        assert [data["state"] for data in receipts if data["ids"] == [message_id]] == expected
+        results = [data for kind, data in events if kind == "runtime.activity"
+                   and data["id"] == mail[0]["to"] and data["type"] == "tool.result"]
+        assert len(results) == 1 + recovered, results
+        assert "Cancelled by newer user instruction" in results[0]["detail"], results
+        if recovered:
+            assert json.loads(results[1]["detail"])["path"] == "recovery.txt", results
         if supersede:
             assert mail[1]["to"] == board + "-bravo" and mail[1]["text"] == new_instruction
             assert [data["state"] for data in receipts if data["ids"] == [mail[1]["id"]]] == [
@@ -222,7 +246,11 @@ def check(home, board, recovered, both, supersede):
         assert new_instruction not in str(sent["alpha"] + sent["charlie"] + calls)
     elif both:
         assert "Result withheld by user" in str(sent["bravo"])
-    assert "STALE_READ" not in str(sent)
+    cancelled = [json.loads(m["content"]) for m in sent["charlie"][1]["messages"]
+                 if m.get("tool_call_id") == "request_charlie"]
+    assert len(cancelled) == 1 and cancelled[0]["ok"] is False, cancelled
+    assert cancelled[0]["content"] == results[0]["detail"], cancelled
+    assert "STALE_READ" not in str(sent) and "STALE_READ" not in str(events)
     assert marker not in str(sent["alpha"] + sent["bravo"] + calls)
     assert len(sent["charlie"]) == (4 if recovered else 2), len(sent["charlie"])
     assert "POST_RESTART_OBSERVATION" not in str(sent["alpha"] + sent["bravo"] + sent["charlie"][:3])
@@ -233,9 +261,10 @@ def check(home, board, recovered, both, supersede):
     for i, packet in enumerate(sent["charlie"]):
         copies = [m["role"] for m in packet["messages"] if marker in str(m)]
         assert copies == (["user"] if i else []), copies
-    print(json.dumps({"requests": {name: len(data) for name, data in sent.items()},
-                      "decisions": len(decisions), "calls": calls,
-                      "receipts": [r["state"] for r in receipts], "recovered": recovered}))
+    return {"requests": {name: len(data) for name, data in sent.items()},
+            "decisions": len(decisions), "calls": calls,
+            "receipts": [r["state"] for r in receipts], "recovered": recovered,
+            "byId": {m["id"]: [r["state"] for r in receipts if m["id"] in r["ids"]] for m in mail}}
 
 
 def exercise(temp, port, both, supersede):
@@ -247,6 +276,7 @@ def exercise(temp, port, both, supersede):
     env.update(TEMP=str(temp), TMP=str(temp), DOVETAIL_HOME=str(home),
                TERM="xterm-256color", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="NUL")
     session, board = seed(root, home, env, port)
+    recipient = board + "-charlie"
     with visit(root, env, session) as (enter, wait, _):
         enter("/board run")
         wait("y/N")
@@ -263,10 +293,14 @@ def exercise(temp, port, both, supersede):
         wait("y/N")
         release["bravo"].set()
         wait("Разрешения 2")
-        enter("/tell " + board + "-charlie " + marker)
+        enter("/tell " + recipient + " " + marker)
         wait('"queued"')
+        wait("[")
+        message_id, = json.loads("[" + wait("]"))
+        assert message_id.endswith("@" + recipient), message_id
         assert not calls, "a message must not approve or dispatch a call"
         release["charlie"].set()
+        wait_receipts(wait, message_id, ("delivered", "dispatched"))
         assert dropped.wait(30)
         enter("y")
         wait(board + "-bravo (bravo)")
@@ -293,9 +327,11 @@ def exercise(temp, port, both, supersede):
         enter("")
         wait("No patch applied")
         wait("неподтверждённые инструкции")
-    check(home, board, False, both, supersede)
+    pending = check(home, board, message_id, False, both, supersede)
+    print(json.dumps(pending))
     with visit(root, env, session) as (enter, wait, boot):
-        assert '"unconfirmed"' in boot and board + "-charlie" in boot
+        assert '"unconfirmed"' in boot and message_id in boot and '"state": "dispatched"' in boot
+        check_history(enter, wait, recipient, message_id, pending["byId"][message_id])
         enter("/approvals history")
         wait('"name": "MCP result"')
         enter("/board retry charlie charlie Resume review")
@@ -303,11 +339,18 @@ def exercise(temp, port, both, supersede):
         enter("/board run")
         wait("y/N")
         enter("y")
+        wait_receipts(wait, message_id, ("delivered", "dispatched", "accepted"))
         wait("DONE_charlie")
         wait("Номера совместимых")
         enter("")
         wait("No patch applied")
-    check(home, board, True, both, supersede)
+    accepted = check(home, board, message_id, True, both, supersede)
+    with visit(root, env, session) as (enter, wait, boot):
+        assert '"unconfirmed"' not in boot
+        enter("/mail")
+        wait("\n[]")
+        check_history(enter, wait, recipient, message_id, accepted["byId"][message_id])
+    print(json.dumps(accepted))
 
 
 if __name__ == "__main__":
