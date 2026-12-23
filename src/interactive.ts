@@ -326,16 +326,108 @@ export async function interactive(o: Options) {
         for (const channel of team.active.values()) channel.stop();
         show("Доверие отозвано");
         return true;
-      case "agents":
-      case "background":
+      case "goal":
+      case "tasks":
+      case "todo":
+      case "usage":
+      case "board": {
+        if (!runningGoal?.detached || runningGoal.signal.aborted) return false;
         trusted();
+        const queue = new GoalQueue(db, s.id, canRead);
+        if (
+          cmd === "goal" &&
+          who === "status" &&
+          (!action || action === runningGoal.id)
+        ) {
+          show({ current: queue.active(), step, background: true });
+        } else if (cmd === "usage" && !arg) show(db.usage(s.id));
+        else if (cmd === "board" && !arg) show(board.list());
+        else if ((cmd === "tasks" || cmd === "todo") && !arg)
+          show(
+            queue
+              .list()
+              .filter(
+                (item) =>
+                  cmd === "tasks" ||
+                  !["completed", "cancelled"].includes(item.state),
+              ),
+          );
+        else if (
+          (cmd === "tasks" || cmd === "todo") &&
+          who === "add" &&
+          action
+        ) {
+          writer();
+          assertPrompt(db, s.id, action);
+          show(queue.add(action));
+        } else return false;
+        return true;
+      }
+      case "agents":
+      case "background": {
+        trusted();
+        if (
+          cmd === "background" &&
+          arg &&
+          arg !== "--foreground" &&
+          arg !== "--status"
+        )
+          return false;
+        if (cmd === "background" && runningGoal && arg !== "--status") {
+          runningGoal.signal.throwIfAborted();
+          const detached = arg !== "--foreground";
+          if (!!runningGoal.detached !== detached) {
+            db.append(
+              s.id,
+              "runtime.background",
+              {
+                goal: runningGoal.id,
+                detached,
+              },
+              turn,
+            );
+            runningGoal.detached = detached;
+            ui.refresh();
+          }
+        }
+        const previous =
+          !runningGoal && cmd === "background"
+            ? db
+                .runtimeEvents(s.id)
+                .findLast((e) => e.type === "runtime.background")
+            : undefined;
+        const prior =
+          previous &&
+          new GoalQueue(db, s.id, canRead)
+            .list()
+            .find((item) => item.id === previous.data.goal);
         show({
+          ...(runningGoal
+            ? {
+                runningGoal: runningGoal.id,
+                detached: !!runningGoal.detached,
+                step,
+                ...(runningGoal.detached
+                  ? {
+                      controls:
+                        "/goal status · /tasks add · /board · /usage · /agent ID log · /background --foreground",
+                    }
+                  : {}),
+              }
+            : prior
+              ? {
+                  lastBackgroundGoal: prior.id,
+                  state: prior.state,
+                  detached: false,
+                }
+              : {}),
           focus: team.focus,
           approvals: team.awaiting(),
           agents: team.list(),
           mail: team.inbox().map(({ text, ...x }) => x),
         });
         return true;
+      }
       case "mail":
         trusted();
         if (!who) show(team.inbox());
@@ -389,7 +481,8 @@ export async function interactive(o: Options) {
     return false;
   }
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
-  let runningGoal: { id: string; signal: AbortSignal } | undefined;
+  let runningGoal:
+    { id: string; signal: AbortSignal; detached?: boolean } | undefined;
   function checkInput(line: string, busy = false) {
     // Exempt only control commands, never arbitrary arguments or drafts
     // entered while a turn is busy. Idle dispatch preserves leading spaces.
@@ -475,7 +568,9 @@ export async function interactive(o: Options) {
         context: current?.size ? contextLabel(current) : size + " B",
         usage:
           current?.input !== undefined ? usageLabel(current) : calls + " calls",
-        background,
+        background: runningGoal?.detached
+          ? ["BG", runningGoal.id, background].filter(Boolean).join(" ")
+          : background,
         warning: s.readOnly ? "read only" : c.trusted ? "" : "/trust",
       };
     },
@@ -605,7 +700,12 @@ export async function interactive(o: Options) {
     }
     return yes(answer);
   }
-  const output = new Transcript((t) => c.clean(t), show);
+  const output = new Transcript(
+    (t) => c.clean(t),
+    (text) => {
+      if (!runningGoal?.detached) show(text);
+    },
+  );
   let broker = new Broker(c, db, s.id, approve, o.permission);
   let systemPreferences = "";
   const assigned = new Map<string, string[]>();
@@ -619,7 +719,7 @@ export async function interactive(o: Options) {
     }
     if (type === "message.assistant") output.finish(String(data.content));
     if (type === "tool.rejected") output.reject();
-    if (type === "tool.result")
+    if (type === "tool.result" && !runningGoal?.detached)
       show(
         (data.ok ? "✓ " : "× ") +
           data.name +
@@ -1855,7 +1955,7 @@ export async function interactive(o: Options) {
         break;
       }
       case "background": {
-        if (!arg) {
+        if (!arg || arg === "--status" || arg === "--foreground") {
           control(line);
           break;
         }

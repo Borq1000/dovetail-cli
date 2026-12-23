@@ -57,7 +57,8 @@ def visit(root, env, *args):
 
     def enter(line):
         proc.write(line)
-        wait(line)
+        # A previous status or completion hint may mention the command.
+        wait(("› " if line == "/continue" else "") + line)
         proc.write("\r")
 
     try:
@@ -97,6 +98,9 @@ def exercise(folder, server):
         with closing(sqlite3.connect(f"file:{home.as_posix()}/history.sqlite?mode=ro", uri=True)) as db:
             rows = db.execute("SELECT type,data FROM events ORDER BY seq").fetchall()
             assert not any(kind == "runtime.mail" or "LATE_REPLY" in data for kind, data in rows)
+            if len(requests) == 1 and any(kind == "runtime.background" for kind, _ in rows):
+                changes = [json.loads(data)["detached"] for kind, data in rows if kind == "runtime.background"]
+                assert changes == [True, False, True], changes
             return [json.loads(data) for kind, data in rows if kind == "task.queue"]
 
     with visit(root, env, "--mode", "build") as (enter, wait):
@@ -119,6 +123,15 @@ def exercise(folder, server):
         wait("y один запрос")
         enter("y")
         assert started.wait(12)
+        enter("/background")
+        wait('"runningGoal": "' + target + '"')
+        wait('"detached": true')
+        enter("/goal status " + target)
+        wait('"background": true')
+        enter("/background --foreground")
+        wait('"detached": false')
+        enter("/background")
+        wait('"detached": true')
         enter("/goal stop " + target)
         wait('"requested": "stop"')
         assert snapshots()[-1]["state"] == "cancelled"
@@ -127,6 +140,9 @@ def exercise(folder, server):
 
     with visit(root, env, "resume", "--last") as (enter, wait):
         enter("/goal status " + target)
+        wait('"state": "cancelled"')
+        enter("/background --status")
+        wait('"lastBackgroundGoal": "' + target + '"')
         wait('"state": "cancelled"')
         enter("/continue")
         wait("Task already closed")

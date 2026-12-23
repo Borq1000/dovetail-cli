@@ -262,9 +262,9 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "background",
-    "[command args...]",
-    "Активные задачи и запуск в Docker",
-    "Active tasks or isolated command",
+    "[--status|--foreground|command args...]",
+    "Цель в фоне, активные задачи и запуск в Docker",
+    "Background active goal, inspect tasks or start an isolated command",
   ],
   [
     "team",

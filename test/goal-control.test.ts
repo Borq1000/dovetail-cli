@@ -142,6 +142,7 @@ test("F247 goal stop typed before the last worker returns survives a focus chang
 
 for (const scenario of [
   "approval",
+  "background",
   "implicit",
   "handoff",
   "handoff-abort",
@@ -178,7 +179,8 @@ for (const scenario of [
       scenario === "implicit"
         ? undefined
         : q.add("Review module", ["Preserve API"]);
-    const parallel = scenario === "pause" || scenario === "stop";
+    const parallel =
+      scenario === "pause" || scenario === "stop" || scenario === "background";
     const action = [
       "approval",
       "pause",
@@ -318,6 +320,34 @@ for (const scenario of [
             } else
               await io.until(() => outstanding.length === (parallel ? 2 : 1));
           }
+          if (scenario === "background") {
+            io.enter("/background");
+            assert.match(io.output, /"detached": true/);
+            assert.ok(this["options"].status().background?.includes(target));
+            io.enter("/tasks add Check the docs independently");
+            assert.equal(
+              q
+                .list()
+                .find((j) => j.objective === "Check the docs independently")
+                ?.state,
+              "queued",
+            );
+            io.enter("/goal status " + target);
+            io.enter("/usage");
+            io.enter("/board");
+            assert.match(io.output, /"background": true/);
+            assert.match(io.output, /"httpAttempts"/);
+            const ids = this["options"].dashboard!()
+              .members.map((m) => m.id)
+              .filter((id) => id !== "main");
+            assert.equal(ids.length, 2);
+            io.enter("/agent " + ids[0] + " log");
+            io.enter("/agent " + ids[0] + " stop");
+            assert.equal(outstanding.filter((s) => s.aborted).length, 1);
+            io.enter("/background --foreground");
+            assert.ok(!this["options"].status().background?.includes(target));
+            io.enter("/background");
+          }
           const dialog =
             scenario === "pause"
               ? this.ask("Allow once? [y/N]", false, {
@@ -414,7 +444,10 @@ for (const scenario of [
             assert(this["pending"], io.output.slice(-500));
             const preview = io.output.slice(startPreview);
             if (scenario === "handoff-edit")
-              assert.match(preview, /Edited goal[\s\S]*No writes[\s\S]*npm test/);
+              assert.match(
+                preview,
+                /Edited goal[\s\S]*No writes[\s\S]*npm test/,
+              );
             if (scenario === "handoff-failure") {
               // Historical observations are part of the explicit preview.
               // Only the narrower metadata is used by the new verifier.
@@ -495,7 +528,26 @@ for (const scenario of [
       );
       return;
     }
-    assert.equal(restored.length, 2);
+    if (scenario === "background") {
+      const flags = db
+        .runtimeEvents(session.id)
+        .filter((e) => e.type === "runtime.background");
+      assert.deepEqual(
+        flags.map((e) => [e.data.goal, e.data.detached]),
+        [
+          [target, true],
+          [target, false],
+          [target, true],
+        ],
+      );
+      assert.equal(
+        restored.find((j) => j.objective === "Check the docs independently")
+          ?.state,
+        "queued",
+      );
+      assert.equal(lead, 2);
+    }
+    assert.equal(restored.length, scenario === "background" ? 3 : 2);
     assert.equal(restored.find((x) => x.id === target)?.state, expected);
     assert.equal(restored.find((x) => x.id === other.id)?.state, "queued");
     const events = db.events(session.id);
