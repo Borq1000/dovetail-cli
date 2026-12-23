@@ -58,12 +58,12 @@ test("F037 a withdrawn request never reports a pause or charges paused time", as
   assert.deepEqual(states(), ["running", "pausing", "running"]);
 });
 
-test("F037 failed persistence at the pause boundary cannot emit an acknowledgement", async (t) => {
+test("F037 failed persistence at the pause boundary cannot emit an acknowledgement", { timeout: 5000 }, async (t) => {
   const { db, team, worker, states } = fixture(t);
   const notify = t.mock.fn();
   team.onPaused = notify;
   worker.pause();
-  t.mock.method(db, "append", () => {
+  t.mock.method(db, "saveTeam", () => {
     throw Error("cannot commit");
   });
   await assert.rejects(worker.ready(), /cannot commit/);
@@ -73,11 +73,11 @@ test("F037 failed persistence at the pause boundary cannot emit an acknowledgeme
   assert.equal(worker.resume(), undefined);
 });
 
-test("F038 a lost resume commit fences the held step and the old attempt", async (t) => {
+test("F038 a lost resume commit fences the held step and the old attempt", { timeout: 5000 }, async (t) => {
   const { team, db, worker } = fixture(t);
   worker.pause();
   const wait = worker.ready();
-  t.mock.method(db, "append", () => {
+  t.mock.method(db, "saveTeam", () => {
     throw Error("cannot commit");
   });
   assert.throws(() => worker.resume(), /cannot commit/);
