@@ -1,3 +1,4 @@
+import { RequestClock } from "./timing.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Broker } from "../broker.js";
@@ -183,13 +184,14 @@ export async function askImage(
     db.assertDispatch(id, key);
     verifyApproval();
   },observeHttp(db,id,"vision",p.model,key));
-  const start = performance.now();
+  const clock = new RequestClock(request);
   let answer = "",
     usage: Usage | undefined,
     completed = false,
     rejected = false;
   try {
     for await (const event of adapter.generate(request, signal)) {
+      clock.event(event);
       switch (event.type) {
         case "usage":
           usage = event.usage;
@@ -225,7 +227,7 @@ export async function askImage(
     const meta = {
       completed,
       rejected,
-      durationMs: Math.round(performance.now() - start),
+      ...clock.report(),
       requestBytes: transfer,
       imageBytes: image.bytes,
       width: image.width,

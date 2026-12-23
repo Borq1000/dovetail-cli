@@ -1,3 +1,4 @@
+import { RequestClock } from "./timing.js";
 import { settlement } from "../store/ledger.js";
 import { randomUUID } from "node:crypto";
 import { capabilities, checkProfile } from "./config.js";
@@ -185,14 +186,12 @@ async function probe(
       },
       key === undefined ? undefined : hooks?.observeHttp?.(key),
     );
-    const started = performance.now();
-    let firstMs: number | undefined,
-      retries = 0;
+    const clock = new RequestClock(r);
+    let retries = 0;
     const receipt = (usage: Usage | undefined, completed: boolean) => {
       if (!hooks || key === undefined) return;
       const timing = {
-        durationMs: performance.now() - started,
-        firstMs,
+        ...clock.report(),
         ...(retries ? { retries } : {}),
         completed,
       };
@@ -210,7 +209,7 @@ async function probe(
     for await (const e of generate(p, r, signal, (value) => {
       streamed &&= value;
     })) {
-      firstMs ??= performance.now() - started;
+      clock.event(e);
       if ("retries" in e && e.retries) retries = e.retries;
       if (e.type === "usage") usage = e.usage;
       if (e.type === "text.delta") msg.content += e.text;

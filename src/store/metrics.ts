@@ -5,6 +5,9 @@ type Receipt = Record<string, SQLOutputValue>;
 type Meta = Attribution & {
   completed?: boolean;
   firstMs?: number;
+  firstTextMs?: number;
+  lastTextMs?: number;
+  toolOutput?: boolean;
   durationMs?: number;
   retries?: number;
   httpAttempts?: number;
@@ -16,7 +19,17 @@ const numeric = [
   "cached",
   "reasoning",
 ] as const;
-const timing = ["firstMs", "durationMs"] as const;
+const timing = ["firstMs", "firstTextMs", "durationMs"] as const;
+function distribution(samples: number[]) {
+  const sorted = samples.sort((a, b) => a - b);
+  const percentile = (q: number) =>
+    sorted[Math.ceil(q * sorted.length) - 1] ?? null;
+  return {
+    samples: sorted.length,
+    p50: percentile(0.5),
+    p95: percentile(0.95),
+  };
+}
 export type Breakdown =
   | "profile"
   | "session"
@@ -57,8 +70,16 @@ class Summary {
   };
   byCurrency: Record<string, { spentMicros: number; reservedMicros: number }> =
     Object.create(null);
-  samples = { firstMs: 0, durationMs: 0 };
-  elapsed = { firstMs: 0, durationMs: 0 };
+  samples = { firstMs: 0, firstTextMs: 0, durationMs: 0 };
+  elapsed = { firstMs: 0, firstTextMs: 0, durationMs: 0 };
+  distribution: Record<(typeof timing)[number], number[]> = {
+    firstMs: [],
+    firstTextMs: [],
+    durationMs: [],
+  };
+  spanTokens = 0;
+  spanMs = 0;
+  spanSamples = 0;
   timedTokens = 0;
   timedDuration = 0;
   add(row: Receipt, meta: Meta) {
@@ -91,6 +112,7 @@ class Summary {
       const value = meta[k];
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
         this.samples[k]++;
+        this.distribution[k].push(value);
         this.elapsed[k] += value;
       }
     }
@@ -104,6 +126,19 @@ class Summary {
       else if (this.totals[k] !== null) this.totals[k] += value;
     }
     if (meta.durationMs && meta.durationMs > 0 && actual && meta.completed) {
+      if (
+        !meta.toolOutput &&
+        !actual.reasoning &&
+        meta.firstTextMs !== undefined &&
+        meta.lastTextMs !== undefined &&
+        meta.firstTextMs >= 0 &&
+        meta.lastTextMs > meta.firstTextMs &&
+        meta.lastTextMs <= meta.durationMs
+      ) {
+        this.spanMs += meta.lastTextMs - meta.firstTextMs;
+        this.spanTokens += actual.output;
+        this.spanSamples++;
+      }
       this.timedTokens += actual.output;
       this.timedDuration += meta.durationMs;
     }
@@ -119,6 +154,15 @@ class Summary {
       tokenReports: this.tokenReports,
       ...this.totals,
       byCurrency: this.byCurrency,
+      latencyMs: {
+        firstEvent: distribution(this.distribution.firstMs),
+        firstVisibleText: distribution(this.distribution.firstTextMs),
+        elapsed: distribution(this.distribution.durationMs),
+      },
+      textSpanSamples: this.spanSamples,
+      estimatedOutputPerTextSecond: this.spanMs
+        ? (this.spanTokens * 1000) / this.spanMs
+        : null,
       meanFirstEventMs: this.samples.firstMs
         ? this.elapsed.firstMs / this.samples.firstMs
         : null,

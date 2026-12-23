@@ -1,3 +1,4 @@
+import { RequestClock } from "../providers/timing.js";
 import { Observations } from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -80,6 +81,9 @@ export interface AgentOptions {
     timing: {
       durationMs: number;
       firstMs?: number;
+      firstTextMs?: number;
+      lastTextMs?: number;
+      toolOutput?: boolean;
       retries?: number;
       httpAttempts?: number;
     },
@@ -501,9 +505,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         }
       }
       const request = o.prepare ? await o.prepare(raw, stepId, signal) : raw;
-      const start = performance.now();
-      let firstMs: number | undefined,
-        usage: Usage | undefined,
+      const clock = new RequestClock(request);
+      let usage: Usage | undefined,
         native: Message["native"];
       let ended = false,
         completed = false,
@@ -534,7 +537,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
               !content &&
               !fragments.size;
           signal.throwIfAborted();
-          firstMs ??= performance.now() - start;
+          clock.event(event);
           if (ended) throw fault(5, "Event after completion");
           switch (event.type) {
             case "text.delta":
@@ -584,8 +587,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           stepId,
           usage,
           {
-            firstMs,
-            durationMs: performance.now() - start,
+            ...clock.report(),
             ...(retries ? { retries } : {}),
             ...(!adapterStarted ? { httpAttempts: 0 } : {}),
           },

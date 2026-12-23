@@ -1,3 +1,4 @@
+import { observeFrame } from "./timing.js";
 import { randomUUID, createHash } from "node:crypto";
 import type {
   Call,
@@ -314,6 +315,7 @@ export async function* generate(
       json ? "json" : ollama ? "ndjson" : "sse",
     )) {
       signal.throwIfAborted();
+      observeFrame(r);
       if (frame === null) {
         done = true;
         break;
