@@ -1,0 +1,485 @@
+{
+  "F041": [
+    "Полностью",
+    "src/security/index.ts decide, src/broker.ts Broker.tools и executeChecked",
+    "test/access.test.ts, test/security.test.ts, test/authority.test.ts, прямая матрица Broker",
+    "В прямом прогоне Broker 7cd4e84 проверены две роли, шесть уровней прав и два режима. В read-only обе роли прочли marker. Запись и запуск процесса отклонены, файлы не созданы",
+    "Оценка относится к инструментам модели. Команды самого пользователя и изоляция ОС оцениваются отдельно"
+  ],
+  "F042": [
+    "Частично",
+    "src/security/index.ts decide, src/broker.ts Broker.tools, src/interactive.ts /plan",
+    "test/scoped-approval.test.ts, test/worker-protection.e2e.ts, матрица Broker",
+    "В plan для 6 наборов прав и двух ролей прочитан marker, операции создания и запуска отклонены",
+    "Проверка прямого Broker не покрывает утверждение каждого шага плана и переход к исполнению"
+  ],
+  "F043": [
+    "Частично",
+    "src/broker.ts executeChecked.check, src/interactive.ts approve",
+    "test/access.test.ts, test/approvals_conpty.py, матрица Broker",
+    "В двух ролях отказ оставил каталог без файла, согласие создало файл, отзыв во время вопроса остановил запись. В ConPTY подтверждён запрос запуска",
+    "Встроенное чтение доверенного проекта не требует вопроса. В дочерней задаче интерактивный обработчик согласия не подключён"
+  ],
+  "F044": [
+    "Частично",
+    "src/security/index.ts decide, src/tools/index.ts FileTools.prepared",
+    "test/scoped-approval.test.ts, матрица Broker, проверка CLI с локальным профилем",
+    "Обычное создание файла в build проходит без вопроса, для protected и process требуется согласие",
+    "На 7cd4e84 после /mcp list и смены на accept-edits запрос к модели блокирует оставшийся обработчик MCP"
+  ],
+  "F045": [
+    "Поверхностно",
+    "src/broker.ts executeChecked.check, src/security/index.ts decide",
+    "test/scoped-approval.test.ts, матрица Broker, проверка CLI",
+    "Auto выводит подсказку по типу эффекта. Для создания файла в двух ролях всё равно нужен ответ",
+    "Нет автоматической оценки риска конкретных аргументов. На 7cd4e84 переход из ask после /mcp list блокировал запуск задачи"
+  ],
+  "F046": [
+    "Частично",
+    "src/security/index.ts authorize, src/security/process.ts sandboxStatus и runProcess, src/interactive.ts workers",
+    "test/security.test.ts A11, test/workers.e2e.ts A22, test/worker-protection.e2e.ts",
+    "Docker с python:3.11-slim исключил сеть и доступ к файлам хоста. С node:24-bookworm прошли сравнение и независимая проверка кандидата",
+    "Сеть, защищённые изменения и внешние эффекты требуют согласия. Произвольный процесс на хосте не изолирован"
+  ],
+  "F047": [
+    "Частично",
+    "src/security/index.ts prerequisites и authorize, src/broker.ts Broker.registry",
+    "test/security.test.ts, test/access.test.ts G02, матрица Broker",
+    "Deny чтения перекрыл разрешённые запись, процесс и расширение до доступа. Docker-тест прошёл после возврата чтения",
+    "Шесть классов эффектов. CLI запрещает workers и подключение MCP в custom, нет отдельных правил для каждого метода"
+  ],
+  "F048": [
+    "Частично",
+    "src/security/path.ts safePath, src/tools/index.ts FileTools.read и confirmReads, src/broker.ts executeChecked",
+    "test/access.test.ts G02 и G10, test/policy.e2e.ts A09, матрица Broker",
+    "Чтение marker прошло в обеих ролях. Проверены запрет косвенного чтения и отбрасывание скрытых диапазонов",
+    "Нет пользовательского набора правил чтения по конкретному агенту и пути с отдельным отзывом"
+  ],
+  "F049": [
+    "Частично",
+    "src/tools/index.ts FileTools.prepare для create_file, src/broker.ts executeChecked",
+    "test/access.test.ts, test/tools.test.ts, матрица Broker",
+    "В двух каталогах проверены наличие созданных файлов, отсутствие при отказе и отзыв доверия в callback согласия",
+    "Общий класс write с проверками пути. Нет отдельной политики создания и полноценного диалога в worker"
+  ],
+  "F050": [
+    "Частично",
+    "src/tools/index.ts FileTools.confirmReads и prepare, src/tools/files.ts Journal.commit",
+    "test/access.test.ts G10, test/developer-tools.test.ts F157 и F160, test/tools.test.ts A12",
+    "Замена ограничивается показанным фрагментом, смещённая правка и устаревший патч отклонены",
+    "Изменение и создание относятся к write, полная перезапись к protected. Не проверены все сочетания прав у детей"
+  ],
+  "F051": [
+    "Частично",
+    "src/broker.ts effectOf, src/tools/index.ts FileTools.prepare и prepared для delete_file",
+    "test/access.test.ts G10, test/tools.test.ts, test/scoped-approval.test.ts",
+    "Скрытые строки и подставленный хеш не разрешили удаление. Проверены удаление обычного файла и откат",
+    "Protected общий с переносом и другими действиями. Нет отдельных долговременных правил удаления"
+  ],
+  "F052": [
+    "Частично",
+    "src/tools/index.ts FileTools.prepare для move_file, src/tools/files.ts Journal.commit",
+    "test/tools.test.ts, test/access.test.ts G10",
+    "Переименование с изменением регистра и обратное действие проверены. Скрытый исходник не допускается",
+    "Перенос защищён общим правилом protected. Нет отдельных политик источника и назначения"
+  ],
+  "F053": [
+    "Частично",
+    "src/tools/index.ts FileTools.prepare для create_directory, src/tools/files.ts Journal.commit",
+    "test/developer-tools.test.ts F164–166, test/security.test.ts",
+    "Создан sub/empty, undo удалил созданные каталоги, redo восстановил. Пути вне проекта и .git отклонены",
+    "Отнесено к write. Нет независимых правил mkdir и отдельного теста полного цикла согласия у worker"
+  ],
+  "F054": [
+    "Частично",
+    "src/tools/index.ts FileTools.prepare для remove_directory, src/broker.ts effectOf",
+    "test/developer-tools.test.ts F164–166, test/scoped-approval.test.ts",
+    "Пустой каталог удалён и восстановлен. Непустой каталог отклонён, файл пользователя сохранён",
+    "Разрешено только удаление пустого каталога с общим protected. Рекурсивное удаление не предоставляется"
+  ],
+  "F055": [
+    "Частично",
+    "src/security/process.ts processSchema, fingerprint и runProcess, src/broker.ts executeChecked",
+    "test/security.test.ts A11 и A20, test/policy.e2e.ts A10, test/scoped-approval.test.ts",
+    "Проверены привязка argv и окружения, отказ при недоступной изоляции и остановка дерева процессов. Bash с -c не подходит для изменяемого правила тестов",
+    "Один класс process. Не подтверждены отдельные профили и полный цикл запуска Bash, PowerShell и CMD"
+  ],
+  "F056": [
+    "Частично",
+    "src/tools/git.ts git, src/broker.ts Broker.tools и effectOf",
+    "test/developer-tools.test.ts F172–174, test/tools.test.ts A02 и A17",
+    "Проверены статусы, разбиение вывода и diff новых файлов, индекс не изменён. Скрытые пути отфильтрованы",
+    "Встроенные операции Git относятся к read. Изменяющие команды через process не имеют собственной политики Git"
+  ],
+  "F057": [
+    "Частично",
+    "src/security/process.ts processToolNames и runProcess, src/broker.ts executeChecked, src/evidence.ts suite",
+    "test/approvals_conpty.py, test/access.test.ts G02, test/workers.e2e.ts A22",
+    "ConPTY и Docker повторили python3 -m unittest после изменения разрешённого исходника. Изменение теста вернуло вопрос. В отдельном контейнере прошёл тест Node",
+    "Одни права process для тестов, сборки, lint и typecheck. Изменяемые входы разрешены только узкому набору test"
+  ],
+  "F058": [
+    "Нет",
+    "src/security/index.ts Effect, src/security/process.ts processToolNames, src/broker.ts executeChecked",
+    "test/security.test.ts A11, test/scoped-approval.test.ts, проверка перечня инструментов",
+    "Подтверждена общая изоляция процессов. Специального действия установки и соответствующего правила нет",
+    "Запуск менеджера пакетов потребует общих прав процесса. Нет проверки реестра, сценариев установки и отдельного разрешения"
+  ],
+  "F059": [
+    "Частично",
+    "src/security/http.ts httpGet, src/security/search.ts searchRequest и parseSearch, src/broker.ts executeChecked",
+    "test/security.test.ts, test/job-tools.test.ts F178, test/policy.e2e.ts A03",
+    "Отклонены локальные и служебные адреса, данные доступа в URL и файловые схемы. Контракт поиска исключил недопустимые ссылки",
+    "Правила HTTP не изолируют произвольный stdio и хост. Реальные публичные GET и SearXNG в этом прогоне пропущены"
+  ],
+  "F060": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command и call, src/mcp/browser.ts localOrigin и installRelay",
+    "test/chrome.test.ts, test/mcp-v2.test.ts G11 с Chrome",
+    "Проверены отдельный headless-профиль, локальные действия и блокировка произвольного browser RPC. Запрос с токеном не дошёл до приложения",
+    "Вызов относится к external. Только согласованный loopback и ограниченные действия, нет независимого набора прав на страницы"
+  ],
+  "F061": [
+    "Частично",
+    "src/interactive.ts /mcp guard, src/mcp/index.ts Mcp.check и command",
+    "test/mcp.test.ts, test/mcp-v2.test.ts, test/access.test.ts G02",
+    "Отказ до старта stdio, отключённый сервер, изменение настроек и недопустимая роль блокируют доступ",
+    "В CLI требуется build и ask либо workspace. Произвольный доверенный stdio-процесс получает права пользователя без изоляции ОС"
+  ],
+  "F062": [
+    "Частично",
+    "src/mcp/index.ts discover, Mcp.call и checkArguments",
+    "test/mcp-v2.test.ts, test/mcp.test.ts",
+    "Пустой allowTools скрыл все методы. Разрешение observe открыло один метод, изменение схемы остановило повтор",
+    "Нет самостоятельных правил ask и deny по аргументам каждого метода. Дочерний CLI-агент не получает MCP"
+  ],
+  "F063": [
+    "Частично",
+    "src/security/process.ts runProcess и hostRun, src/security/jobs.ts JobSupervisor.start и stop",
+    "test/security.test.ts A20, test/job-tools.test.ts F176–177, test/policy.e2e.ts",
+    "При отмене завершились процесс и потомок. Проверены Docker-задача, журнал, остановка, отзыв и запрет запуска без Docker",
+    "Нет явного управления каждым потомком разрешённого процесса. Процессы на хосте сохраняют права пользователя"
+  ],
+  "F064": [
+    "Частично",
+    "src/security/path.ts safePath, src/tools/files.ts normalize, src/security/process.ts snapshot",
+    "test/security.test.ts A09 и A11, test/tools.test.ts, test/policy.e2e.ts",
+    "Обход через родительский путь, junction, hardlink и ADS отклонён. Docker-тест не прочёл файлы хоста",
+    "Для файловых инструментов действует запрет, нет узкого разрешения внешних корней. Он не распространяется на согласованные host и stdio"
+  ],
+  "F065": [
+    "Частично",
+    "src/interactive.ts approve, src/broker.ts executeChecked.check",
+    "test/approvals_conpty.py, test/access.test.ts, матрица Broker",
+    "Однократный ответ не создал правила, при следующем создании в ask нужен новый ответ. Отзыв во время диалога остановил эффект",
+    "Для worker нет индивидуального интерактивного согласия. В headless интерактивный вопрос невозможен"
+  ],
+  "F066": [
+    "Частично",
+    "src/security/approvals.ts ApprovalBook.save, consume и clear, src/interactive.ts approve",
+    "test/scoped-approval.test.ts, test/approvals_conpty.py",
+    "Правило task работает до clear(task). Правило session сохраняется после очистки задачи",
+    "Граница задачи совпадает с текущим запуском. Действует только для части файловых изменений и изолированных процессов"
+  ],
+  "F067": [
+    "Частично",
+    "src/security/approvals.ts ApprovalBook.clear, src/interactive.ts reset и approve",
+    "test/scoped-approval.test.ts",
+    "Проверено удаление локального session при clear(session), отдельно от правил текущей задачи",
+    "Только в текущем процессе. Смена прав или открытие другого сеанса сбрасывают доступ. Не проверен отдельный повтор в дочерней задаче"
+  ],
+  "F068": [
+    "Частично",
+    "src/security/approvals.ts ApprovalBook.persistent, save, consume и revoke, src/interactive.ts approve",
+    "test/scoped-approval.test.ts, test/approvals_conpty.py",
+    "Второй экземпляр увидел проектное правило. ConPTY показал 19 повторов после первого использования, смена теста потребовала подтверждения",
+    "На 7cd4e84 привязка содержит имя переменной ключа, смена аккаунта под тем же именем не различается. Не распространяется на protected и MCP"
+  ],
+  "F069": [
+    "Частично",
+    "src/security/approvals.ts canVarySource и binding, src/broker.ts executeChecked",
+    "test/scoped-approval.test.ts, test/approvals_conpty.py",
+    "Повтор принят только после правки указанного src/app.py. Глоб, изменённый argv, дополнительный файл и изменение зависимостей отклонены",
+    "До 32 явных путей исходников, 20 повторов и 24 часа. Только заранее перечисленные команды тестов и одноразовые копии Docker"
+  ],
+  "F070": [
+    "Частично",
+    "src/security/index.ts authorize, src/interactive.ts approve, src/broker.ts executeChecked",
+    "test/access.test.ts G02, test/approvals_conpty.py, матрица Broker",
+    "Отказ в диалоге ConPTY остановил тест. При deny чтения зависимости блокируются ещё до вопроса",
+    "Нет удобного сохранения запрета для конкретной операции из диалога. Постоянные запреты группируются по классу эффекта"
+  ],
+  "F071": [
+    "Поверхностно",
+    "src/interactive.ts approve, ветвь edit, ui.editor и record",
+    "test/approvals_conpty.py проверяет соседние варианты. Проверен код ветви edit",
+    "edit сохраняет уточнение как message.user для /continue и не одобряет исходный вызов",
+    "Аргументы текущей операции не меняются. Повторная проверка изменённого вызова и отдельный ConPTY-тест отсутствуют"
+  ],
+  "F072": [
+    "Частично",
+    "src/security/index.ts prerequisites и authorize, src/config.ts Config.bindChild и trustVersion",
+    "test/access.test.ts G02, test/authority.test.ts G01, test/worker-protection.e2e.ts",
+    "Deny приоритетнее ask и allow, чтение не расширяется записью. Повторная выдача доверия не оживила старого worker",
+    "Наследуется поколение доверия. Работникам можно сузить список инструментов, но CLI назначает базовый режим read-only либо workspace. Правила custom и согласия не делегируются"
+  ],
+  "F073": [
+    "Частично",
+    "src/security/approvals.ts ApprovalBook.guard и revoke, src/config.ts trustVersion, src/interactive.ts /approvals",
+    "test/scoped-approval.test.ts, test/authority.test.ts, test/approvals_conpty.py, test/worker-protection.e2e.ts",
+    "Другой экземпляр потерял право после revoke. Отзыв и повтор доверия между вопросом и записью не восстановили доступ, ConPTY подтвердил отзыв одного правила",
+    "Нельзя отменить уже совершённый эффект. Нет общего немедленного механизма остановки внешних stdio и всех процессов по ID правила"
+  ],
+  "F074": [
+    "Частично",
+    "src/broker.ts executeChecked.check и Broker.effect, src/interactive.ts /approvals и /history",
+    "test/access.test.ts, test/approvals_conpty.py, проверка фильтра /history",
+    "Для вопроса Broker сохраняет permission.decision с эффектом, названием, хешем запроса и ответом. В ConPTY виден остаток правила",
+    "На 7cd4e84 /history показывает только диалог. Решения без вопроса и причина применения конкретного правила отражены неполно"
+  ],
+  "F098": [
+    "Частично",
+    "src/mcp/index.ts transport, Mcp.command и discover, клиент SDK",
+    "test/mcp.test.ts, test/mcp-v2.test.ts, test/chrome.test.ts",
+    "На 7cd4e84 прошли локальный stdio с повторным подключением, Streamable HTTP с авторизацией и реальный Chrome DevTools MCP",
+    "Контрактный сервер возвращает предложенную версию. Не проверены согласование несовместимых версий и восстановление всех типов транспорта"
+  ],
+  "F099": [
+    "Частично",
+    "src/mcp/http.ts modernRequest и boundedStream, src/mcp/index.ts rpc и Mcp.command",
+    "test/mcp-v2.test.ts modern MCP HTTP и modern SSE",
+    "При явном профиле 2026-07-28 сервер получил tools/list дважды и один tools/call без initialize. Проверены заголовки и SSE",
+    "Проверены локальные контракты. Независимый сервер этой версии и весь набор методов не проверялись"
+  ],
+  "F100": [
+    "Частично",
+    "src/mcp/index.ts discover, Mcp.command для resources, read, prompts и prompt",
+    "test/mcp-v2.test.ts MCP resources and prompts without tools",
+    "После объявления resources и prompts без tools не было tools/list. Получены список, текст ресурса и сообщение шаблона",
+    "Фикстура одновременно объявляет prompts. Не проверены сервер строго с одной возможностью, большие каталоги и восстановление после разрыва"
+  ],
+  "F101": [
+    "Частично",
+    "src/mcp/index.ts schema, discover и Mcp.call, проверка Ajv",
+    "test/mcp-v2.test.ts G11, test/mcp.test.ts",
+    "Некорректные аргументы не вызвали RPC и сохранили подключение. Изменённый каталог отключён до повторного эффекта",
+    "Поддерживается ограниченное подмножество схем без ссылок и регулярных выражений. Каталог ограничен восемью страницами и 64 методами"
+  ],
+  "F102": [
+    "Частично",
+    "src/mcp/index.ts toolResult, present и Mcp.call",
+    "test/mcp.test.ts, test/mcp-v2.test.ts G11 и отказ от передачи",
+    "Ответ на русском получен, известный bearer заменён маркером. Отказ от выдачи результата скрыл значение выполненной операции",
+    "Результат ограничен 16 000 кодовыми единицами. Фильтры не распознают произвольные секреты, необходим просмотр"
+  ],
+  "F103": [
+    "Частично",
+    "src/mcp/index.ts toolResult и present",
+    "test/mcp-v2.test.ts G11 MCP typed results",
+    "Из structuredContent получено число 42. MIME изображения виден, исходные данные изображения, пароль и cookie скрыты",
+    "Изображения и аудио заменены метаданными. Аудио и ссылки отдельно не испытаны, визуального входа из MCP нет"
+  ],
+  "F104": [
+    "Частично",
+    "src/broker.ts Broker.effect и executeChecked, src/mcp/index.ts Mcp.call, src/store/index.ts Store.begin и assertResolved",
+    "test/mcp.test.ts, test/authority.test.ts G05, отдельный локальный HTTP-прогон 7cd4e84",
+    "Сервер разорвал соединение после увеличения счётчика tools/call. После reconnect повтор через Broker запрещён, счётчик остался 1. После переоткрытия Store сохранился неизвестный эффект",
+    "Нет сверки результата с внешним сервером по идентификатору операции. Не испытан разрыв в середине каждого транспорта"
+  ],
+  "F105": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command список серверов, src/interactive.ts ветвь mcp",
+    "test/mcp-v2.test.ts, прямая проверка Mcp.command и CLI 7cd4e84",
+    "Пустая команда и list вернули один и тот же lab со статусом disconnected. В CLI пустая конфигурация вернула пустой список",
+    "Даже просмотр требует build и ask либо workspace. На 7cd4e84 просмотр оставляет обработчик, мешающий последующей смене прав"
+  ],
+  "F106": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command для add, edit и remove, validate и Mcp.load, src/config.ts atomic",
+    "test/mcp-v2.test.ts lifecycle и project override",
+    "Сервер удалён, создан с пустым allowTools и отредактирован. После подключения число доступных методов изменилось с нуля на один",
+    "Аргументы вводятся как JSON. Не проверены конкурентная запись несколькими процессами и восстановление при прерывании сохранения"
+  ],
+  "F107": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command, Mcp.disconnect и Mcp.check",
+    "test/mcp-v2.test.ts lifecycle",
+    "После disable инструмент исчез, connect отклонён. После enable и restart подключение восстановилось, внешнее отключение остановило вызов",
+    "Нет независимого теста переключения из другой CLI-сессии во время уже запущенного stdio-процесса"
+  ],
+  "F108": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command, transport, discover и Mcp.check",
+    "test/mcp.test.ts, test/mcp-auth.test.ts, test/mcp-v2.test.ts",
+    "Отказ пользователя оставил ноль методов. Успешные stdio и HTTP отдельно запросили подключение и показ схем. Неверная роль отклонена",
+    "Подключение stdio даёт процессу доступ хоста. В CLI нет изолированного клиента worker"
+  ],
+  "F109": [
+    "Частично",
+    "src/mcp/index.ts Mcp.disconnect и Mcp.command, src/mcp/browser.ts BrowserProbe.close",
+    "test/mcp.test.ts stdio, test/mcp-v2.test.ts lifecycle",
+    "После disconnect каталог пуст, повторный вызов отклонён как недоступный",
+    "Не подтверждены завершение всех потомков произвольного stdio-сервера и отзыв уже начатого внешнего эффекта"
+  ],
+  "F110": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command для reconnect и restart, Mcp.disconnect",
+    "test/mcp.test.ts stdio, test/mcp-v2.test.ts lifecycle, отдельный разрыв HTTP",
+    "Подтверждён повторный вызов после reconnect stdio. При неоднозначном HTTP-эффекте переподключение не сняло блокировку Broker",
+    "Проверен ручной путь. Не испытана полная матрица отзыва и перезапуска на обоих протоколах с незавершёнными задачами"
+  ],
+  "F111": [
+    "Частично",
+    "src/mcp/index.ts Mcp.tools, Mcp.command и discover",
+    "test/mcp-v2.test.ts lifecycle, прямой вызов tools на 7cd4e84",
+    "tools вернул mcp_lab__mark с описанием и параметрами. Пустой разрешённый список скрыл все методы",
+    "Показываются только согласованные инструменты подключённых серверов. Нет отдельных сведений о причинах фильтрации каждого метода"
+  ],
+  "F112": [
+    "Частично",
+    "src/mcp/index.ts Mcp.command для resources, read, prompts, prompt и функция present",
+    "test/mcp-v2.test.ts MCP resources and prompts without tools",
+    "Получены URI fixture://example и текст ресурса, имя и содержимое шаблона на сервере без инструментов",
+    "Результат предназначен для локального просмотра. Не проверены отказ во время чтения, обход страниц и большие двоичные ресурсы"
+  ],
+  "F113": [
+    "Поверхностно",
+    "src/mcp/index.ts Mcp.command для status и doctor, secretsFor",
+    "test/mcp-v2.test.ts lifecycle, вызов status lab на 7cd4e84",
+    "Прочитаны connected и число инструментов. Doctor проверяет наличие команды и переменных окружения",
+    "Нет проверки доступности RPC, работоспособности авторизации и возможностей сервера. Вывод config valid не подтверждает соединение"
+  ],
+  "F114": [
+    "Частично",
+    "src/mcp/index.ts secretsFor, transport, Mcp.command и Mcp.call",
+    "test/mcp.test.ts, test/mcp-v2.test.ts G11",
+    "HTTP-сервер получил ожидаемый Authorization. Возвращённый секрет скрыт, лишняя переменная в stdio отсутствует",
+    "Смена bearer требует обновления окружения и повторного подключения. Нет постоянной привязки одного имени переменной к одному получателю"
+  ],
+  "F115": [
+    "Частично",
+    "src/mcp/oauth.ts OAuthSession.login, discover, authorization, refresh и logout, src/mcp/index.ts Mcp.command",
+    "test/mcp-auth.test.ts на Windows",
+    "Локальный issuer проверил S256 и ресурс. Неверный iss получил 400. Проверены обновление, повторный вход, отзыв в другом клиенте и отказ при ошибке refresh",
+    "Это контракт локального клиента с известным clientId. Сторонний issuer не проверялся. Вне Windows нет сохранения между запусками"
+  ],
+  "F116": [
+    "Частично",
+    "src/mcp/oauth.ts protect, OAuthSession.load и save, src/mcp/index.ts validate и Mcp.path",
+    "test/mcp-auth.test.ts, test/acl.test.ts, test/mcp.test.ts",
+    "В Windows второй клиент восстановил доступ через DPAPI. В файлах не нашли исходные access, refresh и код. Проверена защита нового каталога",
+    "Существующий каталог может иметь широкие ACL. Аргументы stdio хранятся текстом и не должны содержать секретов. Вне Windows гранты только в памяти"
+  ],
+  "F117": [
+    "Частично",
+    "src/mcp/index.ts Mcp.path, load, servers, check и Scope",
+    "test/mcp-v2.test.ts project override и lifecycle",
+    "Проектная запись перекрыла глобальную. Отдельный экземпляр с agent qa увидел разрешённый инструмент, main отклонён",
+    "Индивидуальный доступ проверен на экземпляре Mcp. В рабочем CLI для дочернего исполнителя такого подключения нет"
+  ],
+  "F118": [
+    "Частично",
+    "src/mcp/index.ts Mcp.check, discover и Mcp.call, src/broker.ts executeChecked",
+    "test/mcp-v2.test.ts lifecycle, trust и project override, test/access.test.ts",
+    "Проверены отказ по роли, серверу и пустому allowTools. Отзыв до RPC оставил счётчик нулевым, отзыв перед выдачей остановил публикацию результата",
+    "Отсутствуют отдельные режимы согласия по типам аргументов и фактическое распространение пользовательского набора полномочий в workers"
+  ],
+  "F119": [
+    "Поверхностно",
+    "src/mcp/index.ts Scope.agent, Scope.servers и Mcp.check, src/interactive.ts workers",
+    "test/mcp-v2.test.ts project override, проверка создания дочернего Broker",
+    "Изолированный клиент qa получил один метод. Main и клиент с пустым списком серверов получили отказ",
+    "Конструктор поддерживает область доступа, однако дочерний Broker в CLI не получает собственный Mcp. Пользователь не может делегировать метод работающему агенту"
+  ],
+  "F120": [
+    "Частично",
+    "src/mcp/browser.ts BrowserProbe.inspect, src/mcp/index.ts isolatedChrome",
+    "test/chrome.test.ts, test/mcp-v2.test.ts live local Chrome",
+    "Реальный headless Chrome открыл чистую страницу. Playwright создал новый контекст и открыл согласованное локальное приложение",
+    "Нужны локальные Chrome и playwright-core. Открытие произвольного внешнего сайта не поддерживается"
+  ],
+  "F121": [
+    "Поверхностно",
+    "src/mcp/index.ts discover и Mcp.call, src/mcp/browser.ts BrowserProbe.inspect",
+    "test/chrome.test.ts, test/mcp-v2.test.ts G11",
+    "Изолированный DevTools вернул about:blank. Встроенный инспектор использует одну страницу и закрывает дополнительные",
+    "Нет постоянной таблицы вкладок, выбора по ID или открытия второй рабочей страницы. Функции старого стенда намеренно сужены"
+  ],
+  "F122": [
+    "Частично",
+    "src/mcp/browser.ts localOrigin, BrowserProbe.inspect и installRelay",
+    "test/mcp-v2.test.ts live local Chrome и unknown browser RPC",
+    "Повторное открытие того же локального приложения показало изменённый результат. Запрос с query не прошёл к приложению",
+    "Каждая проверка создаёт новый контекст. Нельзя перезагрузить существующую вкладку с текущим состоянием или переходить между внешними origin"
+  ],
+  "F123": [
+    "Частично",
+    "src/mcp/browser.ts interact и BrowserProbe.inspect",
+    "test/mcp-v2.test.ts live local Chrome",
+    "На локальной странице введён sample и нажата кнопка. После действия измерено ноль кнопок. Маркер содержимого страницы в ответ не попал",
+    "Только три роли с индексами, ограниченный ввод и числовые показатели. Нет безопасного снимка произвольного DOM и полного набора элементов"
+  ],
+  "F124": [
+    "Частично",
+    "src/mcp/browser.ts browserTools, interact и installRelay, src/mcp/index.ts Mcp.check",
+    "test/mcp-v2.test.ts G11 и live local Chrome",
+    "Успешны ввод и нажатие. Произвольный внешний browser RPC отклонён, запрос с параметром не дошёл до сервера",
+    "Поддерживаются только синтетические действия и GET на согласованный loopback. Посредник не даёт гарантий сетевой изоляции ОС"
+  ],
+  "F125": [
+    "Частично",
+    "src/mcp/browser.ts BrowserProbe.inspect и export, src/mcp/index.ts Mcp.command screenshot",
+    "test/mcp-v2.test.ts live local Chrome и unknown browser RPC",
+    "После явного экспорта PNG существует в домашнем каталоге Dovetail. Произвольный внешний путь остался пустым",
+    "Фикстура проверяет наличие файла, без сравнения пикселей и проверки масок. Видимый текст страницы может содержать частные данные"
+  ],
+  "F126": [
+    "Нет",
+    "src/mcp/browser.ts BrowserProbe.inspect и export, src/mcp/index.ts toolResult",
+    "test/mcp-v2.test.ts live local Chrome и typed results",
+    "Вместо пикселей получен screenshotId, в результате MCP изображение заменено метаданными и проверено отсутствие base64",
+    "Нет согласованной передачи локального снимка как визуального входа выбранной модели"
+  ],
+  "F127": [
+    "Частично",
+    "src/mcp/browser.ts BrowserProbe.inspect, измерения innerWidth, innerHeight и scrollWidth",
+    "test/mcp-v2.test.ts live local Chrome",
+    "При 375×720 обнаружено переполнение. После изменения фикстуры переполнения нет на ширинах 375, 768 и 1440",
+    "Проверяется горизонтальное переполнение. Нет эталонов, набора масштабов и проверки взаимного перекрытия элементов"
+  ],
+  "F128": [
+    "Частично",
+    "src/mcp/browser.ts installRelay и BrowserProbe.inspect, события console и pageerror",
+    "test/mcp-v2.test.ts live local Chrome",
+    "Обнаружена ошибка консоли, разрешён один запрос, запрос с секретным параметром заблокирован. Приложение не получило cookie",
+    "Показываются счётчики за одну проверку. Нет сохранённого потока запросов и безопасного разбора отдельных ошибок"
+  ],
+  "F129": [
+    "Частично",
+    "src/mcp/browser.ts BrowserProbe.inspect, измерение overflow и ошибок",
+    "test/mcp-v2.test.ts live local Chrome",
+    "Инспектор обнаружил переполнение и ошибку консоли на дефектной странице. После переключения фикстуры повторно измерены три ширины",
+    "Условия регрессии задаёт тест. Нет пользовательских эталонов, оценки доступности и автоматической классификации дефектов"
+  ],
+  "F130": [
+    "Нет",
+    "src/security/jobs.ts JobSupervisor.start, src/mcp/browser.ts BrowserProbe.inspect, src/interactive.ts /mcp",
+    "test/job-tools.test.ts F176–177, test/mcp-v2.test.ts live local Chrome",
+    "Процесс Docker и повторная проверка браузером работали отдельно. Сервер поднял сам тест, исправление выполнено переключением переменной",
+    "Нет безопасного проброса origin из контейнера и подтверждённого цикла агентной правки кода по результатам браузера"
+  ],
+  "F131": [
+    "Частично",
+    "src/mcp/browser.ts BrowserProbe.inspect и installRelay, src/mcp/index.ts isolatedChrome",
+    "test/chrome.test.ts, test/mcp-v2.test.ts live local Chrome",
+    "Подтверждены отдельный профиль Chrome и новый контекст каждой проверки. Сервер установил cookie, при повторных обращениях заголовок отсутствовал",
+    "Нет отдельного хранилища сеансов браузера и управляемой авторизации. Ограничения встроенного пути не изолируют произвольную программу stdio"
+  ],
+  "F132": [
+    "Нет",
+    "src/mcp/index.ts validate и isolatedChrome, src/mcp/browser.ts BrowserProbe.inspect",
+    "test/chrome.test.ts, test/mcp-v2.test.ts G11, проверка допустимых параметров",
+    "Работал только изолированный Chrome. Подключение пользовательского профиля не предпринималось, поддерживаемая конфигурация исключает такой режим",
+    "Отсутствует процедура явного согласования, привязки и отзыва доступа к пользовательской вкладке. Для проверки не использовались личные данные"
+  ]
+}
