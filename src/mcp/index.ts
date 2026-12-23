@@ -30,6 +30,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { isAbsolute, join } from "node:path";
 import { Ajv } from "ajv";
 import type { Extension } from "../broker.js";
@@ -128,6 +129,14 @@ function clean(text: string, secrets: string[]) {
 }
 function assert(ok: unknown, message = "Invalid mcp.json"): asserts ok {
   if (!ok) throw new Error(message);
+}
+function parseConfig(text: string, message: string) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // SyntaxError can quote sensitive fragments of a malformed registration.
+    throw Error(message);
+  }
 }
 const envName = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z_][a-zA-Z_0-9]*$/.test(x);
@@ -660,12 +669,18 @@ export class Mcp implements Extension {
       project ? "mcp-" + hash(this.projectKey!) + ".json" : "mcp.json",
     );
   }
-  private load(project = false): Record<string, Server> {
+  private configuration(project: boolean): {
+    version: 1;
+    servers: Record<string, Server>;
+  } {
     const path = this.path(project);
-    if (!existsSync(path)) return {};
-    const data = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    if (!existsSync(path)) return { version: 1, servers: {} };
+    const data = parseConfig(
+      readFileSync(path, "utf8").replace(/^\uFEFF/, ""),
+      "Invalid mcp.json",
+    );
     assert(
-      data.version === 1 &&
+      data?.version === 1 &&
         data.servers &&
         typeof data.servers === "object" &&
         !Array.isArray(data.servers),
@@ -674,7 +689,45 @@ export class Mcp implements Extension {
       assert(/^[a-zA-Z0-9-]{1,20}$/.test(id));
       validate(s);
     }
-    return data.servers;
+    return data;
+  }
+  private load(project = false) {
+    return this.configuration(project).servers;
+  }
+  private saveRegistration(
+    project: boolean,
+    id: string,
+    original: string | undefined,
+    next: Server | undefined,
+    signal: AbortSignal,
+  ) {
+    const path = this.path(project);
+    // Keep the lock on a stable sibling. Atomic rename replaces the JSON
+    // inode, and deleting the lock file could split concurrent writers.
+    const lock = new DatabaseSync(path + ".sqlite");
+    try {
+      try {
+        lock.exec("PRAGMA busy_timeout=3000; BEGIN IMMEDIATE");
+      } catch (e) {
+        if (e instanceof Error && "errcode" in e && e.errcode === 5)
+          throw Error("Config busy, retry");
+        throw e;
+      }
+      signal.throwIfAborted();
+      this.scope.guard?.();
+      const current = this.configuration(project);
+      // Merge only this ID into the latest validated document. Never
+      // transfer an edit or removal to a superseding registration.
+      assert(
+        JSON.stringify(current.servers[id]) === original,
+        "Config changed, retry",
+      );
+      if (next) current.servers[id] = next;
+      else delete current.servers[id];
+      atomic(path, current);
+    } finally {
+      lock.close();
+    }
   }
   private servers() {
     return { ...this.load(), ...(this.scope.project ? this.load(true) : {}) };
@@ -834,7 +887,7 @@ export class Mcp implements Extension {
     if (["add", "edit", "enable", "disable", "remove"].includes(action)) {
       assert(/^[a-zA-Z0-9-]{1,20}$/.test(id ?? ""), "Invalid MCP server ID");
       const map = this.load(project);
-      const original = JSON.stringify(map);
+      const original = JSON.stringify(map[id]);
       assert(
         action === "add" ? !Object.hasOwn(map, id) : Object.hasOwn(map, id),
         "MCP registration conflict or unknown ID",
@@ -843,27 +896,24 @@ export class Mcp implements Extension {
         action === "edit" || action === "remove"
           ? this.session(id, map[id])
           : undefined;
+      let next: Server | undefined;
       if (action === "add" || action === "edit") {
-        const item = JSON.parse(input);
+        const item = parseConfig(input, "Invalid MCP server JSON");
         validate(item);
-        map[id] = item;
+        next = item;
       } else {
         assert(!rest.length);
-        if (action === "remove") delete map[id];
-        else map[id].disabled = action === "disable";
+        if (action !== "remove")
+          next = { ...map[id], disabled: action === "disable" };
       }
       // Another session may miss the disabled state between two reads.
       // A fresh revision invalidates this registration only, even after
       // re-enabling or removing and re-adding identical settings.
-      if (action !== "remove") map[id].revision = randomUUID();
+      if (next) next.revision = randomUUID();
       await this.disconnect(id);
       signal.throwIfAborted();
       this.scope.guard?.();
-      assert(
-        JSON.stringify(this.load(project)) === original,
-        "Config changed, retry",
-      );
-      atomic(this.path(project), { version: 1, servers: map });
+      this.saveRegistration(project, id, original, next, signal);
       this.failures.delete(id);
       if (previous)
         await previous.logout(signal, () => {

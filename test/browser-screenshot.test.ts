@@ -22,6 +22,10 @@ import { Mcp } from "../src/mcp/index.js";
 import { Picture } from "../src/providers/png.js";
 
 const chrome = { skip: !process.env.DOVETAIL_CHROME_MCP };
+function assertConfigOnly(home: string) {
+  assert.deepEqual(readdirSync(home).sort(), ["mcp.json", "mcp.json.sqlite"]);
+  assert.equal(statSync(join(home, "mcp.json.sqlite")).size, 0);
+}
 const fields = [
   '<input value="PRIVATE">',
   '<input type="password" value="PRIVATE">',
@@ -99,7 +103,7 @@ test(
   async (t) => {
     const f = await fixture(t);
     const id = await f.capture();
-    assert.deepEqual(readdirSync(f.home), ["mcp.json"]);
+    assertConfigOnly(f.home);
     const path = await f.save(id);
     assert.equal(path, f.path(id));
     if (process.platform !== "win32")
@@ -154,7 +158,7 @@ test(
     assert.equal(f.approvals.length, 1);
     assert(f.approvals[0].includes("browser-" + id + ".png"));
     assert.equal(existsSync(outside), false);
-    assert.deepEqual(readdirSync(f.home), ["mcp.json"]);
+    assertConfigOnly(f.home);
     f.consent.decide = () => true;
     writeFileSync(outside, "keep");
     linkSync(outside, f.path(id));
@@ -180,7 +184,7 @@ test(
       return true;
     };
     await assert.rejects(f.save(first), /No current screenshot/);
-    assert.deepEqual(readdirSync(f.home), ["mcp.json"]);
+    assertConfigOnly(f.home);
     f.consent.decide = () => true;
     assert.equal(await f.save(second), f.path(second));
     assert.equal(f.approvals.length, 2);
@@ -201,8 +205,8 @@ test(
       return true;
     };
     await assert.rejects(f.save(id), /changed/);
-    for (const dir of [original, f.home])
-      assert.deepEqual(readdirSync(dir), ["mcp.json"]);
+    assertConfigOnly(original);
+    assert.deepEqual(readdirSync(f.home), ["mcp.json"]);
   },
 );
 
@@ -229,6 +233,6 @@ test(
     });
     assert.equal(replaced, true);
     assert.equal(timeout.signal.aborted, true);
-    assert.deepEqual(readdirSync(f.home), ["mcp.json"]);
+    assertConfigOnly(f.home);
   },
 );
