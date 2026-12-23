@@ -92,7 +92,7 @@ function decode(bytes: Buffer) {
 
 // Only ordinary independent repositories. In particular a .git file can
 // point to a different project, a linked worktree or another worker.
-function repository(root: string, dir: string, bare: boolean) {
+function repository(owner: Config, dir: string, bare: boolean) {
   const meta = bare ? dir : join(dir, ".git");
   requireSafe(
     realpathSync.native(meta) === meta && lstatSync(meta).isDirectory(),
@@ -104,7 +104,11 @@ function repository(root: string, dir: string, bare: boolean) {
       requireSafe(--budget > 0 && !entry.isSymbolicLink());
       const file = join(path, entry.name);
       if (entry.isDirectory()) inspect(file, depth + 1);
-      else requireSafe(entry.isFile() && lstatSync(file).nlink === 1);
+      else {
+        requireSafe(entry.isFile() && lstatSync(file).nlink === 1);
+        // for-each-ref omits dangling symbolic and broken loose refs.
+        if (bare) requireSafe(outside(join(meta, "refs"), file));
+      }
     }
   }
   inspect(meta, 0);
@@ -128,7 +132,7 @@ function repository(root: string, dir: string, bare: boolean) {
       dir,
       ["--git-dir=" + meta, ...(bare ? [] : ["--work-tree=" + dir]), ...args],
       input,
-      root,
+      owner.gitBoundaries,
     );
   const run = (...args: string[]) => decode(bytes(args));
   const config = join(meta, "config");
@@ -163,10 +167,10 @@ function targetFor(config: Config, path: string) {
       /^dovetail-[\w-]+\.git$/.test(basename(path)),
   );
   requireSafe(!outside(realpathSync.native(tmpdir()), path));
-  for (const base of [config.home, config.root, config.credentialHome])
+  for (const base of config.gitBoundaries)
     requireSafe(outside(base, path) && outside(path, base));
   requireSafe(realpathSync.native(path) === path);
-  const target = repository(config.root, path, true);
+  const target = repository(config, path, true);
   requireSafe(!target.run("for-each-ref") && !existsSync(join(path, "index")));
   const objects = join(path, "objects");
   requireSafe(
@@ -206,6 +210,8 @@ function snapshot(
     .split("\0")
     .filter(Boolean);
   requireSafe(entries.length && entries.length <= 48);
+  const parents = config.gitParentRoots;
+  const paths: string[] = [];
   let preview = JSON.stringify({ commit: message });
   for (const entry of entries) {
     const match =
@@ -216,10 +222,12 @@ function snapshot(
     const [, mode, type, id, path] = match;
     requireSafe(
       normalize(config.root, path) === path &&
+        parents.every((parent) => normalize(parent, path) === path) &&
         (mode === "040000") === (type === "tree"),
     );
     const data = load(type, id);
     if (type === "blob") {
+      paths.push(path);
       const content = textFile(data);
       requireSafe(
         config.clean(content) === content && config.clean(path) === path,
@@ -229,6 +237,27 @@ function snapshot(
     requireSafe(Buffer.byteLength(preview) <= 16384);
   }
   requireSafe(!source.run("ls-files", "-ci", "--exclude-standard", "-z"));
+  // Scoped seeds may omit .gitignore. Recheck only the proposed paths in
+  // the granting checkout, including its private .git/info/exclude rules.
+  for (const root of parents)
+    requireSafe(
+      paths.length &&
+        !gitBytes(
+          root,
+          [
+            "--git-dir=" + join(root, ".git"),
+            "--work-tree=" + root,
+            "ls-files",
+            "-ci",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ...paths,
+          ],
+          undefined,
+          config.gitBoundaries,
+        ).length,
+    );
   requireSafe(config.clean(message) === message);
   return {
     objects,
@@ -241,7 +270,7 @@ export function prepareGit(config: Config, name: string, args: Args) {
   const root = safePath(config.root, ".");
   const policy = config.gitPolicy();
   requireSafe(policy && gitAllowed(policy, name));
-  const source = repository(root, root, false);
+  const source = repository(config, root, false);
   const { run } = source;
   const ref = run("symbolic-ref", "--no-recurse", "HEAD").trim();
   requireSafe(/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]*$/.test(ref));
@@ -321,7 +350,9 @@ export function prepareGit(config: Config, name: string, args: Args) {
   const dest = "refs/heads/" + String(args.branch);
   run("check-ref-format", dest);
   if (name === "git_branch") {
-    requireSafe(!run("for-each-ref", dest));
+    requireSafe(
+      !existsSync(join(root, ".git", dest)) && !run("for-each-ref", dest),
+    );
     return {
       binding,
       detail: base + "Create " + dest + " without checkout",

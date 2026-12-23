@@ -158,6 +158,24 @@ export class Config {
     }
   }
   private parent?: Config;
+  // A worker's checkout is a copy. Neither publishing into the original
+  // checkout nor selecting a Git executable from it is authorized.
+  get gitBoundaries(): string[] {
+    const issuer = this.lease?.issuer ?? this.parent;
+    return [
+      this.root,
+      this.home,
+      this.credentialHome,
+      ...(issuer?.gitBoundaries ?? []),
+    ];
+  }
+  gitIssuedBy(config: Config) {
+    return this.lease?.issuer === config;
+  }
+  get gitParentRoots(): string[] {
+    const issuer = this.lease?.issuer;
+    return issuer ? [issuer.root, ...issuer.gitParentRoots] : [];
+  }
   // Authority comes from the original user's settings, never the temporary
   // checkout. Changing policy on disk invalidates outstanding registrations.
   gitPolicy(worker = false): GitPolicy | undefined {
@@ -171,9 +189,11 @@ export class Config {
         {},
       );
       if (
+        processPolicyVersion(this.home, disk) !== this.initialProcessPolicy ||
         JSON.stringify(disk.gitOperations) !== this.initialGitPolicy ||
         JSON.stringify(policy) !== this.initialGitPolicy ||
-        JSON.stringify([disk.fileRules, disk.custom]) !== this.initialFilePolicy
+        JSON.stringify([this.settings.fileRules, this.settings.custom]) !==
+          this.initialFilePolicy
       )
         return;
       return policy[worker ? "worker" : "main"];

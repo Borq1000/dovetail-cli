@@ -170,6 +170,13 @@ export class Broker {
       config.home,
       id,
       () => config.fileRules,
+      () => config.gitBoundaries,
+    );
+  }
+  private gitRouteAvailable(name: string) {
+    return (
+      !this.config.delegated ||
+      (!!this.approveGit && (name !== "git_push_local" || !!this.publishGit))
     );
   }
   tools(mode: Mode, demo: boolean): Tool[] {
@@ -188,6 +195,7 @@ export class Broker {
           ...gitWrites.filter(
             (tool) =>
               gitAllowed(gitPolicy, tool.name) &&
+              this.gitRouteAvailable(tool.name) &&
               (tool.name !== "git_push_local" ||
                 this.permission !== "custom" ||
                 ["allow", "ask"].includes(
@@ -371,6 +379,7 @@ export class Broker {
     const action = fileTools.find((t) => t.name === name);
     const gitWrite = gitWrites.find((t) => t.name === name);
     const gitPolicy = gitWrite && config.gitPolicy();
+    const { approveGit, publishGit } = this;
     const gitSnapshot =
       gitWrite && JSON.stringify([gitPolicy, config.fileRules]);
     const writing = action?.effect === "write";
@@ -397,8 +406,10 @@ export class Broker {
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
       (!gitWrite ||
-        gitSnapshot ===
-          JSON.stringify([config.gitPolicy(), config.fileRules])) &&
+        (approveGit === this.approveGit &&
+          publishGit === this.publishGit &&
+          gitSnapshot ===
+            JSON.stringify([config.gitPolicy(), config.fileRules]))) &&
       (!writing || ruleSnapshot === JSON.stringify(config.fileRules)) &&
       (!launching || processSnapshot === JSON.stringify(config.processRules)) &&
       extension === this.extension;
@@ -558,6 +569,7 @@ export class Broker {
     if (
       gitWrite &&
       (!gitAllowed(gitPolicy, name) ||
+        !this.gitRouteAvailable(name) ||
         (name === "git_push_local" && authorize(policy("external")) === "deny"))
     ) {
       this.db.append(this.id, "permission.decision", {
@@ -696,6 +708,14 @@ export class Broker {
         return denied;
       const publish = async (journal: Broker, agent: string) => {
         guard();
+        if (
+          name === "git_push_local" &&
+          config.delegated &&
+          (!config.gitIssuedBy(journal.config) ||
+            journal.db.root !== journal.config.root ||
+            journal.permission !== "workspace")
+        )
+          fail("Git publication requires the approving parent journal", 3);
         const verified = prepareGit(config, name, a);
         if (witness !== JSON.stringify([verified.binding, verified.detail]))
           fail("Git inputs changed during approval", 3);
@@ -709,8 +729,8 @@ export class Broker {
           true,
         );
       };
-      return name === "git_push_local" && this.publishGit
-        ? this.publishGit(publish)
+      return name === "git_push_local" && config.delegated
+        ? publishGit!(publish)
         : publish(this, this.id);
     }
     if (writing) {

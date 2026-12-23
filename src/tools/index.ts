@@ -126,12 +126,14 @@ export class FileTools {
     stateDir: string,
     sessionId: string,
     private readonly fileRules: () => FileRules = () => undefined,
+    private readonly gitBoundaries: () => readonly string[] = () => [],
   ) {
     this.journal = new Journal(root, stateDir, sessionId, fileRules);
   }
   read(name: string, args: Args, model?: ModelRead): string {
     check(name, args, "read");
-    if (name.startsWith("git_")) return cap(git(this.root, name, args));
+    if (name.startsWith("git_"))
+      return cap(git(this.root, name, args, this.gitBoundaries()));
     const path = normalize(this.root, String(args.path || "."));
     if (name === "read_file") {
       const absolute = safePath(this.root, path);
@@ -582,7 +584,7 @@ export class FileTools {
     };
   }
   gitSummary() {
-    return git(this.root, "summary", {});
+    return git(this.root, "summary", {}, this.gitBoundaries());
   }
   movePaths() {
     return this.journal.movePaths();

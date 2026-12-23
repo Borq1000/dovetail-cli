@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { Broker, type Approval } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
@@ -26,6 +26,7 @@ function fixture(
   worker: boolean,
   grants?: (dest: string) => GitPolicy,
   more = {},
+  insideParent = false,
 ) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-git-")));
   function dir(name: string) {
@@ -35,7 +36,10 @@ function fixture(
   }
   const home = dir("home"),
     root = dir("root"),
-    dest = dir("dovetail-test.git");
+    parent = worker ? dir("parent") : root,
+    dest = dir(
+      insideParent ? join("parent", "dovetail-test.git") : "dovetail-test.git",
+    );
   const invoke = (cwd: string, ...args: string[]) =>
     execFileSync(
       "git",
@@ -63,6 +67,7 @@ function fixture(
     ).trim();
   const git = (...args: string[]) => invoke(root, ...args);
   const remote = (...args: string[]) => invoke(dest, ...args);
+  const original = (...args: string[]) => invoke(parent, ...args);
   const write = (file: string, text: string) =>
     writeFileSync(join(root, file), text);
   const settings = join(home, "settings.json");
@@ -70,12 +75,14 @@ function fixture(
     [worker ? "worker" : "main"]: grants(dest),
   };
   writeFileSync(settings, JSON.stringify({ gitOperations, ...more }));
-  const owner = new Config(home, worker ? dir("parent") : root);
+  const owner = new Config(home, parent);
   owner.trust(true);
   const config = worker ? new Config(dir("private"), root, home) : owner;
   if (worker) owner.bindChild(config);
   const db = new Store(root, ":memory:");
+  const journal = worker ? new Store(parent, home) : db;
   t.after(() => {
+    if (worker) journal.close();
     db.close();
     rmSync(base, { recursive: true, force: true, maxRetries: 4 });
   });
@@ -95,7 +102,19 @@ function fixture(
     worker ? async () => false : approve,
     "workspace",
   );
-  if (worker) broker.approveGit = approve;
+  const main = worker
+    ? new Broker(
+        owner,
+        journal,
+        journal.create("demo", "build").id,
+        approve,
+        "workspace",
+      )
+    : broker;
+  if (worker) {
+    broker.approveGit = approve;
+    broker.publishGit = (publish) => publish(main, "worker-one");
+  }
   let call = 0;
   const run = (name: string, args: Record<string, unknown> = {}) =>
     broker.execute(
@@ -111,6 +130,7 @@ function fixture(
     git("symbolic-ref", "HEAD"),
   ];
   git("init", "-b", "main", "--template=", "-q");
+  if (worker) original("init", "-b", "main", "--template=", "-q");
   remote("init", "--bare", "--template=", "-b", "main", "-q");
   write("file.txt", "base text\n");
   write("other.txt", "another\n");
@@ -125,11 +145,13 @@ function fixture(
     root,
     dest,
     git,
+    original,
     remote,
     write,
     run,
     state,
     broker,
+    main,
     prompts,
     respond(fn: () => boolean) {
       answer = fn;
@@ -141,6 +163,99 @@ const all = (pushTo: string): GitPolicy => ({
   commit: "ask",
   pushTo,
 });
+test("F056 worker publication requires its parent journal and a separate target", async (t) => {
+  const f = fixture(t, true, all);
+  f.broker.publishGit = undefined;
+  assert(
+    !f.broker
+      .tools("build", false)
+      .some((tool) => tool.name === "git_push_local"),
+  );
+  assert((await f.run("git_push_local", branch)).denied);
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.remote("for-each-ref"), "");
+  const nested = fixture(t, true, all, {}, true);
+  await assert.rejects(nested.run("git_push_local", branch));
+  assert.equal(nested.prompts.length, 0);
+  assert.equal(nested.remote("for-each-ref"), "");
+});
+
+test("F056 worker Git refuses a replaced settings file and mutable file grants", async (t) => {
+  const f = fixture(t, true, all);
+  f.respond(() => {
+    const text = readFileSync(f.settings);
+    renameSync(f.settings, f.settings + ".old");
+    writeFileSync(f.settings, text);
+    return true;
+  });
+  assert((await f.run("git_branch", branch)).denied);
+  assert.equal(f.git("for-each-ref", "refs/heads/feature"), "");
+  const g = fixture(t, true, all, { fileRules: [] });
+  g.owner.settings.fileRules = undefined;
+  assert((await g.run("git_commit", commit)).denied);
+  assert.equal(g.prompts.length, 0);
+});
+
+test("F056 worker publication respects missing and revoked parent ignore rules", async (t) => {
+  const f = fixture(t, true, all);
+  const writeParent = (path: string, text: string) =>
+    writeFileSync(join(f.owner.root, path), text);
+  writeParent("file.txt", "base text\n");
+  f.original("add", "file.txt");
+  // A scoped seed need not include the parent's .gitignore.
+  writeParent(".gitignore", "file.txt\n");
+  await assert.rejects(f.run("git_push_local", branch));
+  assert.equal(f.prompts.length, 0);
+  writeParent(".gitignore", "");
+  f.respond(() => {
+    writeParent(".dovetailignore", "file.txt\n");
+    return true;
+  });
+  await assert.rejects(f.run("git_push_local", branch));
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.remote("for-each-ref"), "");
+  assert.equal(f.main.db.outstanding().length, 0);
+});
+
+test("F056 worker cannot substitute a journal after approval", async (t) => {
+  const f = fixture(t, true, all);
+  f.broker.publishGit = (publish) => publish(f.broker, "worker-one");
+  await assert.rejects(f.run("git_push_local", branch), /parent journal/);
+  f.respond(() => {
+    f.broker.publishGit = undefined;
+    return true;
+  });
+  assert((await f.run("git_push_local", branch)).denied);
+  assert.equal(f.remote("for-each-ref"), "");
+  assert.equal(f.broker.db.outstanding().length, 0);
+});
+
+test("F056 worker resolves Git outside the original checkout for reads and writes", async (t) => {
+  const f = fixture(t, true, all);
+  const path = process.env.PATH;
+  const binary = process.platform === "win32" ? "git.exe" : "git";
+  writeFileSync(join(f.owner.root, binary), "");
+  try {
+    process.env.PATH = f.owner.root + delimiter + path;
+    assert((await f.run("git_status")).ok);
+    assert((await f.run("git_branch", branch)).ok);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test("F056 branch creation preserves dangling symbolic references", async (t) => {
+  const f = fixture(t, false, all);
+  const ref = "refs/heads/feature/demo";
+  f.git("symbolic-ref", ref, "refs/heads/missing");
+  await assert.rejects(f.run("git_branch", branch));
+  assert.equal(f.git("symbolic-ref", ref), "refs/heads/missing");
+  f.remote("symbolic-ref", ref, "refs/heads/missing");
+  await assert.rejects(f.run("git_push_local", branch));
+  assert.equal(f.remote("symbolic-ref", ref), "refs/heads/missing");
+  assert.equal(f.prompts.length, 0);
+});
+
 for (const worker of [false, true]) {
   const role = worker ? "worker" : "main";
   test(role + " F056 read-only Git and a branch-only grant", async (t) => {
@@ -208,6 +323,17 @@ for (const worker of [false, true]) {
       assert.equal(f.remote("rev-parse", "feature/demo"), head);
       assert.equal(f.remote("rev-list", "--count", "feature/demo"), "1");
       assert.equal(f.remote("show", "feature/demo:other.txt"), "another");
+      if (worker) {
+        const events = f.main.db.events(f.main.id);
+        const approved = events.filter(
+          (event) => event.type === "operation.approved",
+        );
+        assert.equal(approved.length, 1);
+        assert.equal(approved[0].data.args.name, "git_push_local");
+        assert.equal(approved[0].data.args.agent, "worker-one");
+        assert.equal(events.at(-1)?.type, "operation.finished");
+        assert.equal(f.main.db.outstanding().length, 0);
+      }
       assert.equal(f.state()[1], before[1]);
       assert.deepEqual(f.state()[0], before[0]);
       assert(!existsSync(join(f.root, "hook-ran")));

@@ -5,16 +5,12 @@ import { safePath, redact } from "../security/path.js";
 import { normalize, current, preview } from "./files.js";
 import type { Args } from "./schema.js";
 
-function run(root: string, ...args: string[]) {
-  return gitBytes(root, args).toString("utf8");
-}
-
 // Internal fixed-argv plumbing. Never forward a model-supplied argv or environment.
 export function gitBytes(
   root: string,
   args: string[],
   input?: Buffer,
-  workspace = root,
+  excluded: readonly string[] = [],
 ) {
   const env: NodeJS.ProcessEnv = {
     GIT_CONFIG_NOSYSTEM: "1",
@@ -37,7 +33,7 @@ export function gitBytes(
       .filter((p) => existsSync(p))
       .map((p) => realpathSync.native(p))
       .find((p) =>
-        [root, workspace].every((base) => {
+        [root, ...excluded].every((base) => {
           const rel = relative(base, p);
           return isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep);
         }),
@@ -81,7 +77,14 @@ export function gitBytes(
   }
 }
 
-export function git(root: string, name: string, a: Args) {
+export function git(
+  root: string,
+  name: string,
+  a: Args,
+  excluded: readonly string[] = [],
+) {
+  const run = (cwd: string, ...args: string[]) =>
+    gitBytes(cwd, args, undefined, excluded).toString("utf8");
   safePath(root, ".");
   const allowed = (path: string) => {
     try {
