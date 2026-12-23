@@ -711,6 +711,85 @@ export class FileTools {
     this.versions.clear();
     return report;
   }
+  // Only for the interactive review action. Prefer this session's exact
+  // transactions, then the explicit working-tree scope if Git is available.
+  reviewDiff(path?: string) {
+    const diff = this.diff(path);
+    if (diff) return diff;
+    try {
+      return this.read("git_diff", path ? { path } : {});
+    } catch {
+      return "";
+    }
+  }
+  async impact(options: {
+    status?: string;
+    paths?: string[];
+    review?: boolean;
+    scope?: string;
+    bytes: number;
+    signal: AbortSignal;
+    authorize: () => boolean;
+  }) {
+    const { signal, authorize, bytes } = options;
+    signal.throwIfAborted();
+    if (!authorize()) throw Error("Read revoked");
+    if (bytes < 128) return "";
+    const scope = options.scope
+      ? normalize(this.root, options.scope)
+      : undefined;
+    const paths = new Set<string>();
+    let omitted = false;
+    const add = (path: string) => {
+      if (paths.size >= 64) {
+        omitted = true;
+        return;
+      }
+      if (
+        scope &&
+        scope !== "." &&
+        path !== scope &&
+        !path.startsWith(scope + "/")
+      )
+        return;
+      try {
+        paths.add(normalize(this.root, path));
+      } catch {
+        omitted = true;
+      }
+    };
+    for (const path of options.paths ?? []) add(path);
+    if (options.review) {
+      const h = this.journal.history();
+      for (const tx of [
+        ...(h.inherited ?? []),
+        ...h.done,
+        ...(h.pending ? [h.pending.tx] : []),
+      ].reverse()) {
+        for (const entry of tx.changes) {
+          add(entry.path);
+          if (entry.rename) add(entry.rename);
+        }
+      }
+    }
+    if (!paths.size || !options.review) {
+      for (const row of (options.status ?? "").split("\n")) {
+        if (/^[ MADRCU?!]{2} ./.test(row)) add(row.slice(3));
+        else if (row) omitted = true;
+      }
+    }
+    if (!paths.size) return "";
+    const { queryProject } = await import("../intelligence/index.js");
+    const prefix = omitted ? "Partial input scope.\n" : "";
+    const text = await queryProject(this.root, "impact", "", {
+      paths: [...paths],
+      bytes: Math.max(0, bytes - Buffer.byteLength(JSON.stringify(prefix))),
+      signal,
+      authorize,
+    });
+    if (!authorize()) throw Error("Read revoked");
+    return text ? prefix + text : "";
+  }
   diff(path?: string) {
     return this.journal.diff(path ? normalize(this.root, path) : undefined);
   }

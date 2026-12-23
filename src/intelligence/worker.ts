@@ -8,7 +8,10 @@ import { extname } from "node:path";
 parentPort!.on("message", async (req: Work) => {
   try {
     let body: string;
-    if (req.kind === "document") {
+    if (req.kind === "impact") {
+      const { projectImpact } = await import("./monorepo.js");
+      body = projectImpact(req.root, req.paths!, req.bytes!);
+    } else if (req.kind === "document") {
       const read = () =>
         readChecked(safePath(req.root, req.path), 8 * 1024 * 1024);
       const buf = read();

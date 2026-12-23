@@ -2,8 +2,16 @@ import { Worker } from "node:worker_threads";
 import { redact } from "../security/path.js";
 import { normalize } from "../tools/files.js";
 export type QueryKind =
-  "search" | "symbol" | "references" | "definition" | "semantic" | "document";
+  | "impact"
+  | "search"
+  | "symbol"
+  | "references"
+  | "definition"
+  | "semantic"
+  | "document";
 export interface QueryOptions {
+  paths?: string[];
+  bytes?: number;
   path?: string;
   line?: number;
   column?: number;
@@ -14,6 +22,8 @@ export interface Work {
   root: string;
   kind: QueryKind;
   query: string;
+  paths?: string[];
+  bytes?: number;
   path: string;
   line?: number;
   column?: number;
@@ -69,6 +79,7 @@ export async function queryProject(
   }
   if (
     ![
+      "impact",
       "search",
       "symbol",
       "references",
@@ -81,7 +92,35 @@ export async function queryProject(
     query.includes("\0")
   )
     throw Error("Invalid intelligence request");
-  if (kind !== "document" && !query.trim() && !(options.path && line && column))
+  let paths: string[] | undefined, bytes: number | undefined;
+  if (kind === "impact") {
+    bytes = options.bytes ?? 4096;
+    if (
+      !Number.isSafeInteger(bytes) ||
+      bytes < 0 ||
+      bytes > 16384 ||
+      !Array.isArray(options.paths) ||
+      !options.paths.length ||
+      options.paths.length > 64
+    )
+      throw Error("Invalid impact scope");
+    if (bytes < 128) return "";
+    paths = [
+      ...new Set(
+        options.paths.map((p) => {
+          if (typeof p !== "string" || !p || p.length > 2048)
+            throw Error("Invalid impact path");
+          return normalize(root, p);
+        }),
+      ),
+    ];
+  }
+  if (
+    kind !== "impact" &&
+    kind !== "document" &&
+    !query.trim() &&
+    !(options.path && line && column)
+  )
     throw Error("Query required");
   if (kind === "definition" && !(options.path && line && column))
     throw Error("Provide path and one-based line and column");
@@ -112,7 +151,14 @@ export async function queryProject(
       slot.idle = setTimeout(cancel, 30000).unref();
       worker.unref();
       if (response.error) reject(Error(response.error));
-      else resolve(redact(response.text ?? ""));
+      else {
+        const text = redact(response.text ?? "");
+        resolve(
+          bytes !== undefined && Buffer.byteLength(JSON.stringify(text)) > bytes
+            ? ""
+            : text,
+        );
+      }
     }
     slot.abandon = () => {
       clean();
@@ -128,7 +174,16 @@ export async function queryProject(
     worker.ref();
     worker.once("message", result);
     signal?.addEventListener("abort", cancel, { once: true });
-    const message: Work = { root, kind, query, path, line, column };
+    const message: Work = {
+      root,
+      kind,
+      query,
+      path,
+      line,
+      column,
+      paths,
+      bytes,
+    };
     worker.postMessage(message);
   });
 }
