@@ -44,6 +44,7 @@ export interface Session {
   parent: string | null;
   updated: number;
   readOnly: boolean;
+  archived?: boolean;
 }
 function alive(pid: number) {
   if (!pid) return false;
@@ -122,15 +123,66 @@ export class Store {
       mode,
       updated,
       readOnly: owner !== this.owner && alive(pid),
+      ...(row.archived ? { archived: true } : {}),
     };
   }
   list() {
     return this.db
       .prepare(
-        "SELECT * FROM sessions WHERE workspace=? ORDER BY updated DESC,rowid DESC",
+        "SELECT *, (SELECT json_extract(data,'$.archived') FROM events WHERE session=sessions.id AND type='session.archive' ORDER BY seq DESC LIMIT 1) archived FROM sessions WHERE workspace=? ORDER BY updated DESC,rowid DESC",
       )
       .all(this.root)
       .map((r) => this.view(r));
+  }
+  archive(id: string, archived: boolean) {
+    this.append(id, "session.archive", { archived });
+  }
+  search(query: string) {
+    const text = query.trim().toLowerCase();
+    if (!text) return this.list();
+    const found = new Set<string>();
+    const messages = this.db.prepare(
+      "SELECT session, data FROM events JOIN sessions ON session=id WHERE workspace=? AND type IN ('message.user','message.assistant','decision') ORDER BY updated DESC",
+    );
+    for (const row of messages.iterate(this.root)) {
+      if (String(row.data).toLowerCase().includes(text))
+        found.add(String(row.session));
+    }
+    return this.list().filter(
+      (s) =>
+        found.has(s.id) ||
+        [s.name, s.profile, s.id].some((x) => x.toLowerCase().includes(text)),
+    );
+  }
+  rewind(id: string, until: number) {
+    return this.transaction(() => {
+      this.assertResolved();
+      const session = this.get(id, true);
+      this.assertIdle(id);
+      const messages = this.events(id, Number(session.reset)).filter(
+        (e) =>
+          e.seq <= until &&
+          ["message.user", "message.assistant"].includes(e.type),
+      );
+      if (!Number.isSafeInteger(until) || messages.at(-1)?.seq !== until)
+        throw Error("Choose a visible message sequence from /history");
+      const next = this.insert(String(session.profile), "plan", id);
+      const turn = randomUUID();
+      this.record(
+        next.id,
+        "session.rewind",
+        { id, until, filesChanged: false },
+        turn,
+      );
+      for (const event of messages)
+        this.record(
+          next.id,
+          event.type,
+          { content: String(event.data.content) },
+          turn,
+        );
+      return next;
+    });
   }
   private insert(profile: string, mode: string, parent: string | null = null) {
     const id = randomUUID();
@@ -217,7 +269,7 @@ export class Store {
         prefix === "--last"
           ? this.db
               .prepare(
-                "SELECT * FROM sessions WHERE workspace=? AND meaningful=1 ORDER BY updated DESC,rowid DESC LIMIT 1",
+                "SELECT * FROM sessions WHERE workspace=? AND meaningful=1 AND NOT coalesce((SELECT json_extract(data,'$.archived') FROM events WHERE session=sessions.id AND type='session.archive' ORDER BY seq DESC LIMIT 1),0) ORDER BY updated DESC,rowid DESC LIMIT 1",
               )
               .all(this.root)
           : this.db
@@ -273,7 +325,7 @@ export class Store {
         const s = this.insert(String(row.profile), String(row.mode), id);
         this.db
           .prepare(
-            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*'",
+            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*' AND type<>'session.archive'",
           )
           .run(s.id, id);
         this.db

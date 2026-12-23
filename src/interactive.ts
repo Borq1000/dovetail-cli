@@ -684,6 +684,8 @@ export async function interactive(o: Options) {
         "fork",
         "resume",
         "sessions",
+        "history",
+        "last",
         "log",
         "diff",
         "exit",
@@ -953,7 +955,47 @@ export async function interactive(o: Options) {
         show(db.events(id).slice(-10));
         break;
       case "sessions":
-        show(db.list().filter((x) => fmt(x).includes(arg)));
+        show(db.search(arg));
+        break;
+      case "last":
+        await reset(db.resume());
+        break;
+      case "history": {
+        const query = arg.toLowerCase();
+        const matches = db
+          .events(id)
+          .filter(
+            (e) =>
+              ["message.user", "message.assistant"].includes(e.type) &&
+              String(e.data.content).toLowerCase().includes(query),
+          );
+        show(
+          matches
+            .slice(-100)
+            .map((e) => ({
+              seq: e.seq,
+              time: e.time,
+              role: e.type,
+              text: e.data.content,
+            })),
+        );
+        break;
+      }
+      case "archive":
+        if (arg && !["on", "off"].includes(arg)) fail("/archive on|off");
+        db.archive(id, arg !== "off");
+        show({ id, archived: arg !== "off" });
+        break;
+      case "rewind":
+        if (!/^\d+$/.test(arg)) fail("/rewind SEQ • /history");
+        if (
+          await approve(
+            "Создать ветку диалога до сообщения " +
+              arg +
+              "? Файлы, цель и внешние действия не откатываются.",
+          )
+        )
+          await reset(db.rewind(id, Number(arg)));
         break;
       case "resume":
         await reset(db.resume(arg || "--last"));
@@ -1274,17 +1316,25 @@ export async function interactive(o: Options) {
         break;
       }
       case "mcp": {
-        const action = arg.trim().replace(/^--project\s+/, "").split(/\s+/)[0];
+        const action = arg
+          .trim()
+          .replace(/^--project\s+/, "")
+          .split(/\s+/)[0];
         const control = ["disconnect", "logout"].includes(action);
         const guard = () => {
           trusted();
           writer();
-          if (s.mode !== "build" || !["ask", "workspace"].includes(broker.permission))
+          if (
+            s.mode !== "build" ||
+            !["ask", "workspace"].includes(broker.permission)
+          )
             fail("MCP access requires /build and ask or workspace", 3);
         };
         if (!control) guard();
         mcp ??= new (await import("./mcp/index.js")).Mcp(home, approve, {
-          project: root, guard, reviewResults: true,
+          project: root,
+          guard,
+          reviewResults: true,
         });
         broker.extension = mcp;
         show(await mcp.command(arg, signal));

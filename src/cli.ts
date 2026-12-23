@@ -11,7 +11,7 @@ import { type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -91,7 +91,7 @@ function end(
 async function main() {
   const {
     values: v,
-    positionals: [cmd, ...args],
+    positionals: [command, ...args],
   } = parseArgs({
     allowPositionals: true,
     options: {
@@ -110,6 +110,7 @@ async function main() {
       ephemeral: bool,
       json: bool,
       last: bool,
+      continue: bool,
       probe: bool,
       "verify-objective": bool,
       check: { ...str, multiple: true },
@@ -118,6 +119,8 @@ async function main() {
       version: bool,
     },
   });
+  if (v.continue && command) fail("Use --continue alone");
+  const cmd = v.continue ? "resume" : command;
   if (v.help || cmd === "help" || v.version) {
     if (json) end(0, usage);
     else console.log(v.version ? "0.1.0" : usage);
@@ -126,10 +129,22 @@ async function main() {
   if (json && cmd !== "exec") fail("--json requires exec");
   if (
     cmd &&
-    !["resume", "exec", "trust", "untrust", "doctor", "models"].includes(cmd)
+    ![
+      "resume",
+      "sessions",
+      "exec",
+      "trust",
+      "untrust",
+      "doctor",
+      "models",
+    ].includes(cmd)
   )
     fail(usage);
-  if (v.ephemeral && cmd && ["trust", "untrust", "resume"].includes(cmd))
+  if (
+    v.ephemeral &&
+    cmd &&
+    ["trust", "untrust", "resume", "sessions"].includes(cmd)
+  )
     fail("Persistent trust or resume cannot use --ephemeral");
   const root = rootOf(v.root),
     persistent = stateDir(root, false),
@@ -144,7 +159,8 @@ async function main() {
     return;
   }
   const id = v.profile || config.profiles?.defaultProfile || "demo";
-  const p = cmd === "resume" ? undefined : config.profile(id);
+  const p =
+    cmd === "resume" || cmd === "sessions" ? undefined : config.profile(id);
   const mode = (v.mode || "plan") as Mode,
     permission = (v.permissions || "ask") as Permission;
   if (
@@ -179,6 +195,10 @@ async function main() {
   )
     fail("Invalid max-cost/currency");
   db = new Store(root, home, (s) => config!.clean(s));
+  if (cmd === "sessions") {
+    console.log(JSON.stringify(db.search(args.join(" ")), null, 2));
+    return;
+  }
   session =
     cmd === "resume"
       ? db.resume(v.last ? "--last" : args[0])
