@@ -15,7 +15,8 @@ export async function attachServers(
 ) {
   guard();
   if (
-    parent.db===child.db || parent.permission !== "workspace" ||
+    parent.db === child.db ||
+    parent.permission !== "workspace" ||
     child.permission !== "workspace" ||
     role.mode !== "build" ||
     !role.mcp?.length ||
@@ -61,7 +62,7 @@ export async function attachServers(
           (tool) => !role.tools || role.tools.includes(tool.name),
         );
       },
-      async call(request, abort) {
+      async call(request, abort, current) {
         check();
         if (!this.tools.some((t) => t.name === request.name))
           throw Error("Tool outside delegated scope");
@@ -70,7 +71,9 @@ export async function attachServers(
           async () => {
             check();
             return {
-              content: parent.config.clean(await client.call(request, abort)),
+              content: parent.config.clean(
+                await client.call(request, abort, current),
+              ),
             };
           },
           true,

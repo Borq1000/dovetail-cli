@@ -47,7 +47,11 @@ export type Registration = {
 };
 export type Extension = {
   tools: Tool[];
-  call: (call: Call, signal: AbortSignal) => Promise<string>;
+  call: (
+    call: Call,
+    signal: AbortSignal,
+    guard?: () => void,
+  ) => Promise<string>;
 };
 function effectOf(name: string): Effect {
   if (
@@ -347,7 +351,10 @@ export class Broker {
       });
       signal.throwIfAborted();
       if (approved && stillRequested && !stillRequested())
-        fail("Cancelled by newer user instruction. Read it before retrying.", 3);
+        fail(
+          "Cancelled by newer user instruction. Read it before retrying.",
+          3,
+        );
       return approved && current();
     };
     signal.throwIfAborted();
@@ -591,7 +598,7 @@ export class Broker {
         { name, args: a },
         async () => {
           guard();
-          const content = await extension!.call(call, signal);
+          const content = await extension!.call(call, signal, guard);
           return current()
             ? { ok: true, content: config.clean(content) }
             : denied;

@@ -129,6 +129,45 @@ async function fixture(t: TestContext, kind = "normal") {
     count: () => calls,
   };
 }
+test("G04 G11 superseded approval during MCP rediscovery must prevent tools/call", async (t) => {
+  const f = await fixture(t);
+  const config = new Config(f.home, f.home);
+  config.trust(true);
+  const db = new Store(f.home, ":memory:");
+  t.after(() => db.close());
+  const broker = new Broker(
+    config,
+    db,
+    db.create("lead").id,
+    async () => true,
+    "workspace",
+  );
+  await f.cmd("connect lab");
+  broker.extension = f.mcp;
+  const discoveries = () =>
+    f.methods.filter((method) => method === "tools/list").length;
+  assert.equal(discoveries(), 1);
+  const name = "mcp_lab__observe";
+  const command = broker
+    .registry("build", false, () => discoveries() === 1)
+    .find((r) => r.tool.name === name)!;
+  let outcome;
+  try {
+    outcome = await command.handle(
+      { name, id: "c", arguments: { text: "test" } },
+      signal(),
+      () => {},
+    );
+  } catch (error) {
+    assert.match(
+      String(error),
+      /MCP operation failed or cancelled|Permission changed/,
+    );
+  }
+  assert.equal(discoveries(), 2);
+  assert.equal(f.count(), 0);
+  assert(!outcome?.ok);
+});
 test("G11 MCP typed results, local validation and secret boundary", async (t) => {
   const f = await fixture(t);
   await f.cmd("connect lab");

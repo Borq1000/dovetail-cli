@@ -961,7 +961,7 @@ export class Mcp implements Extension {
       );
     }
   }
-  async call(call: Call, signal: AbortSignal) {
+  async call(call: Call, signal: AbortSignal, current?: () => void) {
     const id = call.name.slice(4).split("__")[0];
     const link = this.links.get(id),
       tool = link?.tools.find((t) => t.name === call.name);
@@ -976,17 +976,29 @@ export class Mcp implements Extension {
       "Invalid MCP arguments",
     );
     try {
-      const guard = () => this.check(id, link.source, signal);
+      const guard = () => {
+        current?.();
+        this.check(id, link.source, signal);
+      };
       guard();
       if (link.browser) {
         const response = await link.browser.inspect(
           call.arguments as unknown as Parameters<BrowserProbe["inspect"]>[0],
           signal,
+          current,
         );
         guard();
         return response;
       }
-      const remote = link.remote!;
+      // Bind rediscovery and the subsequent RPC (including token refresh)
+      // to this operation, without changing a shared connection's checks.
+      const remote = {
+        ...link.remote!,
+        check: () => {
+          current?.();
+          link.remote!.check();
+        },
+      };
       const server: Server = JSON.parse(link.source);
       assert(
         JSON.stringify(await discover(id, remote, signal, server)) ===

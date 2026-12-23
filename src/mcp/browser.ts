@@ -313,17 +313,21 @@ export class BrowserProbe {
     return path;
   }
   private busy = false;
-  async inspect(data: Inspect, parent: AbortSignal) {
+  async inspect(data: Inspect, parent: AbortSignal, current?: () => void) {
     if (this.busy)
       throw new BrowserFailure("Another browser inspection is in progress");
     this.busy = true;
     try {
-      return await this.measure(data, parent);
+      return await this.measure(data, parent, current);
     } finally {
       this.busy = false;
     }
   }
-  private async measure(data: Inspect, parent: AbortSignal) {
+  private async measure(
+    data: Inspect,
+    parent: AbortSignal,
+    current?: () => void,
+  ) {
     const signal = AbortSignal.any([
       parent,
       AbortSignal.timeout(30000),
@@ -331,6 +335,7 @@ export class BrowserProbe {
     ]);
     const check = () => {
       signal.throwIfAborted();
+      current?.();
       this.guard();
     };
     const path = data.path ?? "/";

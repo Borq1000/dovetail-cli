@@ -88,6 +88,7 @@ const mandatory = {
     "G11 unknown browser RPC endpoint",
     "G11 model contract runs inspect",
     "G11 loopback relay strips",
+    "G04 G11 superseded approval during MCP rediscovery",
   ],
 };
 const suites = [
