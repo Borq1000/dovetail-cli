@@ -327,3 +327,55 @@ test("reports keep only compact check references, never unknown nested output", 
     { command: "node --test", exitCode: 0, revision: "version" },
   ]);
 });
+test("a specialist named main still has durable worker activity", (t) => {
+  const { start, store, id } = fixture(t);
+  const worker = start("worker", "main");
+  worker.event("tool.started", { name: "read_file" });
+  worker.finish("blocked");
+  const reboot = new Team(store, id);
+  assert.equal(reboot.board().members[0].events.length, 1);
+  assert.match(reboot.board().members[0].events[0].label, /read_file/);
+});
+
+test("cancelled dispatch never releases stale results to the coordinator", async (t) => {
+  const { board, parent, signal } = fixture(t);
+  board.plan([entry("a")]);
+  const ops = coordinator(board, ["reviewer"], "team", async () =>
+    parent.abort(),
+  );
+  await assert.rejects(
+    ops.call({ id: "a", name: "team_run", arguments: {} }, signal),
+    /abort/i,
+  );
+});
+test("explicit parents must be live and cancellation reaches descendants only", (t) => {
+  const { start, team } = fixture(t);
+  const lead = start("lead");
+  const sibling = start("sibling");
+  const external = new AbortController().signal;
+  const child = (id: string, parent: string) =>
+    team.start(id, "demo", "reviewer", "inspect", external, parent);
+  assert.throws(() => child("other", "absent"), /parent/);
+  const worker = child("worker", "lead");
+  const qa = child("qa", "worker");
+  lead.stop();
+  assert.equal(worker.signal.aborted, true);
+  assert.equal(qa.signal.aborted, true);
+  assert.equal(sibling.signal.aborted, false);
+  assert.throws(() => child("late", "lead"), /parent/);
+});
+test("finishing a parent leaves no dispatchable orphan", (t) => {
+  const { start, team } = fixture(t);
+  const lead = start("lead");
+  const worker = team.start(
+    "worker",
+    "demo",
+    "reviewer",
+    "inspect",
+    new AbortController().signal,
+    "lead",
+  );
+  lead.finish("blocked");
+  assert.equal(worker.signal.aborted, true);
+  assert.throws(() => team.send("worker", "too late"), /recipient/);
+});

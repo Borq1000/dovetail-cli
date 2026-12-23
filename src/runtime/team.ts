@@ -168,6 +168,16 @@ export class Team {
     if (!id || id === "all" || id === "user" || !profile || !role)
       throw Error("Invalid recipient identity");
     if (this.active.has(id)) throw Error("Agent already running");
+    // Manual batches can run without a live main model. An explicit parent
+    // must exist, and its cancellation must fence every child attempt.
+    const parentKey = parentId ?? (id === "main" ? undefined : "main");
+    const upstream = parentKey ? this.active.get(parentKey) : undefined;
+    if (
+      (parentId !== undefined && (!upstream || id === "main")) ||
+      upstream?.signal.aborted
+    )
+      throw Error("Invalid or inactive agent parent");
+    if (upstream) parent = AbortSignal.any([parent, upstream.signal]);
     const pending = this.inbox(id);
     if (pending.some((x) => x.profile !== profile))
       throw Error("Undelivered mail belongs to a different profile");
@@ -183,7 +193,7 @@ export class Team {
         id,
         profile,
         role,
-        parent: parentId ?? (id === "main" ? undefined : "main"),
+        parent: parentKey,
         task,
         started: Date.now(),
         state: "running",
@@ -410,7 +420,7 @@ export class Team {
             reason: data.reason,
           }),
     );
-    if (member.role === "main" && !type.startsWith("ui.")) {
+    if (member.id === "main" && !type.startsWith("ui.")) {
       this.append(member.id, kind, label, detail);
       return;
     }
@@ -568,6 +578,8 @@ export class Channel {
     this.hold?.release();
     this.hold = undefined;
     this.batch = [];
+    for (const child of this.team.active.values())
+      if (child.member.parent === this.member.id) child.stop();
     this.member.ended = Date.now();
     this.member.state = this.signal.aborted ? "cancelled" : state;
     this.member.tool = undefined;
