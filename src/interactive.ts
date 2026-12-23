@@ -39,6 +39,7 @@ import type { WorkerApproval } from "./runtime/worker-mcp.js";
 import { memoryRecipient } from "./store/memory.js";
 import { parseCompact } from "./store/focus.js";
 import { knowledgeCommand } from "./store/commands.js";
+import { parseProposal, proposalPrompt } from "./runtime/proposed-goal.js";
 import { blockingChecks, criteria } from "./obligations.js";
 import { customWorker } from "./security/delegation.js";
 import { ReferenceRoots, referenceName } from "./security/references.js";
@@ -1590,7 +1591,8 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     goal?: Partial<Goal>,
     mode = s.mode as Mode,
-    { extra = "", reviewScope, hypothesis, checks, suggest = false, inline }: {
+    { extra = "", reviewScope, hypothesis, checks, suggest = false, inline, designing = false }: {
+      designing?: boolean;
       inline?: { text: string; verify: () => void };
       extra?: string;
       reviewScope?: string;
@@ -1702,7 +1704,7 @@ export async function interactive(o: Options) {
       const strategy = useTeam === "auto" ? initial.arrangement : useTeam;
       const rosterRoles = rolesFor(strategy);
       const candidates = rosterRoles.map((x) => x.name);
-      const controls = candidates.length
+      const controls = !designing && candidates.length
         ? coordinator(
             board,
             candidates,
@@ -1782,6 +1784,7 @@ export async function interactive(o: Options) {
         if (impact && mode === "review") show(impact);
       }
       out = await run({
+        ...(designing ? {only: ["read_file", "list_directory", "search_text", "glob", "git_status"]} : {}),
         verifyScope: checks?.length || inline
           ? () => {
               if (!authorize()) fail("Context permission revoked", 3);
@@ -3198,6 +3201,38 @@ export async function interactive(o: Options) {
         const queue = new GoalQueue(db, id, canRead);
         const prior = latest("goal.updated");
         const items = queue.list();
+        if (first === "propose") {
+          writer();
+          trusted();
+          if (!tty || !profile()) fail("Interactive model profile required");
+          const prompt = proposalPrompt(rest);
+          const base = revision(root);
+          const generation = c.trustVersion;
+          const permission = broker.permissionVersion;
+          const verify = () => {
+            signal.throwIfAborted();
+            trusted();
+            if (!base || generation !== c.trustVersion || permission !== broker.permissionVersion ||
+                s.id !== id || revision(root) !== base)
+              fail("Goal proposal expired • review changes and retry", 3);
+          };
+          const result = await task(prompt, signal, undefined, "review", { designing: true });
+          if (result.code !== 0 || result.status !== "completed") fail("Goal proposal interrupted");
+          verify();
+          const {goal, mapping, evaluated} = parseProposal(rest, result.answer);
+          if (c.clean(JSON.stringify({goal,mapping,evaluated})) !== JSON.stringify({goal,mapping,evaluated}))
+            fail("Sensitive proposal cannot be reviewed", 3);
+          assertGoal(db, id, goal);
+          if (await approve(tr("Сохранить цель и проверки в очереди без запуска?",
+                               "Queue this goal and its checks without starting it?") +
+              "\n" + fmt({goal,mapping,criteria:evaluated}))) {
+            verify();
+            assertGoal(db, id, goal);
+            const saved = queue.addProposal(rest, goal.acceptanceChecks, {revision:base,mapping});
+            show("Saved proposal • /goal status " + saved.id + " • /tasks start " + saved.id);
+          }
+          break;
+        }
         if (first === "experiment") {
           writer();
           const [goalId, hypothesis] = split(rest);

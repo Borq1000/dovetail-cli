@@ -11,6 +11,7 @@ export interface QueueItem {
   constraints: string[];
   acceptanceChecks: string[];
   priority: number;
+  proposal?: { revision: string; mapping: {requirement: string; evidence: string[]}[] };
   receipt?: {
     attemptId: string;
     verifiedAt: string;
@@ -179,6 +180,9 @@ export class GoalQueue {
   ) {
     return this.persist(newTask(objective, constraints, acceptanceChecks));
   }
+  addProposal(objective: string, checks: string[], proposal: NonNullable<QueueItem["proposal"]>) {
+    return this.persist({...newTask(objective, [], checks), proposal});
+  }
   start(id: string, turn?: string) {
     const items = this.list();
     const item = items.find((t) => t.id === id);
@@ -339,6 +343,7 @@ export class GoalQueue {
     return this.persist({
       ...item,
       objective: required(objective),
+      proposal: undefined,
       constraints: constraints.map(required),
       acceptanceChecks: acceptanceChecks.map(required),
       state: "queued",
@@ -378,6 +383,7 @@ export class GoalQueue {
         if (list.includes(addition)) throw Error("Already present");
         if (item.state === "active") throw Error("Pause before editing");
         list.push(addition);
+        delete item.proposal;
         delete item.receipt;
         item.state = "queued";
         break;
