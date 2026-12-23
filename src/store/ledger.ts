@@ -1,6 +1,7 @@
 import type { Usage, Tariff } from "../providers/types.js";
 export type { Usage, Tariff };
 export interface Attribution {
+  strategyRun?: string;
   attemptId?: string;
   taskId?: string;
   teamId?: string;

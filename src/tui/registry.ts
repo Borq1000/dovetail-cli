@@ -142,7 +142,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["export", "[path]", "Экспорт без секретов", "Export redacted history"],
   [
     "stats",
-    "[profile|session|agentId|taskId|teamId|attemptId|goalId|role|day|month]",
+    "[strategy|profile|session|agentId|taskId|teamId|attemptId|goalId|role|day|month]",
     "Статистика проекта",
     "Workspace usage breakdown",
   ],

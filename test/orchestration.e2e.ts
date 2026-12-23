@@ -15,6 +15,7 @@ import { Config } from "../src/config.js";
 import { Terminal } from "../src/tui/index.js";
 import { interactive } from "../src/interactive.js";
 import { registerAdapter } from "../src/providers/index.js";
+import { strategies } from "../src/runtime/metrics.js";
 import { Board } from "../src/runtime/board.js";
 test("N02 coordinator delegates two distinct tasks concurrently and receives scoped reports", async (t) => {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-board-")));
@@ -171,4 +172,9 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
   assert.match(last[0], /Reviewed by left/);
   assert.match(last[0], /Reviewed by right/);
   assert.equal(db.usage(session.id).calls, 6);
+  const [stats] = strategies(db, session.id);
+  assert.equal(stats.strategy, "team");
+  assert.equal(stats.verifiedPerAttempt, null);
+  assert.equal(stats.tokens, 540);
+  assert.equal(stats.coordinatorTokens, 270);
 });

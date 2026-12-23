@@ -416,6 +416,7 @@ async function backend(signal?: AbortSignal) {
     runtime: process.env.DOVETAIL_SANDBOX_RUNTIME,
     goCacheDigest: process.env.DOVETAIL_SANDBOX_GOCACHE_SHA256,
     goSdkDigest: process.env.DOVETAIL_SANDBOX_GOSDK_SHA256,
+    largerSdk: process.env.DOVETAIL_SANDBOX_GOSDK_MEMORY_MIB === "1024",
   };
 }
 type Sandbox = { available: boolean; reason: string };
@@ -430,7 +431,10 @@ export async function sandboxStatus(signal?: AbortSignal): Promise<Sandbox> {
         "Docker " +
         id +
         " · no network · disposable project copy" +
-        (verified.runtime ? " · read-only toolchain " + verified.runtime : ""),
+        (verified.runtime ? " · read-only toolchain " + verified.runtime : "") +
+        (verified.largerSdk && verified.goSdkDigest
+          ? " · Go SDK limit 1024 MiB"
+          : ""),
     };
     probes.set(status, verified);
     return status;
@@ -657,8 +661,16 @@ export async function runProcess(
   const cwd = relative(base, safePath(root, spec.cwd ?? "."))
     .split(sep)
     .join("/");
-  const { docker, prefix, id, env, runtime, goCacheDigest, goSdkDigest } =
-    (verified && probes.get(verified)) || (await backend(signal));
+  const {
+    docker,
+    prefix,
+    id,
+    env,
+    runtime,
+    goCacheDigest,
+    goSdkDigest,
+    largerSdk,
+  } = (verified && probes.get(verified)) || (await backend(signal));
   if (verified) probes.delete(verified);
   const go = runtime && spec.executable === "go";
   const seed = (go && goCacheDigest) || "";
@@ -710,10 +722,16 @@ export async function runProcess(
       "--log-opt=max-file=1",
       "--log-opt=compress=false",
       ...(supervisor?.input ? ["--interactive"] : []),
-      ...isolation,
+      ...isolation.map((arg) =>
+        sdk &&
+        largerSdk &&
+        (arg === "--memory=512m" || arg === "--memory-swap=512m")
+          ? arg.replace("512m", "1024m")
+          : arg,
+      ),
       ...runtimeOptions(base, runtime),
-      ...(sdk ? ["--tmpfs", "/opt/sdk:rw,exec,size=180m,mode=1777"] : []),
-      ...(seed
+      ...(sdk ? ["--tmpfs", "/opt/sdk:rw,exec,size=320m,mode=1777"] : []),
+      ...(seed || (sdk && largerSdk)
         ? ["--tmpfs", "/tmp/gocache:rw,noexec,size=220m,mode=1777"]
         : []),
       "--tmpfs",

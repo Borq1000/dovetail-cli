@@ -36,7 +36,7 @@ export type Run = {
   task: string;
   signal: AbortSignal;
   emit: Emit;
-  steer?: () => string | {user?:string; peers?:string} | undefined;
+  steer?: () => string | { user?: string; peers?: string } | undefined;
   goal?: Partial<Goal>;
   limits: Limits;
   budget?: Budget;
@@ -216,8 +216,8 @@ async function runInner(o: Run) {
     onCompact: (event, bytes) =>
       fireHook(broker.db, broker.id, event, { kind: "turn", bytes }),
     steer: () => {
-      const packet=o.steer?.();
-      const prompt = typeof packet==="string"?packet:packet?.user;
+      const packet = o.steer?.();
+      const prompt = typeof packet === "string" ? packet : packet?.user;
       if (prompt)
         fireHook(broker.db, broker.id, "UserPromptSubmit", { prompt });
       return packet;

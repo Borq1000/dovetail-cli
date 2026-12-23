@@ -1,5 +1,6 @@
 import {
-  Board, ownsPath,
+  Board,
+  ownsPath,
   commandTool,
   coordinator,
   strategy,
@@ -210,17 +211,21 @@ export async function interactive(o: Options) {
   let team = new Team(db, s.id, show, (text) => c.clean(text));
   const appearancePath = join(home, "appearance.json");
   let fields: Widget[] | undefined;
-  const tr = (ru: string, en: string) => c.settings.lang === "en" ? en : ru;
+  const tr = (ru: string, en: string) => (c.settings.lang === "en" ? en : ru);
   type Notices = "on" | "errors" | "off";
   let notifications: Notices = "on";
   let theme: Theme = "plain";
   try {
-    const saved = read<{ fields?: Widget[]; theme?: Theme; notifications?: Notices }>(
-      appearancePath,
-      {},
-    );
+    const saved = read<{
+      fields?: Widget[];
+      theme?: Theme;
+      notifications?: Notices;
+    }>(appearancePath, {});
     fields = statusFields(saved.fields);
-    if (saved.notifications && ["on", "errors", "off"].includes(saved.notifications))
+    if (
+      saved.notifications &&
+      ["on", "errors", "off"].includes(saved.notifications)
+    )
       notifications = saved.notifications;
     if (saved.theme && ["light", "dark", "plain"].includes(saved.theme))
       theme = saved.theme;
@@ -333,7 +338,8 @@ export async function interactive(o: Options) {
     },
     steer: (t) => {
       writer();
-      if (!team.active.size) fail(tr("Сейчас нет активного получателя", "No active recipient"));
+      if (!team.active.size)
+        fail(tr("Сейчас нет активного получателя", "No active recipient"));
       assertPrompt(db, s.id, t);
       team.send(team.focus, t);
     },
@@ -502,7 +508,9 @@ export async function interactive(o: Options) {
   function trusted() {
     if (!canRead())
       fail(
-        c.trusted ? "Read blocked by custom policy" : tr("Сначала /trust on", "Use /trust on first"),
+        c.trusted
+          ? "Read blocked by custom policy"
+          : tr("Сначала /trust on", "Use /trust on first"),
         3,
       );
   }
@@ -860,6 +868,8 @@ export async function interactive(o: Options) {
       implicit = queue;
     }
     let out: Awaited<ReturnType<typeof run>> | undefined;
+    const measure = performance.now();
+    let rework = false;
     try {
       const chosen =
         useTeam === "auto"
@@ -891,14 +901,22 @@ export async function interactive(o: Options) {
               schedule(sig, chosen === "review"),
             )
           : undefined;
-      if (useTeam !== "single")
-        record("runtime.strategy", {
-          requested: useTeam,
-          chosen: management ? chosen : "single",
-          members: names,
-        });
+      record("runtime.strategy", {
+        run: turn,
+        task: goal?.queueId,
+        requested: useTeam,
+        chosen: management ? chosen : "single",
+        members: names,
+      });
       out = await run({
-        control: management,
+        accounting: { strategyRun: turn },
+        control: management && {
+          ...management,
+          call: (cmd, sig) => {
+            if (cmd.name === "team_retry") rework = true;
+            return management.call(cmd, sig);
+          },
+        },
         broker,
         profile: p,
         profileId: s.profile,
@@ -945,6 +963,12 @@ export async function interactive(o: Options) {
           };
       }
     }
+    record("runtime.strategyEnd", {
+      run: turn,
+      durationMs: Math.round(performance.now() - measure),
+      rework,
+      status: out.status,
+    });
     calls = db.usage(s.id).calls;
     show({
       status: out.status,
@@ -1693,6 +1717,13 @@ export async function interactive(o: Options) {
         break;
       }
       case "stats":
+        if (arg === "strategy") {
+          trusted();
+          refreshEvidence();
+          const { strategies } = await import("./runtime/metrics.js");
+          show(strategies(db, id));
+          break;
+        }
         show(db.stats(id, (arg || "profile") as Parameters<Store["stats"]>[1]));
         break;
       case "usage":
@@ -2221,17 +2252,21 @@ export async function interactive(o: Options) {
         const check = () => {
           writer();
           trusted();
-          if (c.trustVersion !== generation) fail("Trust changed during clipboard import", 3);
+          if (c.trustVersion !== generation)
+            fail("Trust changed during clipboard import", 3);
         };
         const { clipboardImage } = await import("./tui/clipboard.js");
         const modulePath = "./providers/vision.js";
         const { askImage } = await import(modulePath);
         const image = await clipboardImage(
           signal,
-          () => approve(tr(
-            "Прочитать изображение из буфера Windows в память? Для отправки потребуется отдельное согласие.",
-            "Read a Windows clipboard image into memory? Transfer requires separate approval.",
-          )),
+          () =>
+            approve(
+              tr(
+                "Прочитать изображение из буфера Windows в память? Для отправки потребуется отдельное согласие.",
+                "Read a Windows clipboard image into memory? Transfer requires separate approval.",
+              ),
+            ),
           check,
         );
         check();
@@ -2624,6 +2659,7 @@ export async function interactive(o: Options) {
               send: "workspace",
               context: [skills, inputs[index]].filter(Boolean).join("\n"),
               accounting: {
+                strategyRun: turn,
                 teamId: detail?.job.board ?? turn,
                 taskId: detail?.agent ?? turn,
                 role: spec?.name ?? role,
@@ -2635,7 +2671,7 @@ export async function interactive(o: Options) {
             authorize();
             if (
               detail &&
-              out.paths.some(path=>!ownsPath(detail.job.paths,path))
+              out.paths.some((path) => !ownsPath(detail.job.paths, path))
             )
               fail("Candidate changed a path outside its assignment");
             results[index] = {
@@ -2870,11 +2906,16 @@ export async function interactive(o: Options) {
     show(
       c.trusted
         ? tr("Проект доверен", "Trusted project")
-        : tr("Нет доверия • /trust on для чтения и правок", "Untrusted project • /trust on to read or edit"),
+        : tr(
+            "Нет доверия • /trust on для чтения и правок",
+            "Untrusted project • /trust on to read or edit",
+          ),
     );
     show(
-      tr("Отправка данных по согласованию • /connect • /model • /help • F6 команда • Ctrl+P команды • /build для офлайн-демо в профиле demo",
-        "Data transfer requires consent • /connect • /model • /help • F6 team • Ctrl+P commands • /build for the offline demo profile"),
+      tr(
+        "Отправка данных по согласованию • /connect • /model • /help • F6 команда • Ctrl+P команды • /build для офлайн-демо в профиле demo",
+        "Data transfer requires consent • /connect • /model • /help • F6 team • Ctrl+P commands • /build for the offline demo profile",
+      ),
     );
     const found =
       broker.permission === "custom" && !canRead() ? [] : discover(root);
