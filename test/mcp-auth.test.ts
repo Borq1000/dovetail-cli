@@ -132,6 +132,19 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
   await assert.rejects(cmd("connect lab"), /auth/);
   expired = true;
   await cmd("auth lab");
+  let logoutOnReview = false;
+  const other = new Mcp(
+    home,
+    async (question) => {
+      if (logoutOnReview && question.includes("Release untrusted"))
+        await cmd("logout lab");
+      return true;
+    },
+    { reviewResults: true },
+  );
+  t.after(() => other.close());
+  if (process.platform === "win32")
+    await other.command("connect lab", AbortSignal.timeout(10000));
   expired = false;
   t.mock.timers.tick(1001);
   const invoke = () =>
@@ -148,20 +161,35 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
       readFileSync(join(home, name), "utf8"),
       /private_ACCESS|private_REFRESH|test-opaque-code/,
     );
-  const other = new Mcp(home, async () => true);
-  t.after(() => other.close());
   if (process.platform === "win32") {
-    await other.command("connect lab", AbortSignal.timeout(10000));
-  }
-  await cmd("logout lab");
-  if (process.platform === "win32") {
-    await assert.rejects(
+    // Rotation of access tokens within the original grant is expected.
+    assert.equal(other.tools.length, 1);
+    const otherCall = () =>
       other.call(
         { id: "m", name: "mcp_lab__read", arguments: {} },
         AbortSignal.timeout(10000),
-      ),
+      );
+    await t.test(
+      "F115 another login invalidates approved tools before RPC",
+      async () => {
+        await cmd("auth lab");
+        const before = requests.length;
+        await assert.rejects(otherCall());
+        assert.equal(requests.length, before);
+        assert.deepEqual(other.tools, []);
+      },
     );
-  }
+    await t.test(
+      "F115 logout during another session's review blocks release",
+      async () => {
+        await other.command("reconnect lab", AbortSignal.timeout(10000));
+        logoutOnReview = true;
+        await assert.rejects(otherCall(), /Reconcile/);
+        assert.deepEqual(other.tools, []);
+        await assert.rejects(otherCall());
+      },
+    );
+  } else await cmd("logout lab");
   assert(requests.includes("revoke"));
   await assert.rejects(cmd("connect lab"), /logged out/);
   expired = true;
@@ -169,6 +197,9 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
   failRefresh = true;
   t.mock.timers.tick(1001);
   await assert.rejects(invoke(), /auth|cancelled/);
-  assert.equal(requests.filter((x) => x === "tools/call").length, 1);
+  assert.equal(
+    requests.filter((x) => x === "tools/call").length,
+    process.platform === "win32" ? 2 : 1,
+  );
   assert.equal(requests.filter((x) => x === "refresh_token").length, 2);
 });

@@ -120,6 +120,10 @@ async function fixture(
   const paused = new Promise<void>((ok) => {
     resume = ok;
   });
+  let closed!: () => void;
+  const cancelled = new Promise<void>((ok) => {
+    closed = ok;
+  });
   const http = createServer(async (req, res) => {
     if (req.method !== "POST") return res.writeHead(405).end();
     let data = "";
@@ -136,6 +140,9 @@ async function fixture(
     if (mode === "drop") return res.destroy();
     if (mode === "refuse") return res.writeHead(401).end("PRIVATE_DENIAL");
     if (mode === "hold") {
+      res.once("close", () => {
+        if (!res.writableEnded) closed();
+      });
       notify();
       await paused;
     }
@@ -182,6 +189,7 @@ async function fixture(
     },
     arrived,
     resume,
+    cancelled,
   };
 }
 
@@ -341,6 +349,24 @@ test("F113 status reports drift or absent OAuth grant without probing disconnect
   }
   assert.deepEqual(f.methods(), [...handshake, "tools/list", "tools/list"]);
 });
+
+for (const action of ["connect lab", "read lab local://old"]) {
+  test(
+    "F109 disconnect cancels pending modern HTTP " + action,
+    { timeout: 10000 },
+    async (t) => {
+      const f = await fixture(t, "modern");
+      if (action !== "connect lab") await f.cmd("connect lab");
+      f.mode("hold");
+      const pending = assert.rejects(f.cmd(action));
+      await f.arrived;
+      await f.cmd("disconnect lab");
+      await f.cancelled;
+      await pending;
+      assert.equal(await f.cmd("tools lab"), "[]");
+    },
+  );
+}
 
 for (const action of ["doctor lab", "read lab local://old"]) {
   test(

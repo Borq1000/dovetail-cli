@@ -101,7 +101,23 @@ async function fixture(t: TestContext, kind = "normal") {
               name: "direct",
             },
           ],
-          structuredContent: { value: 42, password: "forbidden" },
+          structuredContent: {
+            value: 42,
+            password: "forbidden",
+            attachments: [
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: pixel.toString("base64"),
+              },
+              {
+                type: "audio",
+                mimeType: "audio/wav",
+                data: sound.toString("base64"),
+              },
+            ],
+            ordinary: { type: "row", data: "ok" },
+          },
         });
       if (kind === "lost") return res.destroy();
       if (kind === "failed") return respond({ isError: true, content: [] });
@@ -130,6 +146,14 @@ async function fixture(t: TestContext, kind = "normal") {
       return respond({
         messages: [
           { role: "user", content: { type: "text", text: "prompt text" } },
+          {
+            role: "user",
+            content: {
+              type: "image",
+              mimeType: "image/png",
+              data: pixel.toString("base64"),
+            },
+          },
         ],
       });
     res.writeHead(404).end();
@@ -279,7 +303,10 @@ test("MCP resources and prompts without tools", async (t) => {
   assert.match(await f.cmd("resources lab"), /fixture:\/\/example/);
   assert.match(await f.cmd("read lab fixture://example"), /resource text/);
   assert.match(await f.cmd("prompts lab"), /example/);
-  assert.match(await f.cmd("prompt lab example"), /prompt text/);
+  const prompt = await f.cmd("prompt lab example");
+  assert.match(prompt, /prompt text/);
+  assert.ok(!prompt.includes(pixel.toString("base64")));
+  assert.equal(JSON.parse(prompt).messages[1].content.binaryWithheld, true);
 });
 test("MCP lifecycle, disabled state, agent allowlist and mutation", async (t) => {
   const f = await fixture(t);
@@ -696,6 +723,8 @@ test("F103 local review receives raw-byte digests, safe links and structured dat
     }
     const { content, structuredContent } = JSON.parse(text);
     assert.equal(structuredContent.value, 42);
+    assert.equal(structuredContent.ordinary.data, "ok");
+    assert.deepEqual(structuredContent.attachments, content.slice(0, 2));
     for (const [index, bytes] of [pixel, sound].entries()) {
       assert.deepEqual(content[index], {
         type: index ? "audio" : "image",

@@ -13,6 +13,7 @@ import { OAuthRequired } from "./errors.js";
 
 export type OAuth = { issuer: string; clientId: string; scopes: string[] };
 type Grant = {
+  id: string;
   binding: string;
   expiresAt: number;
   tokens: OAuthTokens;
@@ -112,6 +113,9 @@ export class OAuthSession {
   get hasGrant() {
     return process.platform === "win32" ? existsSync(this.file) : !!this.grant;
   }
+  get grantId() {
+    return this.load()?.id;
+  }
   private load() {
     if (process.platform === "win32") {
       const encoded = read(this.file, "");
@@ -120,6 +124,9 @@ export class OAuthSession {
         if (encoded) {
           const saved: Grant = JSON.parse(protect(encoded, false));
           check(saved.binding === this.binding);
+          // Earlier sealed grants have no ID. Give all readers of the same
+          // record a stable identity, carried forward on the first refresh.
+          saved.id ??= hash(encoded);
           this.grant = saved;
         }
         this.ciphertext = encoded;
@@ -132,7 +139,11 @@ export class OAuthSession {
     if (process.platform === "win32" && existsSync(this.file))
       unlinkSync(this.file);
   }
-  private save(tokens: OAuthTokens, metadata: OAuthMetadata) {
+  private save(
+    tokens: OAuthTokens,
+    metadata: OAuthMetadata,
+    id = randomBytes(16).toString("hex"),
+  ) {
     check(
       tokens.token_type.toLowerCase() === "bearer" &&
         /^[!-~]{1,8192}$/.test(tokens.access_token),
@@ -146,6 +157,7 @@ export class OAuthSession {
         (Number.isFinite(tokens.expires_in) && tokens.expires_in > 0),
     );
     const grant = {
+      id,
       tokens,
       expiresAt: Date.now() + 1000 * (tokens.expires_in ?? 300),
       binding: this.binding,
@@ -157,6 +169,7 @@ export class OAuthSession {
       this.ciphertext = encoded;
     }
     this.grant = grant;
+    return id;
   }
   private client(signal: AbortSignal, guard: () => void) {
     const generation = this.generation;
@@ -318,7 +331,7 @@ export class OAuthSession {
         redirectUri: redirectUrl,
       });
       checkActive();
-      this.save(tokens, options.metadata);
+      return this.save(tokens, options.metadata);
     } catch {
       throw Error(
         "MCP OAuth failed. Check issuer, protected resource, scopes and registered loopback redirect.",
@@ -340,7 +353,7 @@ export class OAuthSession {
       });
       checkActive();
       check(previous === this.load());
-      this.save(tokens, options.metadata);
+      this.save(tokens, options.metadata, previous.id);
     } catch {
       if (previous === this.load()) this.clear();
       throw new OAuthRequired(true);

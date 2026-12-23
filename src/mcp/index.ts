@@ -52,6 +52,7 @@ type Remote = {
   client: Client;
   modern?: {
     url: string;
+    signal: AbortSignal;
     authorization?: (signal: AbortSignal) => Promise<string | undefined>;
   };
   check: () => void;
@@ -62,6 +63,8 @@ const activeRpc = new AsyncLocalStorage<{
 }>();
 type Link = {
   connecting?: Client;
+  cancel?: AbortController;
+  sameGrant?: () => boolean;
   generation?: string;
   remote?: Remote;
   browser?: BrowserProbe;
@@ -319,6 +322,7 @@ async function rpc<T>(
   remote.check();
   try {
     if (remote.modern) {
+      signal = AbortSignal.any([signal, remote.modern.signal]);
       const authorization = await remote.modern.authorization?.(signal);
       remote.check();
       return schema.parse(
@@ -450,6 +454,28 @@ function present(
       )
     )
       return "[redacted]";
+    // Prompt messages and structured tool data can contain the same typed
+    // media as top-level content. Apply one policy before any local review.
+    if (
+      (v?.type === "image" || v?.type === "audio") &&
+      typeof v.mimeType === "string" &&
+      typeof v.data === "string"
+    ) {
+      assert(v.data.length < 2 ** 21, "MCP media too large");
+      const bytes = Buffer.from(v.data, "base64");
+      const canonical = bytes.toString("base64");
+      assert(
+        canonical === v.data || canonical.replace(/=+$/, "") === v.data,
+        "Invalid MCP media encoding",
+      );
+      return {
+        type: v.type,
+        mimeType: v.mimeType,
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        binaryWithheld: true,
+      };
+    }
     return typeof v === "string"
       ? redact(clean(v, secrets))
           .replace(
@@ -533,25 +559,7 @@ function toolResult(
 ) {
   const blocks = result.content.map((v: any) => {
     if (v.type === "text") return v.text;
-    if (v.type === "image" || v.type === "audio") {
-      assert(
-        typeof v.data === "string" && v.data.length < 2 ** 21,
-        "MCP media too large",
-      );
-      const bytes = Buffer.from(v.data, "base64");
-      const canonical = bytes.toString("base64");
-      assert(
-        canonical === v.data || canonical.replace(/=+$/, "") === v.data,
-        "Invalid MCP media encoding",
-      );
-      return {
-        type: v.type,
-        mimeType: v.mimeType,
-        bytes: bytes.length,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-        binaryWithheld: true,
-      };
-    }
+    if (v.type === "image" || v.type === "audio") return v;
     if (v.type === "resource")
       return {
         type: "resource",
@@ -633,8 +641,13 @@ export class Mcp implements Extension {
   }
   private live(id: string) {
     const link = this.links.get(id);
-    if (link && link.generation !== this.scope.trustVersion?.()) {
-      // Re-granting trust must never reactivate a previously approved link.
+    if (
+      link &&
+      (link.generation !== this.scope.trustVersion?.() ||
+        link.sameGrant?.() === false)
+    ) {
+      // Neither re-granting trust nor signing in as another user can carry
+      // an existing approval over to a different authority.
       void this.disconnect(id).catch(() => {});
       return;
     }
@@ -688,6 +701,7 @@ export class Mcp implements Extension {
   private async disconnect(id: string) {
     const link = this.links.get(id);
     this.links.delete(id);
+    link?.cancel?.abort();
     link?.browser?.close();
     if (link?.profile) await link.profile.close();
     await (link?.remote?.client ?? link?.connecting)?.close();
@@ -1225,9 +1239,29 @@ export class Mcp implements Extension {
     );
     const remote: Remote = { client, check };
     const oauth = this.session(id, server);
-    if (oauth && login) {
-      assert(this.scope.authorize, "Use an interactive console for OAuth");
-      await oauth.login(signal, check, this.scope.authorize);
+    const cancel = (pending.cancel = new AbortController());
+    signal = AbortSignal.any([signal, cancel.signal]);
+    if (oauth) {
+      let grant: string | undefined;
+      if (login) {
+        assert(this.scope.authorize, "Use an interactive console for OAuth");
+        grant = await oauth.login(signal, check, this.scope.authorize);
+      } else {
+        try {
+          grant = oauth.grantId;
+        } catch {
+          throw Error("Cannot read OAuth grant. Run /mcp auth " + id);
+        }
+      }
+      pending.sameGrant = () => {
+        try {
+          return oauth.grantId === grant;
+        } catch {
+          // A broken grant must revoke only this link, not block the rest
+          // of the tool registry or expose a parse error from the file.
+          return false;
+        }
+      };
     }
     const authorization = async (signal: AbortSignal) => {
       remote.check();
@@ -1251,6 +1285,7 @@ export class Mcp implements Extension {
       if ("url" in server && server.protocol === "2026-07-28")
         remote.modern = {
           url: server.url,
+          signal: cancel.signal,
           authorization,
         };
       else {
@@ -1294,7 +1329,15 @@ export class Mcp implements Extension {
         const operation = activeRpc.getStore();
         if (operation?.remote === remote) operation.check();
       };
-      this.links.set(id, { generation, remote, tools, source, secrets });
+      this.links.set(id, {
+        generation,
+        remote,
+        tools,
+        source,
+        secrets,
+        cancel,
+        sameGrant: pending.sameGrant,
+      });
       this.failures.delete(id);
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
     } catch (e) {
