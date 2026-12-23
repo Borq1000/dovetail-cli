@@ -1123,11 +1123,14 @@ export class Broker {
       }
       // The isolated executor always checks beforeStart after preparing
       // its copy and before spawning Docker. A refusal up to that point
-      // cannot have run user code. Keep host and later errors ambiguous.
-      let dispatchPossible = !sandbox.available;
+      // cannot have run user code. For a host call, conservatively keep
+      // errors ambiguous once we hand off to the executor.
+      let dispatchPossible = false;
       return this.effect(
         { name, callId: call.id, spec, key, before },
         async (operationId) => {
+          guard();
+          dispatchPossible = !sandbox.available;
           const r = await runProcess(
             config.root,
             spec,
@@ -1199,8 +1202,15 @@ export class Broker {
       return this.effect(
         { name, args: a },
         async () => {
-          requireCurrent();
-          if (blocked()) throw new McpNotDispatched(denied.content);
+          // A revocation while opening the journal is still a local refusal.
+          // Never classify errors from extension.call itself this way.
+          try {
+            guard();
+          } catch (error) {
+            throw new McpNotDispatched(
+              error instanceof Error ? error.message : "MCP access revoked",
+            );
+          }
           const content = await extension!.call(call, signal, () => {
             signal.throwIfAborted();
             if (!authorized()) {

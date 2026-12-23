@@ -859,6 +859,29 @@ export async function interactive(o: Options) {
   function writer() {
     if (s.readOnly) fail("Read-only session • /fork", 3);
   }
+  // A journal write may wait for another process. Keep the grant from
+  // before the preview and recheck it after that wait, just before mutation.
+  function historyGuard(signal: AbortSignal) {
+    const generation = c.trustVersion;
+    const permission = broker.permission;
+    const session = s.id;
+    return () => {
+      signal.throwIfAborted();
+      writer();
+      if (
+        !generation ||
+        c.trustVersion !== generation ||
+        s.id !== session ||
+        s.mode !== "build" ||
+        broker.permission !== permission ||
+        !["workspace", "ask"].includes(permission)
+      )
+        fail(
+          "Permission changed or trust revoked during file history operation",
+          3,
+        );
+    };
+  }
   function planOptions(signal: AbortSignal) {
     return {
       db,
@@ -2331,6 +2354,7 @@ export async function interactive(o: Options) {
       case "recover": {
         trusted();
         writer();
+        const check = historyGuard(signal);
         const preview = broker.files.inspectRecovery();
         if (!preview) {
           show("Нет незавершённого патча");
@@ -2342,15 +2366,16 @@ export async function interactive(o: Options) {
           s.mode !== "build"
         )
           fail("Use /build and ask or workspace for recovery", 3);
+        check();
         if (
           !(await approve(
             "Если все изменения на диске, завершить запись журнала. Иначе откатить только совпавшие правки. Конфликты оставить для ручной проверки?",
           ))
         )
           break;
-        signal.throwIfAborted();
-        trusted();
+        check();
         record("recovery.approved", preview);
+        check();
         const result = broker.files.recover(preview);
         record("recovery.result", { result });
         show(result);
@@ -2361,6 +2386,7 @@ export async function interactive(o: Options) {
       case "checkpoint": {
         trusted();
         writer();
+        const check = historyGuard(signal);
         const points = db
           .events(id)
           .filter((e) => e.type === "checkpoint")
@@ -2390,9 +2416,9 @@ export async function interactive(o: Options) {
           if (ids.size !== 1) fail("Use a unique checkpoint name or ID");
           const target = String([...ids][0]);
           const patch = broker.files.restoreCheckpoint(target);
+          check();
           if (!(await approve(patch.diff))) return;
-          signal.throwIfAborted();
-          trusted();
+          check();
           show(
             await broker.effect(
               {
@@ -2401,7 +2427,10 @@ export async function interactive(o: Options) {
                 paths: patch.paths,
                 hash: hash(patch.diff),
               },
-              async () => patch.apply(),
+              async () => {
+                check();
+                return patch.apply();
+              },
             ),
           );
           refreshEvidence();
@@ -2421,11 +2450,17 @@ export async function interactive(o: Options) {
           s.mode !== "build"
         )
           fail("/build required", 3);
+        const check = historyGuard(signal);
         const patch = broker.files.prepareHistory(name);
+        check();
         if (await approve(name + "\n" + patch.diff)) {
-          signal.throwIfAborted();
-          trusted();
-          show(await broker.effect({ name }, async () => patch.apply()));
+          check();
+          show(
+            await broker.effect({ name }, async () => {
+              check();
+              return patch.apply();
+            }),
+          );
           refreshEvidence();
         }
         break;
