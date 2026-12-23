@@ -77,7 +77,12 @@ export interface AgentOptions {
   settle?(
     stepId: string,
     usage: Usage | undefined,
-    timing: { durationMs: number; firstMs?: number; retries?: number },
+    timing: {
+      durationMs: number;
+      firstMs?: number;
+      retries?: number;
+      httpAttempts?: number;
+    },
     completed: boolean,
     rejected?: boolean,
   ): void | Promise<void>;
@@ -502,6 +507,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         native: Message["native"];
       let ended = false,
         completed = false,
+        adapterStarted = false,
         rejected = false,
         retries = 0,
         content = "";
@@ -510,6 +516,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       try {
         signal.throwIfAborted();
         change("generating", stepId);
+        // A reservation can be cancelled by a status listener or while
+        // awaiting prepare(). No bytes have left via the adapter yet.
+        signal.throwIfAborted();
+        adapterStarted = true;
         for await (const event of o.adapter.generate(request, signal)) {
           // Keep the transport receipt even if cancellation interrupted a
           // retry delay. No model content may be consumed after cancellation.
@@ -577,9 +587,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             firstMs,
             durationMs: performance.now() - start,
             ...(retries ? { retries } : {}),
+            ...(!adapterStarted ? { httpAttempts: 0 } : {}),
           },
           completed,
-          rejected,
+          !adapterStarted || rejected,
         );
       }
       signal.throwIfAborted();

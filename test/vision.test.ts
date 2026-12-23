@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
+import { httpStats } from "../src/store/attempts.js";
 import { Broker } from "../src/broker.js";
 import { askImage, imageCommand } from "../src/providers/vision.js";
 import { Picture } from "../src/providers/png.js";
@@ -398,6 +399,40 @@ test("F094 no repeated upload after 429 and no invented usage on missing receipt
   assert.deepEqual(first.actual, { input: 0, output: 0 });
   assert.equal(second.finished, null);
   assert.equal(second.actual, null);
+});
+test("F094 cancellation at final image dispatch leaves no upload or pending charge", async (t) => {
+  const { c, b, s, db, requests } = await fixture(t);
+  const ac = new AbortController();
+  const check = db.assertDispatch.bind(db);
+  t.mock.method(db, "assertDispatch", (id: string, key: string) => {
+    check(id, key);
+    ac.abort();
+  });
+  await assert.rejects(
+    askImage(c, b, s, image, "colors?", ac.signal),
+    /cancelled/i,
+  );
+  assert.equal(requests.length, 0);
+  assert.equal(httpStats(db, s.id).withheld, 1);
+  assert.equal(db.usage(s.id).pending, 0);
+  assert.equal(db.usage(s.id).httpAttempts, 0);
+});
+test("F094 cancelling an image after HTTP acceptance retains one uncertain charge", async (t) => {
+  const { c, b, s, db, requests } = await fixture(t);
+  const ac = new AbortController();
+  const record = db.recordHttp.bind(db);
+  t.mock.method(db, "recordHttp", (...args: Parameters<typeof record>) => {
+    record(...args);
+    if (args[1].result === "headers") ac.abort();
+  });
+  await assert.rejects(
+    askImage(c, b, s, image, "colors?", ac.signal),
+    /cancelled/i,
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(httpStats(db, s.id).latest[0].state, "incomplete");
+  assert.equal(db.usage(s.id).pending, 1);
+  assert.equal(db.usage(s.id).httpAttempts, 1);
 });
 test("F094 visual reservation enforces request ceiling, input controls, cancellation and credential changes", async (t) => {
   const { ask, requests, s, p, c, b } = await fixture(t);

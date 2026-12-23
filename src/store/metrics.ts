@@ -7,6 +7,7 @@ type Meta = Attribution & {
   firstMs?: number;
   durationMs?: number;
   retries?: number;
+  httpAttempts?: number;
 };
 const numeric = [
   "input",
@@ -41,6 +42,7 @@ export const breakdowns: Breakdown[] = [
 ];
 class Summary {
   calls = 0;
+  httpAttempts = 0;
   retries = 0;
   pending = 0;
   unpriced = 0;
@@ -61,12 +63,19 @@ class Summary {
   timedDuration = 0;
   add(row: Receipt, meta: Meta) {
     this.calls++;
-    if (
-      typeof meta.retries === "number" &&
-      Number.isSafeInteger(meta.retries) &&
-      meta.retries > 0
-    )
-      this.retries += meta.retries;
+    // Historical and third-party adapters only reported retries.
+    const attempts =
+      typeof meta.httpAttempts === "number" &&
+      Number.isSafeInteger(meta.httpAttempts) &&
+      meta.httpAttempts >= 0
+        ? meta.httpAttempts
+        : typeof meta.retries === "number" &&
+            Number.isSafeInteger(meta.retries) &&
+            meta.retries > 0
+          ? 1 + meta.retries
+          : 1;
+    this.httpAttempts += attempts;
+    this.retries += Math.max(0, attempts - 1);
     if (meta.completed === false) this.errors++;
     if (row.finished === null) this.pending++;
     if (!row.currency) this.unpriced++;
@@ -102,7 +111,7 @@ class Summary {
   report() {
     return {
       calls: this.calls,
-      httpAttempts: this.calls + this.retries,
+      httpAttempts: this.httpAttempts,
       retries: this.retries,
       errors: this.errors,
       pending: this.pending,

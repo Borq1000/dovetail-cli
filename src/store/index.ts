@@ -1,4 +1,5 @@
 import { ActivityWriter } from "./activity.js";
+import type { HttpReceipt } from "./attempts.js";
 import {
   observation,
   selectNotes,
@@ -664,6 +665,22 @@ export class Store {
       )
       .all(id, session.reset!)
       .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
+  }
+  recordHttp(id: string, receipt: HttpReceipt) {
+    this.transaction(() => {
+      this.record(id, "provider.http", receipt, receipt.request);
+      if (!receipt.charge) return;
+      // Keep the projection in the same commit as the event, even if the
+      // process exits before settlement. An intent alone proves no dispatch.
+      const observed =
+        receipt.result !== "intent" && receipt.result !== "withheld";
+      const attempts = observed ? receipt.number : receipt.number - 1;
+      this.db
+        .prepare(
+          "UPDATE ledger SET meta=json_set(coalesce(meta,'{}'),'$.httpAttempts',?) WHERE id=? AND session=? AND finished IS NULL",
+        )
+        .run(attempts, receipt.charge, id);
+    });
   }
   transportCharges(id: string) {
     this.display?.fence();

@@ -402,7 +402,13 @@ async function runInner(o: Run) {
         db.settle(
           reservation,
           { input: 0, output: 0 },
-          { completed: false, rejected: true, recipient, stepId },
+          {
+            completed: false,
+            rejected: true,
+            httpAttempts: 0,
+            recipient,
+            stepId,
+          },
         );
         throw error;
       }

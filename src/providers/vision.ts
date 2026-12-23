@@ -204,6 +204,7 @@ export async function askImage(
           rejected = !!event.rejected;
           fail(event.message, 4);
         case "cancelled":
+          rejected = !!event.rejected;
           fail("Image request cancelled", 4);
         default:
           fail("Unexpected tool output in visual reply", 4);

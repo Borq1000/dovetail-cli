@@ -2,6 +2,11 @@ import type { Store } from "./index.js";
 import type { HttpObserver } from "../providers/types.js";
 
 type Kind = "catalogue" | "generation" | "vision" | "probe";
+export type HttpReceipt = Parameters<HttpObserver>[0] & {
+  kind: Kind;
+  model: string;
+  charge?: string;
+};
 
 // No headers, credentials, response bodies, endpoint URLs or prompt content.
 // The attempt ID links a durable intention to an observed HTTP outcome.
@@ -14,12 +19,20 @@ export function observeHttp(
   charge?: string,
 ): HttpObserver {
   return (event) => {
-    db.append(
-      session,
-      "provider.http",
-      { kind, model, charge, ...event },
-      event.request,
-    );
+    const { request, number, started, result, time, status, retryAfterMs } =
+      event;
+    db.recordHttp(session, {
+      kind,
+      model,
+      charge,
+      request,
+      number,
+      started,
+      result,
+      time,
+      status,
+      retryAfterMs,
+    });
   };
 }
 
@@ -27,10 +40,7 @@ export function httpStats(db: Store, id: string) {
   const charges = new Map(
     db.transportCharges(id).map((c) => [String(c.id), c]),
   );
-  const attempts = new Map<
-    string,
-    Parameters<HttpObserver>[0] & { kind: Kind; model: string; charge?: string }
-  >();
+  const attempts = new Map<string, HttpReceipt>();
   for (const { data } of db.transportEvents(id)) {
     attempts.set(data.request + "/" + data.number, data);
   }

@@ -6,6 +6,8 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store/index.js";
+import { httpStats, observeHttp } from "../src/store/attempts.js";
+import { request } from "../src/providers/transport.js";
 import { run, meteredProbe } from "../src/runner.js";
 import { Broker } from "../src/broker.js";
 import { Config } from "../src/config.js";
@@ -16,6 +18,7 @@ for (const scenario of [
   "probe",
   "valid",
   "initial",
+  "cancel-reserved",
   "overrun",
   "estimate",
   "reviewed",
@@ -159,6 +162,7 @@ for (const scenario of [
         /budget|ceiling/i,
       );
     } else {
+      const cancel = new AbortController();
       const out = await run({
         broker,
         profile,
@@ -167,7 +171,7 @@ for (const scenario of [
         task: "short",
         context: "",
         send: "prompt",
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(8000)]),
         limits: { maxSteps: 1, maxActions: 5, timeoutMs: 8000 },
         ledger: { db, id: main.id },
         accounting: { teamId: "board", agentId: "child" },
@@ -175,15 +179,94 @@ for (const scenario of [
         emit(type) {
           if (type === "request.reserved" && scenario === "initial")
             time += 60000;
+          if (type === "request.reserved" && scenario === "cancel-reserved")
+            cancel.abort();
         },
       });
       assert.equal(out.code === 0, allowed);
     }
-    assert.equal(counts.length, allowed ? 2 : scenario === "initial" ? 0 : 1);
+    const unsent = scenario === "initial" || scenario === "cancel-reserved";
+    assert.equal(counts.length, allowed ? 2 : unsent ? 0 : 1);
+    assert.equal(httpStats(db, main.id).httpAttempts, counts.length);
+    assert.equal(db.usage(main.id).pending, 0);
+    const local = db
+      .stats(main.id, "agentId")
+      .rows.find((r) => r.label === "child");
+    if (scenario !== "probe") {
+      assert.equal(local?.calls, 1);
+      assert.equal(local?.httpAttempts, counts.length);
+    }
     const charges = db.charges(main.id).filter((r) => r.id !== second);
     assert.equal(charges.length, 1);
     assert.equal(charges[0].actual.input, allowed ? 120 : 0);
     assert.equal(charges[0].actual.output, allowed ? 10 : 0);
-    assert.equal(db.usage(main.id).pending, 0);
   });
 }
+
+test("F264 F270 interrupted settlement retains retry counts without copying adapter details", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "dt-interrupted-retry-"));
+  const root = join(base, "repo"),
+    home = join(base, "state");
+  mkdirSync(root);
+  let db = new Store(root, home);
+  const { id } = db.create("local");
+  let hits = 0;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+    }
+    if (++hits === 1) res.writeHead(429, { "retry-after": "0" });
+    res.end("{}");
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    db.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const p: Profile = {
+    baseURL: "http://127.0.0.1:" + (server.address() as { port: number }).port,
+    provider: "custom",
+    protocol: "chat-completions",
+    model: "fixture",
+    tariff: { currency: "USD", input: 1, output: 1 },
+  };
+  const key = db.reserve(id, "local", { input: 100, output: 25 }, p.tariff);
+  const observe = observeHttp(db, id, "generation", p.model, key);
+  const response = await request(
+    p,
+    "/chat/completions",
+    AbortSignal.timeout(8000),
+    { prompt: "private-prompt" },
+    undefined,
+    true,
+    () => db.assertDispatch(id, key),
+    (event) => {
+      const extended = { ...event, detail: "private-adapter-detail" };
+      observe(extended);
+    },
+  );
+  await response.body?.cancel();
+  assert.equal(hits, 2);
+  // Simulate exit before the caller can pass timing or usage to settle().
+  db.close();
+  db = new Store(root, home);
+  db.resume(id);
+  assert.doesNotMatch(JSON.stringify(db.transportEvents(id)), /private-/);
+  assert.equal(db.usage(id).pending, 1);
+  assert.equal(db.usage(id).httpAttempts, hits);
+  assert.equal(db.usage(id).retries, 1);
+  const stats = httpStats(db, id);
+  assert.equal(stats.httpAttempts, hits);
+  assert.deepEqual(
+    stats.latest.map((x) => x.reservedMicros),
+    [null, 125],
+  );
+  db.reconcileCharge(id, key, { input: 30, output: 5 }, "fixture receipt");
+  assert.equal(db.usage(id).httpAttempts, hits);
+  assert.deepEqual(
+    httpStats(db, id).latest.map((x) => x.costMicros),
+    [0, 35],
+  );
+});
