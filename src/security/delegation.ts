@@ -30,6 +30,10 @@ export function customWorker(
   if (rules.length !== 1) return;
   const rule = rules[0];
   if (rule.profile !== spec.profile || rule.mode !== spec.mode) return;
+  // An author cannot start without declared ownership. Reject an empty
+  // assignment before persisting a board that cannot subsequently run.
+  if (spec.mode === "build" && (!rule.paths?.length || paths?.length === 0))
+    return;
   if (paths?.some((path) => !rule.paths?.includes(path))) return;
   for (const name of spec.tools) {
     if (!rule.tools.includes(name)) return;
@@ -41,9 +45,7 @@ export function customWorker(
     if (!tool) return;
     if (
       tool.effect === "write" &&
-      (spec.mode !== "build" ||
-        !rule.paths?.length ||
-        !config.fileRules?.length)
+      (spec.mode !== "build" || !config.fileRules?.length)
     )
       return;
   }

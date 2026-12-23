@@ -99,8 +99,10 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["agent", "profile", "mode", "tools"],
+        "if": { "properties": { "mode": { "const": "build" } } },
+        "then": { "required": ["paths"] },
         "properties": {
-          "agent": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$" },
+          "agent": { "type": "string", "pattern": "^(?!constructor$)[a-z][a-z0-9_-]{0,62}$" },
           "profile": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,80}$" },
           "mode": { "enum": ["plan", "review", "build"] },
           "tools": {
@@ -109,7 +111,7 @@
           },
           "paths": {
             "type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true,
-            "items": { "type": "string", "maxLength": 1024, "pattern": "^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*$" }
+            "items": { "type": "string", "maxLength": 1024, "pattern": "^(?!.*[.](?:/|$))(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$" }
           }
         }
       }

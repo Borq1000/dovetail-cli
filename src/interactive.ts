@@ -195,6 +195,29 @@ export async function interactive(o: Options) {
     spec.profile || job.profile || routes.get(spec.mode) || s.profile;
   const workerPolicy = (spec: Specialist, revision?: number) =>
     hash(JSON.stringify([spec, revision]));
+  function customRole(
+    spec: Specialist,
+    paths?: readonly string[],
+    mode = s.mode,
+    reviewersOnly = useTeam === "review",
+  ) {
+    if (
+      s.readOnly ||
+      mode === "ask" ||
+      teamDepth !== 1 ||
+      (reviewersOnly && spec.mode !== "review") ||
+      (spec.mode === "build" && mode !== "build") ||
+      assigned.get("agent:" + spec.name)?.length
+    )
+      return;
+    return customWorker(c, spec, paths);
+  }
+  function customRoster(mode = s.mode, reviewersOnly = useTeam === "review") {
+    if (!canRead()) return [];
+    return eligible().filter((spec) =>
+      customRole(spec, undefined, mode, reviewersOnly),
+    );
+  }
   function validateCustomAssignment(job: Assignment) {
     const author = eligible().find(x => x.name === job.agent);
     if (author?.mode === "build" && author.readPaths) {
@@ -207,8 +230,7 @@ export async function interactive(o: Options) {
     }
     if (broker.permission !== "custom") return;
     const spec = specialist(job.agent);
-    if (!customWorker(c, spec, job.paths) || (job.profile && job.profile !== spec.profile)
-        || assigned.get("agent:" + spec.name)?.length || teamDepth !== 1)
+    if (!customRole(spec, job.paths) || (job.profile && job.profile !== spec.profile))
       fail("Custom delegation denied for " + job.agent, 3);
   }
   async function schedule(
@@ -1552,16 +1574,17 @@ export async function interactive(o: Options) {
         !!p && allowsTools(p) &&
         mode !== "ask" && canRead() &&
         (broker.permission !== "custom" || (c.customWorkers.length > 0 && teamDepth === 1));
-      const rolesFor = (policy: Strategy) =>
-        scope && policy !== "single"
-          ? eligible().filter((x) =>
-            (broker.permission !== "custom" || !!customWorker(c,x)) &&
-            (policy === "review"
-              ? x.mode === "review"
-              : x.mode !== "build" ||
-                (mode === "build" && ["ask", "workspace","custom"].includes(broker.permission))),
-          )
-          : [];
+      const rolesFor = (policy: Strategy) => {
+        if (!scope || policy === "single") return [];
+        if (broker.permission === "custom")
+          return customRoster(mode, policy === "review");
+        return eligible().filter((x) =>
+          policy === "review"
+            ? x.mode === "review"
+            : x.mode !== "build" ||
+              (mode === "build" && ["ask", "workspace"].includes(broker.permission)),
+        );
+      };
       const resources = {
         room: Math.min(base.capacity.remainingInput,
           windowOf(p) - outputOf(p) - size) - estimate(JSON.stringify([extra,text])),
@@ -2146,10 +2169,14 @@ export async function interactive(o: Options) {
         status();
         if (c.fileRules) show({ fileRules: c.fileRules });
         if (c.processRules) show({ processRules: c.processRules });
-        if (broker.permission === "custom") show({
-          effects:c.settings.custom ?? {}, customWorkers:c.customWorkers,
-          eligible:eligible().filter(x=>customWorker(c,x)).map(x=>x.name),
-        });
+        if (broker.permission === "custom")
+          show({
+            effects: c.settings.custom ?? {},
+            customWorkers: c.customWorkers,
+            eligible: customRoster().map((x) => x.name),
+            strategy: useTeam,
+            depth: teamDepth,
+          });
         if (c.settings.gitOperations)
           show({
             gitOperations: {
@@ -3418,7 +3445,7 @@ export async function interactive(o: Options) {
           lastAssessment: latest("runtime.strategy")?.assessment,
           depth: teamDepth,
           roster: roster || "all",
-          specialists: eligible().map((x) => x.name),
+          specialists: (broker.permission === "custom" ? customRoster() : eligible()).map((x) => x.name),
           approval: "each batch",
         });
         break;
@@ -3560,8 +3587,7 @@ export async function interactive(o: Options) {
       if (kind !== "board" || thread || branch || !details?.length || teamDepth !== 1)
         fail("Custom permissions require named board assignments", 3);
       for (const {spec,job,profile} of details) {
-        if (!customWorker(c,spec,job.paths) || profile !== spec.profile ||
-            assigned.get("agent:" + spec.name)?.length)
+        if (!customRole(spec, job.paths) || profile !== spec.profile)
           fail("Custom delegation denied for " + spec.name, 3);
       }
     };
