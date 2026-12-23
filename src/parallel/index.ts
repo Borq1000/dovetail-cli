@@ -30,6 +30,8 @@ export interface Comparison {
   profiles: string[];
   /** One entry per profile. Undefined inherits the permitted snapshot. [] grants no paths. */
   readPaths?: (string[] | undefined)[];
+  /** Git writers cannot share refs, objects or metadata with siblings. */
+  independentGit?: boolean;
   signal: AbortSignal;
   run: (
     root: string,
@@ -300,6 +302,7 @@ export async function compare(o: Comparison): Promise<string> {
       guard();
       const tree = join(scratch, "worker-" + i);
       const allows = scopes?.[i];
+      if (o.independentGit && !allows) return createSeed(tree, base);
       // Linked worktrees share objects, refs and sibling metadata. Start an
       // independent repository containing only this worker's permitted bytes.
       if (allows)

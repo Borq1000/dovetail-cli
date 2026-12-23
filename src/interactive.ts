@@ -1570,6 +1570,13 @@ export async function interactive(o: Options) {
         status();
         if (c.fileRules) show({ fileRules: c.fileRules });
         if (c.processRules) show({ processRules: c.processRules });
+        if (c.settings.gitOperations)
+          show({
+            gitOperations: {
+              main: c.gitPolicy() ?? {},
+              worker: c.gitPolicy(true) ?? {},
+            },
+          });
         break;
       case "sandbox": {
         const info = await sandboxStatus();
@@ -3027,12 +3034,15 @@ export async function interactive(o: Options) {
     function prompts(
       msg: string,
       owner: string,
-      action: WorkerApproval | "File edit" | "Process",
+      action: WorkerApproval | "File edit" | "Process" | "Git operation",
       operation?: string,
     ) {
       const ask = async () => {
         authorize(operation);
-        if (action === "MCP call" || action === "File edit" || action === "Process") {
+        if (
+          action === "MCP call" || action === "File edit" ||
+          action === "Process" || action === "Git operation"
+        ) {
           const worker = team.active.get(owner);
           if (!worker || worker.signal.aborted || worker.pending())
             fail(
@@ -3055,7 +3065,7 @@ export async function interactive(o: Options) {
           batch,
           agent: owner,
           name: action,
-          effect: action === "File edit" ? "write" : action === "Process" ? "process" : "external",
+          effect: action === "File edit" ? "write" : action === "Process" ? "process" : action === "Git operation" ? "protected" : "external",
           operation,
           request: hash(msg),
           decision: approved ? "approved" : "refused",
@@ -3156,6 +3166,7 @@ export async function interactive(o: Options) {
     try {
       const result = await compare({
         profiles,
+        independentGit: mode === "build" && !!c.gitPolicy(true),
         readPaths,
         root,
         home,
@@ -3197,6 +3208,15 @@ export async function interactive(o: Options) {
               async () => false,
               mode === "build" ? "workspace" : "read-only",
             );
+            if (mode === "build" && child.gitPolicy()) {
+              worker.approveGit = (message) =>
+                prompts(message, agentId, "Git operation");
+              worker.publishGit = (publish) =>
+                exclusive(async () => {
+                  authorize();
+                  return publish(broker, agentId);
+                });
+            }
             if (mode === "build" && child.fileRules?.length)
               worker.approveFile = (message) =>
                 prompts(message, agentId, "File edit");

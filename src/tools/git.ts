@@ -6,6 +6,16 @@ import { normalize, current, preview } from "./files.js";
 import type { Args } from "./schema.js";
 
 function run(root: string, ...args: string[]) {
+  return gitBytes(root, args).toString("utf8");
+}
+
+// Internal fixed-argv plumbing. Never forward a model-supplied argv or environment.
+export function gitBytes(
+  root: string,
+  args: string[],
+  input?: Buffer,
+  workspace = root,
+) {
   const env: NodeJS.ProcessEnv = {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
@@ -14,6 +24,8 @@ function run(root: string, ...args: string[]) {
     GIT_NO_LAZY_FETCH: "1",
     GIT_TERMINAL_PROMPT: "0",
     GIT_PAGER: "cat",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_ATTR_NOSYSTEM: "1",
   };
   for (const key of ["PATH", "SystemRoot", "TEMP", "TMP"])
     env[key] = process.env[key];
@@ -24,10 +36,12 @@ function run(root: string, ...args: string[]) {
       .map((dir) => join(dir, process.platform === "win32" ? "git.exe" : "git"))
       .filter((p) => existsSync(p))
       .map((p) => realpathSync.native(p))
-      .find((p) => {
-        const rel = relative(root, p);
-        return isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep);
-      });
+      .find((p) =>
+        [root, workspace].every((base) => {
+          const rel = relative(base, p);
+          return isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep);
+        }),
+      );
     if (!binary) throw Error("Git not installed");
     return execFileSync(
       binary,
@@ -42,15 +56,21 @@ function run(root: string, ...args: string[]) {
         "core.quotePath=false",
         "-c",
         "core.untrackedCache=false",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
         ...args,
       ],
       {
         env,
         cwd: root,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
-        encoding: "utf8",
-        timeout: 3000,
+        stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
+        input,
+        // A killed writer can leave an ambiguous lock, index or ref. Use the
+        // comparison runner's deadline for explicit repository operations.
+        timeout: args[0]?.startsWith("--git-dir=") ? 15000 : 3000,
         maxBuffer: 2 ** 21,
       },
     );

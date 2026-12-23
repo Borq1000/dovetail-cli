@@ -1,5 +1,6 @@
 import { workspaceIdentity, legacyOwner } from "./security/workspace.js";
 import type { FileRules } from "./security/file-rules.js";
+import type { GitPolicy } from "./tools/git-operations.js";
 import fs from "node:fs";
 import { Ajv } from "ajv";
 import { createPrivateStateDir } from "./security/acl.js";
@@ -122,7 +123,9 @@ export class Config {
   trustFile: string;
   private openedIdentity: string;
   private readonly initialFilePolicy: string;
+  private readonly initialGitPolicy: string;
   settings: {
+    gitOperations?: Partial<Record<"main" | "worker", GitPolicy>>;
     fileRules?: FileRules;
     bindings?: Record<string, string>;
     custom?: Record<string, "allow" | "deny" | "ask">;
@@ -148,12 +151,36 @@ export class Config {
       this.settings.fileRules,
       this.settings.custom,
     ]);
+    this.initialGitPolicy = JSON.stringify(this.settings.gitOperations ?? null);
     if (fs.existsSync(this.path)) {
       this.profiles = parseProfiles(read(this.path, null));
       this.persisted = structuredClone(this.profiles);
     }
   }
   private parent?: Config;
+  // Authority comes from the original user's settings, never the temporary
+  // checkout. Changing policy on disk invalidates outstanding registrations.
+  gitPolicy(worker = false): GitPolicy | undefined {
+    if (this.lease) return this.lease.issuer.gitPolicy(true);
+    if (this.parent) return this.parent.gitPolicy(worker);
+    const policy = this.settings.gitOperations;
+    if (!policy) return;
+    try {
+      const disk = read<Config["settings"]>(
+        join(this.home, "settings.json"),
+        {},
+      );
+      if (
+        JSON.stringify(disk.gitOperations) !== this.initialGitPolicy ||
+        JSON.stringify(policy) !== this.initialGitPolicy ||
+        JSON.stringify([disk.fileRules, disk.custom]) !== this.initialFilePolicy
+      )
+        return;
+      return policy[worker ? "worker" : "main"];
+    } catch {
+      return;
+    }
+  }
   get inheritedHome() {
     return this.parent?.home;
   }

@@ -19,6 +19,7 @@ import { rules } from "./extensions/index.js";
 import { revision, suite } from "./evidence.js";
 import { randomUUID } from "node:crypto";
 import { fileTools, FileTools } from "./tools/index.js";
+import { gitWrites, gitAllowed, prepareGit } from "./tools/git-operations.js";
 import {
   httpTool,
   httpGet,
@@ -104,6 +105,7 @@ export type Extension = {
   ) => Promise<string>;
 };
 function effectOf(name: string): Effect {
+  if (gitWrites.some((tool) => tool.name === name)) return "protected";
   if (
     [
       "move_file",
@@ -133,6 +135,12 @@ export class Broker {
   approveExtension?: Approval;
   approveFile?: Approval;
   approveProcess?: Approval;
+  approveGit?: Approval;
+  // A worker's private journal disappears with its checkout. Publication
+  // survives it, so serialize that write through the parent's durable store.
+  publishGit?: (
+    publish: (journal: Broker, agent: string) => Promise<Result>,
+  ) => Promise<Result>;
   jobs?: JobSupervisor;
   enableJobs() {
     this.jobs ??= new JobSupervisor(
@@ -174,6 +182,19 @@ export class Broker {
         t.effect === "read" || (write && fileToolAllowed(fileRules, t.name)),
     );
     if (write) {
+      const gitPolicy = this.config.gitPolicy();
+      if (!demo)
+        tools.push(
+          ...gitWrites.filter(
+            (tool) =>
+              gitAllowed(gitPolicy, tool.name) &&
+              (tool.name !== "git_push_local" ||
+                this.permission !== "custom" ||
+                ["allow", "ask"].includes(
+                  this.config.settings.custom?.external ?? "",
+                )),
+          ),
+        );
       if (demo) tools.push(demoTool);
       else
         tools.push(
@@ -345,6 +366,10 @@ export class Broker {
       denied: true,
     };
     const action = fileTools.find((t) => t.name === name);
+    const gitWrite = gitWrites.find((t) => t.name === name);
+    const gitPolicy = gitWrite && config.gitPolicy();
+    const gitSnapshot =
+      gitWrite && JSON.stringify([gitPolicy, config.fileRules]);
     const writing = action?.effect === "write";
     const rulesAtStart = writing ? config.fileRules : undefined;
     const ruleSnapshot = JSON.stringify(rulesAtStart);
@@ -368,6 +393,9 @@ export class Broker {
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
+      (!gitWrite ||
+        gitSnapshot ===
+          JSON.stringify([config.gitPolicy(), config.fileRules])) &&
       (!writing || ruleSnapshot === JSON.stringify(config.fileRules)) &&
       (!launching || processSnapshot === JSON.stringify(config.processRules)) &&
       extension === this.extension;
@@ -460,6 +488,7 @@ export class Broker {
           : "");
       // Internal replays and delegated extension calls never get an editor.
       const fixed =
+        !!gitWrite ||
         effect === "read" ||
         requireIsolation ||
         !!this.approveFile ||
@@ -470,10 +499,12 @@ export class Broker {
         ? undefined
         : { revised: !!attempt };
       const approval =
-        effect === "external" && this.approveExtension
-          ? this.approveExtension
-          : effect === "process" && this.approveProcess
-            ? this.approveProcess
+        gitWrite && this.approveGit
+          ? this.approveGit
+          : effect === "external" && this.approveExtension
+            ? this.approveExtension
+            : effect === "process" && this.approveProcess
+              ? this.approveProcess
             : writing &&
                 (effect === "write" || effect === "protected") &&
                 rulesAtStart &&
@@ -521,6 +552,21 @@ export class Broker {
     };
     signal.throwIfAborted();
     const effect = effectOf(name);
+    if (
+      gitWrite &&
+      (!gitAllowed(gitPolicy, name) ||
+        (name === "git_push_local" && authorize(policy("external")) === "deny"))
+    ) {
+      this.db.append(this.id, "permission.decision", {
+        name,
+        effect,
+        decision: "deny",
+        approved: false,
+        reason: "gitOperations",
+        request: hash(JSON.stringify([name, a])),
+      });
+      return denied;
+    }
     const fileBlocked = writing && !fileToolAllowed(rulesAtStart, name);
     const commandBlocked = gitBlocked || commandDecision === "deny";
     if (
@@ -633,6 +679,37 @@ export class Broker {
       return denied;
     if (files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
+    if (gitWrite) {
+      validateAmendedCall(gitWrite, call);
+      const prepared = prepareGit(config, name, a);
+      const witness = JSON.stringify([prepared.binding, prepared.detail]);
+      const preview = JSON.stringify(a) + prepared.detail;
+      if (config.clean(preview) !== preview)
+        fail("Unreviewable Git operation", 3);
+      guard();
+      if (
+        !(await check("protected", prepared.detail, false, "", undefined, true))
+      )
+        return denied;
+      const publish = async (journal: Broker, agent: string) => {
+        guard();
+        const verified = prepareGit(config, name, a);
+        if (witness !== JSON.stringify([verified.binding, verified.detail]))
+          fail("Git inputs changed during approval", 3);
+        guard();
+        return journal.effect(
+          { name, agent, binding: hash(witness) },
+          async () => {
+            guard();
+            return { ok: true, content: verified.apply(guard) };
+          },
+          true,
+        );
+      };
+      return name === "git_push_local" && this.publishGit
+        ? this.publishGit(publish)
+        : publish(this, this.id);
+    }
     if (writing) {
       let patch;
       try {

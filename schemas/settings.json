@@ -85,6 +85,14 @@
         }
       }
     },
+    "gitOperations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "main": { "$ref": "#/definitions/gitRole" },
+        "worker": { "$ref": "#/definitions/gitRole" }
+      }
+    },
     "custom": {
       "type": "object",
       "propertyNames": {
@@ -103,6 +111,17 @@
           "ask",
           "deny"
         ]
+      }
+    }
+  },
+  "definitions": {
+    "gitRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch": { "enum": ["ask", "deny"] },
+        "commit": { "enum": ["ask", "deny"] },
+        "pushTo": { "type": "string", "minLength": 1, "maxLength": 2048 }
       }
     }
   }
