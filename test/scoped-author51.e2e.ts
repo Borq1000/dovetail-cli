@@ -26,6 +26,7 @@ for (const scenario of [
   "sibling",
   "policy",
   "rotate",
+  "handoff",
   "case",
 ]) {
   test(
@@ -172,6 +173,25 @@ for (const scenario of [
       }
       const session = db.create("alpha", "build");
       const board = new Board(db, session.id);
+      let rotation: Promise<unknown> | undefined;
+      if (scenario === "handoff") {
+        const claim = Board.prototype.claim;
+        // Another terminal commits an already approved scope change after
+        // claim has validated the assignment, before the first worker starts.
+        t.mock.method(
+          Board.prototype,
+          "claim",
+          function (this: Board, ...args: Parameters<Board["claim"]>) {
+            const jobs = claim.apply(this, args);
+            if (jobs.length)
+              rotation = reg.command(
+                'edit alpha {"readPaths":["bravo"]}',
+                async () => true,
+              );
+            return jobs;
+          },
+        );
+      }
       board.plan(
         roles.map((agent) => ({
           key: agent,
@@ -228,7 +248,15 @@ for (const scenario of [
       });
       const events = db.events(session.id);
       const info = shown.join("\n");
-      if (["case", "outside", "rotate"].includes(scenario)) {
+      if (scenario === "handoff") {
+        assert(rotation);
+        await rotation;
+        assert.deepEqual(reg.get("alpha").readPaths, ["bravo"]);
+        assert.equal(packets.alpha.length, 0, info);
+        assert(!events.some((e) => e.type === "worker.started"));
+        assert.match(info, /roster changed/i);
+        assert.equal(new Board(db, session.id).list()[0].state, "blocked");
+      } else if (["case", "outside", "rotate"].includes(scenario)) {
         assert.equal(packets.alpha.length, 0, info);
         assert.match(
           info,

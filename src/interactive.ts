@@ -252,6 +252,9 @@ export async function interactive(o: Options) {
       writer();
       db.assertResolved();
       let mailError: unknown;
+      // Bind the worker to the same roster that authorized this claim.
+      // A second terminal may edit a role before asynchronous setup resumes.
+      const claimRevision = registry.revision();
       const work = board.claim(
         useTeam === "review" || teamDepth > 1 ? 1 : 3,
         (job) => {
@@ -266,7 +269,7 @@ export async function interactive(o: Options) {
                 address,
                 workerProfileId(job, spec),
                 spec.name,
-                workerPolicy(spec, registry.revision()),
+                workerPolicy(spec, claimRevision),
               );
             } catch (error) {
               mailError ??= error;
@@ -284,7 +287,7 @@ export async function interactive(o: Options) {
           specialist(work[0].agent).mode,
           work.map((j) => j.objective).join("\n"),
           signal,
-          work,
+          { jobs: work, revision: claimRevision },
         );
         signal.throwIfAborted();
         trusted();
@@ -3537,7 +3540,7 @@ export async function interactive(o: Options) {
     role: string,
     text: string,
     signal: AbortSignal,
-    jobs?: Job[],
+    assignments?: { jobs: Job[]; revision: number },
     thread?: Discussion,
     branch?: {
       supervisors: Supervisor[];
@@ -3548,12 +3551,15 @@ export async function interactive(o: Options) {
     trusted();
     writer();
     if (!text) fail("Worker task required");
+    const jobs = assignments?.jobs;
     if (!jobs) assertPrompt(db, s.id, text);
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
     const { boardFailure, dependencies, reportInstructions, WorkerReport } =
       await import("./runtime/worker-report.js");
-    const revisionAtStart = jobs ? registry.revision() : thread?.registryRevision;
+    const revisionAtStart = assignments?.revision ?? thread?.registryRevision;
+    if (assignments && assignments.revision !== registry.revision())
+      fail("Specialist roster changed during delegation", 3);
     const specs = jobs?.map((j) => allocated(branch?.spec ?? specialist(j.agent), j.allocation));
     const supervisors = branch?.supervisors ?? [];
     const parentId = supervisors.at(-1)?.channel.member.id;
@@ -3873,7 +3879,7 @@ export async function interactive(o: Options) {
       supervisor: Supervisor,
     ): ControlTools | undefined {
       const lineage = [...supervisors, supervisor];
-      if (!hierarchical || lineage.length >= teamDepth) return;
+      if (!hierarchical || lineage.length >= teamDepth || !assignments) return;
       const { channel } = supervisor;
       const profile = channel.member.profile;
       const options = consultants(
@@ -3929,7 +3935,7 @@ export async function interactive(o: Options) {
               spec.mode,
               objective,
               childSignal,
-              [lease],
+              { jobs: [lease], revision: assignments.revision },
               undefined,
               {
                 supervisors: lineage,
