@@ -329,25 +329,25 @@
     "Первое событие может не содержать видимый текст"
   ],
   "F264": [
-    "Частично",
-    "Summary.calls, httpAttempts и retries",
-    "providers.ledger.test A08",
-    "Подтверждена дополнительная попытка HTTP 429 с сохранением счётчика",
-    "Оценка по резервам и известным повторам, каталог и потерянные при сбое попытки не учтены"
+    "Полностью",
+    "src/providers/transport.ts request, src/store/attempts.ts httpStats, /stats http",
+    "test/http-accounting.test.ts, test/cost-qa.e2e.ts, docs/http-accounting.md",
+    "Сервер зарегистрировал один GET и три POST. В CLI учтены три логических вызова, четыре попытки, один повтор и отдельный отказ до отправки. Проверены кэш, перезапуск и ответвление.",
+    "Только встроенные адаптеры с включённым журналом. Намерение до аварии без ответа остаётся неподтверждённым."
   ],
   "F265": [
-    "Частично",
-    "markChargeUnknown и Summary.errors",
-    "provider-contracts.test G08",
-    "Группа M содержит один вызов с completed=false",
-    "Потерянный до записи результата вызов учитывается как pending без диагноза"
+    "Полностью",
+    "src/providers/transport.ts request, src/store/attempts.ts httpStats, Store.markChargeUnknown",
+    "test/cost-qa.e2e.ts, docs/http-accounting.md",
+    "После рестарта распознаны 401, 429, 503, тайм-аут, обрыв SSE. Для отказа 401 нет удержания, неопределённые исходы сохранили по 100000 микроденежных единиц.",
+    "При остановке процесса до записи исхода причина может быть неизвестна."
   ],
   "F266": [
-    "Частично",
-    "transport.request, protocol.generate и Summary.retries",
-    "providers.ledger.test A08",
-    "Повтор после 429 попал в usage и данные пробы",
-    "Нет полного журнала отдельных HTTP-попыток"
+    "Полностью",
+    "src/providers/transport.ts request, src/store/attempts.ts httpStats",
+    "test/http-accounting.test.ts, test/cost-qa.e2e.ts, test/retry-budget.test.ts",
+    "Сверены 429, Retry-After 1 с, временные отметки, стоимость 0 и 45 микроединиц. При истечении времени или изменении бюджета следующая отправка блокируется.",
+    "Оценки по тарифу, без доступа к счёту поставщика."
   ],
   "F267": [
     "Частично",
@@ -359,8 +359,8 @@
   "F268": [
     "Требует проверки",
     "interactive /limits явно показывает unknown",
-    "Статическая сверка lastLimits",
-    "Проверена телеметрия тестового сервера без доступа к кабинету",
+    "test/cost-qa.e2e.ts, test/provider-contracts.test.ts",
+    "В /limits после перезапуска при наличии известного резерва и тестовых заголовков баланс явно неизвестен. Доступ к кабинету не подтверждён.",
     "Денежный баланс провайдера не запрашивался"
   ],
   "F269": [

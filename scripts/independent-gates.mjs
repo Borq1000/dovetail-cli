@@ -46,6 +46,8 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "G03 an inconclusive rerun",
+    "G03 a reconciled operation",
     "F245 F247 interruption follows",
     "F247 goal stop typed",
     "G03 an edited incidental artifact",
@@ -64,6 +66,8 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "F149 live denial",
+    "F149 the interactive steer",
     "F008 loopback coordinator",
     "N06 mail superseding an approved worker",
     "G04 account rotation fences",
@@ -97,6 +101,9 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "F264 F266 catalogue",
+    "F265 per-model refusal",
+    "I02 a loopback model replacing",
     "F015 forecast accounts",
     "F015 strict forecast requires",
     "N08 smaller recipient",
@@ -124,6 +131,8 @@ const mandatory = {
     "G10 ordered patch tracks",
   ],
   G11: [
+    "F125 exported PNG matches",
+    "F125 replacement home",
     "N10 two-file repair",
     "N09 SDK resource-only",
     "F132 isolated Chrome retains",
@@ -136,6 +145,9 @@ const mandatory = {
 };
 const suites = [
   "access",
+  "browser-screenshot",
+  "http-accounting",
+  "hook-ingress",
   "strategy",
   "goal-control",
   "worker-report",
