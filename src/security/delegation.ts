@@ -56,7 +56,8 @@ export function scopedFiles(
   rules: FileRules,
   paths: readonly string[],
 ): FileRules {
-  if (!rules?.length) return [];
+  // Undefined is the owner’s normal file policy. An empty list denies all.
+  // Custom delegation separately requires the issuer to provide explicit rules.
   const result: FileRule[] = [];
   for (const path of paths) {
     for (const operation of ["create_file", "edit_file"] as const) {

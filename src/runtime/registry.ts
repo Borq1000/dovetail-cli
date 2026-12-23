@@ -1,3 +1,4 @@
+import { fileTools } from "../tools/schema.js";
 import { ownsPath } from "./board.js";
 import { sensitive } from "../security/path.js";
 import { workspaceKey } from "../security/workspace.js";
@@ -23,7 +24,7 @@ export type Specialist = {
   maxTokens?: number;
   maxCost?: number;
   criteria?: string[];
-  /** A case-sensitive subtree allowlist for a private read-only snapshot. */
+  /** A case-sensitive subtree allowlist for a private snapshot. */
   readPaths?: string[];
 };
 type Team = { name: string; members: string[] };
@@ -201,7 +202,14 @@ function checkAgent(a: Specialist, config: Config, checkProfile: boolean) {
   if (a.readPaths !== undefined) {
     const paths = a.readPaths;
     if (
-      a.mode === "build" ||
+      (a.mode === "build" &&
+        (!a.tools?.length ||
+          a.tools.some(name =>
+            name !== "test" &&
+            !fileTools.some(t => t.name === name &&
+              (t.effect === "read" ||
+                ["create_file", "copy_file", "write_file", "replace_text", "replace_lines", "apply_patch", "apply_unified_diff"].includes(name)))
+          ))) ||
       a.mcp?.length ||
       a.skills?.length ||
       !Array.isArray(paths) ||
@@ -213,7 +221,7 @@ function checkAgent(a: Specialist, config: Config, checkProfile: boolean) {
       )
     )
       throw Error(
-        "Invalid readPaths. Use exact relative paths with plan or review, without Skills or MCP",
+        "Invalid readPaths. Use relative paths without Skills or MCP. Authors must explicitly list file read, create, edit or test tools",
       );
   }
   for (const [key, limit] of [

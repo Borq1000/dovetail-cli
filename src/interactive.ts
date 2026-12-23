@@ -196,6 +196,15 @@ export async function interactive(o: Options) {
   const workerPolicy = (spec: Specialist, revision?: number) =>
     hash(JSON.stringify([spec, revision]));
   function validateCustomAssignment(job: Assignment) {
+    const author = eligible().find(x => x.name === job.agent);
+    if (author?.mode === "build" && author.readPaths) {
+      // Preserve exact spelling even on Windows. The private snapshot uses
+      // the same rule and the final patch is checked again by compare().
+      if (!job.paths.length || job.paths.some(path =>
+        !ownsPath(author.readPaths!,path) ||
+        !author.readPaths!.some(root => path === root || path.startsWith(root + "/"))))
+        fail("Author assignment outside approved read scope", 3);
+    }
     if (broker.permission !== "custom") return;
     const spec = specialist(job.agent);
     if (!customWorker(c, spec, job.paths) || (job.profile && job.profile !== spec.profile)
@@ -3937,7 +3946,9 @@ export async function interactive(o: Options) {
           child.profiles = c.profiles;
           child.settings = c.settings;
           authorize();
-          c.bindChild(child, custom ? detail!.job.paths : undefined);
+          c.bindChild(child,
+            custom || (mode === "build" && spec?.readPaths)
+              ? detail!.job.paths : undefined);
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
           let workerStatus = "failed";

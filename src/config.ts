@@ -1,3 +1,5 @@
+import { ownsPath } from "./runtime/board.js";
+import { sensitive } from "./security/path.js";
 import { scopedFiles, type CustomWorker } from "./security/delegation.js";
 import { workspaceIdentity, legacyOwner } from "./security/workspace.js";
 import { ProjectDenials } from "./security/denials.js";
@@ -308,7 +310,7 @@ export class Config {
       ancestor = ancestor.lease?.issuer
     )
       if (ancestor === child) fail("Cyclic delegation", 3);
-    if (writeScope?.some(path => !/^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(path)))
+    if (writeScope?.some(path => !ownsPath([path],path) || sensitive(path)))
       fail("Invalid delegated path", 3);
     child.lease = { issuer: this, granted, identity: child.identity(), writeScope: writeScope && [...writeScope] };
   }
