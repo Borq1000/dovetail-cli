@@ -65,3 +65,14 @@ test("F228 a staging file truncated before publication is discarded", (t) => {
   assert.throws(() => publish(text, authorize), /staging file changed/);
   assert.deepEqual(fs.readdirSync(root), []);
 });
+
+test("F228 a same-size modification after flush is never published", (t) => {
+  const { root, publish } = fixture(t);
+  function authorize() {
+    const [stage] = fs.readdirSync(root);
+    if (stage)
+      fs.writeFileSync(join(root, stage), "x".repeat(Buffer.byteLength(text)));
+  }
+  assert.throws(() => publish(text, authorize), /staging file changed/);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
