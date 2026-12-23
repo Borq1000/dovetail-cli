@@ -17,33 +17,54 @@ export async function verify(task, dir, count, shouldFail = false) {
     new AbortController().signal,
     true,
   );
+  return assessRun(task.lang, result, count, shouldFail);
+}
+
+export function assessRun(lang, result, count, shouldFail = false) {
   const detail = result.stdout + "\n" + result.stderr;
   const observed =
-    task.lang === "go"
-      ? [...detail.matchAll(/^--- (?:PASS|FAIL): Test\w+\b/gm)].length
+    lang === "go"
+      ? [...detail.matchAll(/^--- (?:PASS|FAIL): Test\S*\s/gm)].length
       : Number(
           detail.match(
-            task.lang === "py"
-              ? /\bRan (\d+) tests?\b/
-              : /(?:^|\n)[#ℹ ]*tests (\d+)\b/,
+            lang === "py"
+              ? /^Ran (\d+) tests? in [\d.]+s\s*$/m
+              : /^[#ℹ ]*tests (\d+)\s*$/m,
           )?.[1],
         );
-  const assertion = /AssertionError|ERR_ASSERTION|unexpected result/.test(
-    detail,
-  );
+  // Match a framework failure, not a test title or import error that happens
+  // to contain "AssertionError". Go tests can choose their own error message.
+  const assertion =
+    lang === "go"
+      ? /^--- FAIL: Test/m.test(detail) &&
+        /^\s*public_test\.go:\d+:\s+\S/m.test(detail) &&
+        !/^panic:/m.test(detail)
+      : lang === "py"
+        ? /^FAIL: /m.test(detail) && /^AssertionError(?:$|:)/m.test(detail)
+        : /(?:^|\n)\s*(?:AssertionError \[ERR_ASSERTION\]|code: ['"]ERR_ASSERTION['"])/.test(
+            detail,
+          );
   const skipped =
-    /skipped=[1-9]|(?:^|\n)[#ℹ ]*(?:skipped|todo|cancelled) [1-9]|^--- SKIP:/m.test(
+    /(?:skipped|expected failures|unexpected successes)=[1-9]|^[#ℹ ]*(?:skipped|todo|cancelled) [1-9]|^\s*--- SKIP:/m.test(
       detail,
     );
+  const allPassed =
+    lang === "ts"
+      ? Number(detail.match(/^[#ℹ ]*pass (\d+)\s*$/m)?.[1]) === observed
+      : lang === "go"
+        ? !/^--- FAIL:/m.test(detail)
+        : /^OK\s*$/m.test(detail);
   const valid =
     !result.timedOut &&
     !result.cancelled &&
+    !result.truncated &&
     Number.isSafeInteger(observed) &&
+    observed > 0 &&
     (count === undefined || observed === count) &&
     !skipped &&
     (shouldFail
       ? result.code === 1 && assertion
-      : result.code === 0 && !assertion);
+      : result.code === 0 && allPassed && !assertion);
   return {
     valid,
     code: result.code,

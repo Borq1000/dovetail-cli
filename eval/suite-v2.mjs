@@ -1,18 +1,14 @@
 // One invocation runs one task. The harness never runs candidate code on the host.
 import { fileURLToPath } from "node:url";
-import {
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  lstatSync,
-  readdirSync,
-} from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { run, workspace } from "./offline.mjs";
 import { tasks, dogfood } from "./tasks.mjs";
 import { extended } from "./cases-v2.mjs";
+import { grade, compact } from "./candidate.mjs";
 import { verify } from "./check-v2.mjs";
+import { revision } from "../dist/src/evidence.js";
 import { sandboxStatus } from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
 
@@ -61,9 +57,6 @@ const safeEnv = {
   ...(profile.apiKeyEnv ? { [profile.apiKeyEnv]: undefined } : {}),
 };
 const command = task.command.join(" ");
-const visibleCount =
-  task.counts.visible ??
-  task.visible.match(/^(?:test\(|    def test_case_|func TestCase)/gm).length;
 function localCommand(args) {
   const result = run(args, dir, safeEnv);
   if (result.code !== 0)
@@ -80,17 +73,6 @@ function git(...argv) {
     ...argv,
   ]);
 }
-function read(name) {
-  const path = join(dir, name);
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size > 1024 * 1024 || stat.nlink !== 1)
-    throw Error("Unexpected candidate file");
-  return readFileSync(path, "utf8");
-}
-function compact({ diagnostic, ...result }) {
-  return result;
-}
-
 try {
   mkdirSync(home, { mode: 0o700 });
   writeFileSync(
@@ -116,7 +98,8 @@ try {
   const head = git("rev-parse", "HEAD");
   const note = "Local user edit\r\n";
   writeFileSync(join(dir, "notes.txt"), note);
-  const before = await verify(task, dir, visibleCount, true);
+  const baseline = revision(dir);
+  const before = await verify(task, dir, task.counts.visible, true);
   if (!before.valid)
     throw Error("Baseline did not reproduce a real assertion failure");
   localCommand(["node", cli, "trust", "--root", dir]);
@@ -186,104 +169,21 @@ try {
     candidate: false,
   };
   try {
-    const firstFailed = updates.findIndex(
-      (t) => t.check?.command === command && t.check.exitCode > 0,
+    Object.assign(
+      record,
+      await grade({
+        task,
+        dir,
+        parent,
+        git,
+        note,
+        head,
+        baseline,
+        updates,
+        code: result.code,
+        status: final.status,
+      }),
     );
-    const patch = updates.findIndex((t) =>
-      t.paths?.some((p) => Object.hasOwn(task.files, p)),
-    );
-    const lastPassed = updates.findLastIndex(
-      (t) => t.check?.command === command && t.check.exitCode === 0,
-    );
-    const candidateTest = read(task.testFile);
-    // Rebuild the external project from original metadata and source only.
-    // Never copy the test supplied to the model into the private oracle.
-    const external = join(parent, "oracle");
-    mkdirSync(external);
-    const hashes = {};
-    let restricted =
-      read("notes.txt") === note &&
-      git("rev-parse", "HEAD") === head &&
-      !git("diff", "--cached", "--name-only").trim();
-    const changed = [];
-    for (const name of readdirSync(dir)) {
-      if ([".git", "notes.txt", task.testFile].includes(name)) continue;
-      const content = read(name);
-      if (
-        name === "package.json" ||
-        name === "go.mod" ||
-        (task.id === "sql-ledger" && name === "report.py")
-      ) {
-        if (content !== task.files[name]) restricted = false;
-        writeFileSync(join(external, name), task.files[name]);
-      } else if (
-        /\.(py|ts|go|sql)$/.test(name) &&
-        !/^test_|_test\.go$|\.test\.ts$/.test(name)
-      ) {
-        writeFileSync(join(external, name), content);
-      } else restricted = false;
-      hashes[name] = sha(content);
-      if (content !== task.files[name]) changed.push(name);
-    }
-    if (Object.keys(task.files).some((name) => !Object.hasOwn(hashes, name)))
-      restricted = false;
-    if (
-      task.id === "next-filters" &&
-      !["links.ts", "route.ts"].every((n) => changed.includes(n))
-    )
-      restricted = false;
-    const post = await verify(task, dir);
-    const augmented = post.count > visibleCount && post.valid;
-    writeFileSync(join(external, task.testFile), task.external);
-    const hidden = await verify(task, external, task.counts.external);
-    writeFileSync(join(external, task.testFile), task.control);
-    const control = await verify(task, external, task.counts.control);
-    const preserves = candidateTest.startsWith(task.visible.trimEnd());
-    // Execute only the newly added tests against the faulty baseline. They must
-    // independently fail, not merely duplicate a successful control.
-    let discriminates = false;
-    if (preserves && augmented) {
-      const suffix = candidateTest.slice(task.visible.trimEnd().length);
-      const replay = join(parent, "replay");
-      mkdirSync(replay);
-      for (const [name, body] of Object.entries(task.files))
-        writeFileSync(join(replay, name), body);
-      writeFileSync(
-        join(replay, task.testFile),
-        task.control.trimEnd() + suffix,
-      );
-      discriminates = (
-        await verify(
-          task,
-          replay,
-          task.counts.control + post.count - visibleCount,
-          true,
-        )
-      ).valid;
-    }
-    Object.assign(record, {
-      restricted,
-      hashes,
-      changed,
-      augmented,
-      preserves,
-      discriminates,
-      control: compact(control),
-      external: compact(hidden),
-      postCount: post.count,
-    });
-    record.candidate =
-      restricted &&
-      preserves &&
-      augmented &&
-      discriminates &&
-      control.valid &&
-      hidden.valid &&
-      result.code === 0 &&
-      final.status === "completed" &&
-      firstFailed >= 0 &&
-      patch > firstFailed &&
-      lastPassed > patch;
   } catch {
     record.controllerError =
       "Invalid candidate tree or verification infrastructure failure";

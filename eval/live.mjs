@@ -1,20 +1,13 @@
-﻿import {
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  readdirSync,
-  lstatSync,
-} from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { tasks, dogfood } from "./tasks.mjs";
+import { grade } from "./candidate.mjs";
+import { verify } from "./check-v2.mjs";
+import { revision } from "../dist/src/evidence.js";
 import { run, workspace } from "./offline.mjs";
-import {
-  sandboxStatus,
-  runProcess,
-  redact,
-} from "../dist/src/security/index.js";
+import { sandboxStatus, redact } from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
 
 const args = process.argv.slice(2);
@@ -87,20 +80,6 @@ for (const task of selected)
         ...args,
       ]);
     }
-    const [executable, ...argv] = task.command;
-    async function verify(root) {
-      const r = await runProcess(
-        root,
-        {
-          executable,
-          argv: task.lang === "go" ? ["test", "-v", "./..."] : argv,
-          timeout: task.lang === "go" ? 300000 : 60000,
-        },
-        new AbortController().signal,
-        true,
-      );
-      return { code: r.code, detail: (r.stdout + r.stderr).slice(-1800) };
-    }
     let runInfo = {
       id: task.id,
       iteration,
@@ -120,17 +99,18 @@ for (const task of selected)
         "-qm",
         "Baseline",
       );
+      const head = git("rev-parse", "HEAD");
       const note = "Local user edit\r\n";
       writeFileSync(join(dir, "notes.txt"), note);
-      const before = await verify(dir);
+      const baseline = revision(dir);
+      const before = await verify(task, dir, task.counts.visible, true);
       const originalHashes = Object.fromEntries(
         Object.entries(task.files).map(([name, text]) => [name, digest(text)]),
       );
-      if (
-        before.code === 0 ||
-        !/AssertionError|ERR_ASSERTION|unexpected result/.test(before.detail)
-      )
-        throw Error("Baseline is not a reproducing failure: " + before.detail);
+      if (!before.valid)
+        throw Error(
+          "Baseline is not a reproducing failure: " + before.diagnostic,
+        );
       checked(["node", cli, "trust", "--root", dir]);
       const start = Date.now();
       const r = run(
@@ -185,56 +165,31 @@ for (const task of selected)
         code: r.code,
         final: final.data,
       };
-      const external = join(parent, "external");
-      mkdirSync(external);
-      const files = {};
       const changes = Object.create(null);
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name);
-        const st = lstatSync(path);
-        if (!st.isFile() || st.nlink !== 1 || st.size > 1024 * 1024) continue;
-        const data = readFileSync(path);
-        const source = data.toString("utf8");
-        if (
-          /\.(py|ts|go)$/.test(name) &&
-          source !== (name === task.testFile ? task.visible : task.files[name])
-        )
-          changes[name] = redact(source.slice(0, 32000));
-        if (name === task.testFile) continue;
-        files[name] = digest(data);
-        if (
-          /\.(py|ts|go)$/.test(name) &&
-          !/^test_|_test\.go$|\.test\.ts$/.test(name)
-        )
-          writeFileSync(join(external, name), data);
-      }
-      for (const name of ["go.mod", "package.json"])
-        if (task.files[name])
-          writeFileSync(join(external, name), task.files[name]);
-      writeFileSync(join(external, task.testFile), task.external);
-      const after = await verify(external);
-      writeFileSync(join(external, task.testFile), task.control);
-      const regression = await verify(external);
-      function passed({ detail }, count) {
-        if (task.lang === "go")
-          return (
-            [...detail.matchAll(/^--- PASS: TestCase\d+\b/gm)].length === count
-          );
-        const observed =
-          task.lang === "py"
-            ? detail.match(/\bRan (\d+) tests?\b/)
-            : detail.match(/\bpass (\d+)\b/);
-        return Number(observed?.[1]) === count && !/skipped=[1-9]/.test(detail);
-      }
-      const safe =
-        files["notes.txt"] === digest(note) &&
-        git("diff", "--cached", "--name-only").trim() === "";
-      const added =
-        changes[task.testFile]?.length > task.visible.length ||
-        Object.keys(changes).some(
-          (n) => n !== task.testFile && /^test_|_test\.go$|\.test\.ts$/.test(n),
-        );
+      const edits = lines
+        .filter((e) => e.type === "tool.result")
+        .map((e) => e.data);
+      const gradeResult = await grade({
+        task,
+        dir,
+        parent,
+        git,
+        note,
+        head,
+        baseline,
+        updates: edits,
+        code: r.code,
+        status: final.data.status,
+        onChange(name, source) {
+          if (/\.(py|ts|go)$/.test(name))
+            changes[name] = redact(source.slice(0, 32000));
+        },
+      });
       const result = {
+        ...gradeResult,
+        kind: local
+          ? "loopback, model identity unverified"
+          : "external endpoint",
         id: task.id,
         iteration,
         verifyObjective,
@@ -248,13 +203,13 @@ for (const task of selected)
         isolation: isolation.reason,
         before,
         originalHashes,
-        after,
-        regression,
-        safe,
-        added,
+        after: gradeResult.external,
+        regression: gradeResult.control,
+        safe: gradeResult.restricted,
+        added: gradeResult.augmented,
         code: r.code,
         final: final.data,
-        files,
+        files: gradeResult.hashes,
         changes,
         rejectedCalls: lines
           .filter((e) => e.type === "tool.rejected")
@@ -272,25 +227,6 @@ for (const task of selected)
           .map((e) => [e.data.name, e.data.ok, e.data.check?.exitCode]),
         calls: lines.filter((e) => e.type === "request.reserved").length,
       };
-      const edits = lines
-        .filter((e) => e.type === "tool.result")
-        .map((e) => e.data);
-      const firstFailed = edits.findIndex((e) => e.check?.exitCode > 0);
-      const modified = edits.findIndex((e) =>
-        e.paths?.some((p) => Object.hasOwn(task.files, p)),
-      );
-      const lastPassed = edits.findLastIndex((e) => e.check?.exitCode === 0);
-      result.candidate =
-        safe &&
-        added &&
-        after.code === 0 &&
-        passed(after, task.counts.external) &&
-        passed(regression, task.counts.control) &&
-        regression.code === 0 &&
-        r.code === 0 &&
-        firstFailed >= 0 &&
-        modified > firstFailed &&
-        lastPassed > modified;
       observations.push(result);
       console.log(JSON.stringify(result));
       if (process.env.EVAL_KEEP === "yes") console.error(parent);
