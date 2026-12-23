@@ -55,6 +55,7 @@ const pasteOn = "\x1b[?2004h",
 const up = (n: number) => (n ? "\x1b[" + n + "A" : "");
 const down = (n: number) => (n ? "\x1b[" + n + "B" : "");
 const goalInterrupt = /^\/goal\s+(pause|stop)(?:\s+([\s\S]+))?$/;
+const goalView = /^\/(?:background(?:\s+--(?:foreground|status))?|goal\s+status(?:\s+[\da-f-]+)?)$/;
 
 export class Terminal {
   private input: NodeJS.ReadStream;
@@ -845,7 +846,12 @@ export class Terminal {
     // address the current run independently of the selected mail recipient.
     if (
       this.target !== (this.options.target?.() ?? "main") &&
-      !(this.active && goalInterrupt.test(text.trim()))
+      !(
+        this.active &&
+        (goalInterrupt.test(text.trim()) ||
+          (goalView.test(text.trim()) &&
+            this.options.goalTarget?.(this.active.signal)))
+      )
     ) {
       this.syncTarget();
       this.write(

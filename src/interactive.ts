@@ -387,6 +387,7 @@ export async function interactive(o: Options) {
               turn,
             );
             runningGoal.detached = detached;
+            if (!detached) showUnreadReply();
             ui.refresh();
           }
         }
@@ -482,7 +483,14 @@ export async function interactive(o: Options) {
   }
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   let runningGoal:
-    { id: string; signal: AbortSignal; detached?: boolean } | undefined;
+    | { id: string; signal: AbortSignal; detached?: boolean; unreadReply?: string }
+    | undefined;
+  function showUnreadReply() {
+    if (!runningGoal?.unreadReply || runningGoal.signal.aborted || !canRead())
+      return;
+    show(runningGoal.unreadReply);
+    runningGoal.unreadReply = undefined;
+  }
   function checkInput(line: string, busy = false) {
     // Exempt only control commands, never arbitrary arguments or drafts
     // entered while a turn is busy. Idle dispatch preserves leading spaces.
@@ -711,13 +719,19 @@ export async function interactive(o: Options) {
   const assigned = new Map<string, string[]>();
   broker.enableJobs();
   function record(type: string, data: Record<string, unknown>) {
-    if (type === "text.delta") return output.push(String(data.text));
+    if (type === "text.delta")
+      return output.push(String(data.text), !runningGoal?.detached);
     db.append(s.id, type, data, turn);
     if (type === "state.changed") {
       step = data.state + " " + data.step;
       ui.refresh();
     }
-    if (type === "message.assistant") output.finish(String(data.content));
+    if (type === "message.assistant") {
+      // Only a committed response can survive detachment. Earlier replies
+      // remain in /history without keeping a second copy of the full turn.
+      const rest = output.finish(String(data.content), !runningGoal?.detached);
+      if (runningGoal?.detached) runningGoal.unreadReply = rest;
+    }
     if (type === "tool.rejected") output.reject();
     if (type === "tool.result" && !runningGoal?.detached)
       show(
@@ -1331,6 +1345,7 @@ export async function interactive(o: Options) {
         context: [base.text, extra, impact].filter(Boolean).join("\n"),
         channel: team.start("main", s.profile, "main", text, signal),
       });
+      showUnreadReply();
       if (
         mode === "build" &&
         p &&

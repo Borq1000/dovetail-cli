@@ -8,11 +8,14 @@ import {
   mkdirSync,
   rmSync,
   realpathSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Config } from "../src/config.js";
+import { Broker } from "../src/broker.js";
+import { hookCommand } from "../src/extensions/hooks.js";
 import { Store } from "../src/store/index.js";
 import { GoalQueue } from "../src/queue.js";
 import { revision } from "../src/evidence.js";
@@ -112,9 +115,10 @@ test("F245 F247 unrelated commands cannot be interrupted as goals or lose a draf
   await run;
 });
 
-test("F247 goal stop typed before the last worker returns survives a focus change before Enter", async (t) => {
+test("F247 F251 goal controls typed before the last worker returns survive a focus change before Enter", async (t) => {
   const io = Object.assign(new IO(), { isTTY: true });
   let recipient = "all";
+  const controls: string[] = [];
   const terminal = new Terminal({
     input: io as unknown as NodeJS.ReadStream,
     output: io as unknown as NodeJS.WriteStream,
@@ -122,6 +126,10 @@ test("F247 goal stop typed before the last worker returns survives a focus chang
     status: () => ({ model: "lead", mode: "build", step: "wait" }),
     target: () => recipient,
     goalTarget: () => "running",
+    control: (command) => {
+      controls.push(command);
+      return true;
+    },
   });
   t.after(() => terminal.close());
   const run = terminal.run(
@@ -132,6 +140,12 @@ test("F247 goal stop typed before the last worker returns survives a focus chang
   );
   io.enter("launch");
   const signal = terminal["active"]!.signal;
+  for (const command of ["/background", "/background --foreground"]) {
+    io.emit("data", command);
+    recipient = recipient === "all" ? "main" : "all";
+    io.emit("data", "\r");
+  }
+  assert.deepEqual(controls, ["/background", "/background --foreground"]);
   io.emit("data", "/goal stop running");
   recipient = "main";
   io.emit("data", "\r");
@@ -143,6 +157,9 @@ test("F247 goal stop typed before the last worker returns survives a focus chang
 for (const scenario of [
   "approval",
   "background",
+  "background-finish",
+  "background-reattach",
+  "background-stop",
   "implicit",
   "handoff",
   "handoff-abort",
@@ -173,6 +190,25 @@ for (const scenario of [
       rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
     });
     const session = db.create("lead", "build");
+    if (scenario === "background") {
+      writeFileSync(
+        join(home, "hooks.json"),
+        JSON.stringify({
+          version: 1,
+          rules: [
+            {
+              event: "UserPromptSubmit",
+              action: "deny",
+              contains: "F251_PRIVATE",
+            },
+          ],
+        }),
+      );
+      await hookCommand(
+        new Broker(config, db, session.id, async () => true, "ask"),
+        "enable user",
+      );
+    }
     const q = new GoalQueue(db, session.id, () => true);
     const other = q.add("unrelated");
     const item =
@@ -192,6 +228,11 @@ for (const scenario of [
       : "stop";
     const expected = action === "pause" ? "paused" : "cancelled";
     const protocol = "control-" + scenario;
+    const stream = scenario.startsWith("background-");
+    let writeHidden!: () => void;
+    const hidden = new Promise<void>((resolve) => {
+      writeHidden = resolve;
+    });
     const outstanding: AbortSignal[] = [];
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -210,6 +251,17 @@ for (const scenario of [
       },
       async *generate(_req, signal) {
         if (p.model === "lead") lead++;
+        if (stream) {
+          yield { type: "text.delta", text: "VISIBLE_START\n" };
+          await hidden;
+          yield { type: "text.delta", text: "HIDDEN_LINE\nHIDDEN_" };
+          outstanding.push(signal);
+          await gate;
+          yield { type: "text.delta", text: "END" };
+          yield { type: "usage", usage: { input: 80, output: 10 } };
+          yield { type: "completed" };
+          return;
+        }
         if (scenario === "write") {
           yield {
             type: "tool.complete",
@@ -310,6 +362,34 @@ for (const scenario of [
           target = q.active()!.id;
           if (scenario !== "approval") {
             io.enter("workspace");
+            if (stream) {
+              await io.until(() => io.output.includes("VISIBLE_START"));
+              io.enter("/background");
+              writeHidden();
+              await io.until(() => outstanding.length === 1);
+              io.enter("/background --status");
+              assert.doesNotMatch(io.output, /HIDDEN_/);
+              if (scenario === "background-reattach") {
+                io.enter("/background --foreground");
+                io.enter("/background --foreground");
+              } else if (scenario === "background-stop") {
+                io.enter("/goal stop " + target);
+                assert.equal(this["active"]!.signal.reason, "stop");
+              }
+              release();
+              await io.until(() => !this["active"]);
+              if (scenario === "background-stop") {
+                assert.doesNotMatch(io.output, /HIDDEN_/);
+                return;
+              }
+              for (const token of [
+                "VISIBLE_START",
+                "HIDDEN_LINE",
+                "HIDDEN_END",
+              ])
+                assert.equal(io.output.split(token).length, 2, token);
+              return;
+            }
             if (parallel) {
               await io.until(() => !!this["pending"]);
               io.enter("y");
@@ -324,6 +404,18 @@ for (const scenario of [
             io.enter("/background");
             assert.match(io.output, /"detached": true/);
             assert.ok(this["options"].status().background?.includes(target));
+            for (const prefix of [
+              "/tasks add ",
+              "/todo add ",
+              "/background ",
+            ]) {
+              io.enter(prefix + "F251_PRIVATE");
+            }
+            assert.equal(q.list().length, 2);
+            assert.doesNotMatch(
+              this["history"].join("\n") + db.export(session.id),
+              /F251_PRIVATE/,
+            );
             io.enter("/tasks add Check the docs independently");
             assert.equal(
               q
@@ -488,6 +580,7 @@ for (const scenario of [
             } else assert.equal(db.currentGoal(session.id), undefined);
           }
         } finally {
+          writeHidden();
           release();
           this.close();
           await running;
@@ -506,6 +599,22 @@ for (const scenario of [
     db = new Store(root, home);
     db.resume(session.id);
     const restored = new GoalQueue(db, session.id, () => true).list();
+    if (stream) {
+      assert.equal(lead, 1);
+      const cancelled = scenario === "background-stop";
+      assert.equal(
+        restored.find((t) => t.id === target)?.state,
+        cancelled ? "cancelled" : "awaiting_confirmation",
+      );
+      assert.deepEqual(
+        db
+          .events(session.id)
+          .filter((e) => e.type === "message.assistant")
+          .map((e) => e.data.content),
+        cancelled ? [] : ["VISIBLE_START\nHIDDEN_LINE\nHIDDEN_END"],
+      );
+      return;
+    }
     if (scenario === "handoff-failure") {
       assert.equal(
         db.currentGoal(session.id)?.doneEvidence[0].command,

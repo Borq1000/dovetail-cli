@@ -1,4 +1,4 @@
-"""F245/F247. Windows pywinpty, built CLI and a loopback-only gated provider."""
+"""F245/F247/F251. Windows pywinpty, built CLI and a loopback-only gated provider."""
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -48,17 +48,26 @@ def visit(root, env, *args):
 
     def wait(value):
         nonlocal output
+        deadline = time.monotonic() + 15
         try:
             while value not in output:
-                output += proc.read(8192)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("terminal still repainting")
+                proc.fileobj.settimeout(remaining)
+                chunk = proc.read(8192)
+                if not chunk:
+                    raise EOFError("terminal closed")
+                output += chunk
         except Exception as exc:
             raise TimeoutError(ascii((value, output[-600:]))) from exc
         output = output[output.index(value) + len(value):]
 
-    def enter(line):
+    def enter(line, prompt="› "):
         proc.write(line)
-        # A previous status or completion hint may mention the command.
-        wait(("› " if line == "/continue" else "") + line)
+        # Match the editor row, never a menu entry, help text or approval label.
+        # Sending Enter before the echo can turn the input into a multiline paste.
+        wait(prompt + line + "\r")
         proc.write("\r")
 
     try:
@@ -109,10 +118,10 @@ def exercise(folder, server):
         target = snapshots()[0]["id"]
         enter("/tasks start " + target)
         wait("y один запрос")
-        enter("/goal stop wrong")
+        enter("/goal stop wrong", "? ")
         wait("Нет такой активной цели")
         assert snapshots()[-1]["state"] == "active"
-        enter("/goal pause " + target)
+        enter("/goal pause " + target, "? ")
         wait('"state": "paused"')
         assert not started.is_set()
 
@@ -121,18 +130,18 @@ def exercise(folder, server):
         wait('"state": "paused"')
         enter("/goal resume " + target)
         wait("y один запрос")
-        enter("y")
+        enter("y", "? ")
         assert started.wait(12)
-        enter("/background")
+        enter("/background", "… ")
         wait('"runningGoal": "' + target + '"')
         wait('"detached": true')
-        enter("/goal status " + target)
+        enter("/goal status " + target, "… ")
         wait('"background": true')
-        enter("/background --foreground")
+        enter("/background --foreground", "… ")
         wait('"detached": false')
-        enter("/background")
+        enter("/background", "… ")
         wait('"detached": true')
-        enter("/goal stop " + target)
+        enter("/goal stop " + target, "… ")
         wait('"requested": "stop"')
         assert snapshots()[-1]["state"] == "cancelled"
         release.set()

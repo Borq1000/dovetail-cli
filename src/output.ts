@@ -6,8 +6,11 @@ export class Transcript {
     private clean: (text: string) => string,
     private print: (text: string) => void,
   ) {}
-  push(delta: string) {
+  push(delta: string, live = true) {
     this.text += delta;
+    // Keep the entire stream for redaction across mode changes. Hidden
+    // lines must never advance the visible cursor.
+    if (!live) return;
     const end = this.text.lastIndexOf("\n") + 1;
     if (!end || this.text.includes("-----BEGIN")) return;
     // Only release a complete prefix, never a partial line from a secret.
@@ -17,10 +20,11 @@ export class Transcript {
       this.sent = safe.length;
     }
   }
-  finish(content: string) {
+  finish(content: string, live = true) {
     const rest = this.clean(content).slice(this.sent);
-    if (rest) this.print(rest);
+    if (rest && live) this.print(rest);
     this.reset();
+    return rest;
   }
   reject() {
     this.reset();
