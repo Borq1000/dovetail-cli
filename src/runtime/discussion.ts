@@ -1,3 +1,4 @@
+import { allocated, type Allocation } from "./allocation.js";
 import type { Store } from "../store/index.js";
 import type { AgentRegistry, Specialist } from "./registry.js";
 import type { Job } from "./board.js";
@@ -13,6 +14,7 @@ type Receipt = {
   specialist?: string;
   registryRevision?: number;
   recipient: string;
+  allocation?: Allocation;
   taskId: string;
   teamId: string;
   objective: string;
@@ -46,7 +48,7 @@ export function bindDiscussion(
   session: string,
   c: Config,
   member: { id: string; attempt: string; profile: string; role: string },
-  task: { objective: string; teamId: string; taskId: string },
+  task: { objective: string; teamId: string; taskId: string; allocation?: Allocation },
   spec?: Specialist,
   previous?: Discussion,
   registryRevision?: number,
@@ -81,7 +83,7 @@ export function validateDiscussion(
   receipt: Receipt,
 ) {
   const spec = receipt.specialist
-    ? registry.get(receipt.specialist)
+    ? allocated(registry.get(receipt.specialist), receipt.allocation)
     : undefined;
   if (
     (spec && receipt.registryRevision !== registry.revision()) ||

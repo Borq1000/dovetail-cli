@@ -30,11 +30,17 @@ test("F003 a coordinator returns a finding to its owner and reruns only the depe
   runCoordinator(t, false, true));
 test("F006 F138 F142 named skill follows only the designated saved specialist, then assignment off takes effect", (t) =>
   runCoordinator(t, false, false, true));
+for (const budget of ["tokens", "money"] as const)
+  test(
+    "N02 coordinator allocation blocks one worker before dispatch: " + budget,
+    (t) => runCoordinator(t, false, false, false, budget),
+  );
 async function runCoordinator(
   t: test.TestContext,
   interrupt: boolean,
   rework = false,
   specialists = false,
+  budget?: "tokens" | "money",
 ) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-board-")));
   const home = join(temp, "private"),
@@ -143,13 +149,15 @@ async function runCoordinator(
       "Detect cyclic imports. ASSIGNED_SKILL_9231",
     );
   }
-  const protocol = specialists
-    ? "coordinator-skills-fixture"
-    : interrupt
-      ? "coordinator-fence-fixture"
-      : rework
-        ? "coordinator-rework-fixture"
-        : "coordinator-fixture";
+  const protocol = budget
+    ? "allocation-test-" + budget
+    : specialists
+      ? "coordinator-skills-fixture"
+      : interrupt
+        ? "coordinator-fence-fixture"
+        : rework
+          ? "coordinator-rework-fixture"
+          : "coordinator-fixture";
   let reviewer = 0;
   let revision = 0;
   const beforeRetry: string[] = [];
@@ -184,6 +192,14 @@ async function runCoordinator(
                     paths: [],
                     after: [],
                     profile: "left",
+                    ...(budget
+                      ? {
+                          allocation:
+                            budget === "tokens"
+                              ? { maxTokens: 1 }
+                              : { maxCost: 0 },
+                        }
+                      : {}),
                   },
                   {
                     key: "b",
@@ -339,6 +355,25 @@ async function runCoordinator(
   });
   const reports = new Board(db, session.id).list();
   assert.equal(reports.length, 3, shown.join("\n").slice(-1800));
+  if (budget) {
+    const [left, right, review] = reports;
+    const limits = budget === "tokens" ? { maxTokens: 1 } : { maxCost: 0 };
+    assert.deepEqual(left.allocation, limits);
+    assert.deepEqual(
+      [left.state, right.state, review.state],
+      ["blocked", "reported", "waiting"],
+      JSON.stringify(reports),
+    );
+    assert.equal(children.length, 1);
+    assert.match(children[0], /Review stability/);
+    const charges = db.charges(session.id);
+    assert.ok(!charges.some((r) => r.meta.agentId === left.board + "-a"));
+    assert.ok(charges.some((r) => r.meta.agentId === right.board + "-b"));
+    const board = new Board(db, session.id);
+    board.retry("a", "researcher", "Recheck independently");
+    assert.deepEqual(new Board(db, session.id).list()[0].allocation, limits);
+    return;
+  }
   if (interrupt) {
     assert.equal(children.length, 0);
     assert.equal(overlap, 0);
@@ -352,12 +387,15 @@ async function runCoordinator(
   );
   assert.equal(overlap, 2);
   if (specialists) {
+    const first = payloads.find((p) => p.model === "lead")!.request;
+    assert.match(first, /tracer=plan\*, checker=plan\*, reviewer=review/);
+    assert.doesNotMatch(first, /TRACER_ONLY_421|CHECKER_ONLY_151/);
     assert.equal(children.length, 6, shown.join("\n").slice(-1800));
     const left = payloads.filter((p) => p.model === "left");
     const right = payloads.filter((p) => p.model === "right");
     assert.equal(left.length, 2);
     assert.equal(right.length, 2);
-    assert.doesNotMatch(JSON.stringify(payloads),/DEFAULT_SKILL_7736/);
+    assert.doesNotMatch(JSON.stringify(payloads), /DEFAULT_SKILL_7736/);
     for (const request of [...left, ...right]) {
       assert.deepEqual(
         JSON.parse(request.request).tools.map((x: { name: string }) => x.name),

@@ -1,4 +1,5 @@
 import { observeHttp, httpStats } from "./store/attempts.js";
+import { allocated } from "./runtime/allocation.js";
 import { assessStrategy, forecastRequest } from "./runtime/strategy.js";
 import { fileDecision } from "./security/file-rules.js";
 import { normalize } from "./tools/files.js";
@@ -202,7 +203,7 @@ export async function interactive(o: Options) {
       const work = board.claim(
         useTeam === "review" || teamDepth > 1 ? 1 : 3,
         (job) => {
-          const spec = specialist(job.agent);
+          const spec = allocated(specialist(job.agent), job.allocation);
           const address = job.board + "-" + job.key;
           // A recovered mailbox mismatch must not spend an attempt or
           // block an independent assignment. Check again at actual start.
@@ -1354,14 +1355,14 @@ export async function interactive(o: Options) {
       const scope =
         !!p && capabilities(p).tools !== "no" &&
         mode !== "ask" && canRead() && broker.permission !== "custom";
-      const namesFor = (policy: Strategy) =>
+      const rolesFor = (policy: Strategy) =>
         scope && policy !== "single"
           ? eligible().filter((x) =>
             policy === "review"
               ? x.mode === "review"
               : x.mode !== "build" ||
                 (mode === "build" && broker.permission === "workspace"),
-          ).map((x) => x.name)
+          )
           : [];
       const resources = {
         room: Math.min(base.capacity.remainingInput,
@@ -1373,10 +1374,17 @@ export async function interactive(o: Options) {
       };
       const initial = assessStrategy(text,resources);
       const strategy = useTeam === "auto" ? initial.arrangement : useTeam;
-      const candidates = namesFor(strategy);
+      const rosterRoles = rolesFor(strategy);
+      const candidates = rosterRoles.map((x) => x.name);
       const controls = candidates.length
-          ? coordinator(board, candidates, strategy, (sig) => schedule(sig, strategy === "review"))
-          : undefined;
+        ? coordinator(
+            board,
+            candidates,
+            strategy,
+            (sig) => schedule(sig, strategy === "review"),
+            rosterRoles,
+          )
+        : undefined;
       const assessment = assessStrategy(text,{
         ...resources,coordinationBytes:controls?estimate(JSON.stringify(controls.tools)):0,
       });
@@ -3137,7 +3145,7 @@ export async function interactive(o: Options) {
     const { boardFailure, dependencies, reportInstructions, WorkerReport } =
       await import("./runtime/worker-report.js");
     const revisionAtStart = jobs ? registry.revision() : thread?.registryRevision;
-    const specs = jobs?.map((j) => branch?.spec ?? specialist(j.agent));
+    const specs = jobs?.map((j) => allocated(branch?.spec ?? specialist(j.agent), j.allocation));
     const supervisors = branch?.supervisors ?? [];
     const parentId = supervisors.at(-1)?.channel.member.id;
     const details = jobs?.map((job, i) => {
@@ -3241,6 +3249,7 @@ export async function interactive(o: Options) {
     const recipients = profiles.map((id) => ({
       id,
       model: c.profile(id)?.model,
+      currency: c.profile(id)?.tariff?.currency,
       url: c.profile(id)?.baseURL,
     }));
     if (
@@ -3646,6 +3655,7 @@ export async function interactive(o: Options) {
                   channel.member,
                   {
                     ...attribution,
+                    allocation: detail?.job.allocation ?? thread?.allocation,
                     objective:
                       thread?.objective ?? detail?.job.objective ?? text,
                   },

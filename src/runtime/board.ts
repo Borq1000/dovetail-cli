@@ -1,3 +1,4 @@
+import { allocationSchema, checkAllocation, type Allocation } from "./allocation.js";
 import { assessStrategy } from "./strategy.js";
 import { randomUUID } from "node:crypto";
 import { MAX_DEPTH } from "./hierarchy.js";
@@ -16,6 +17,7 @@ export interface Assignment {
   after: string[];
   paths: string[];
   profile?: string;
+  allocation?: Allocation;
 }
 export type Report = {
   ok: boolean;
@@ -102,6 +104,7 @@ function validate(entries: Assignment[]) {
   const ids = new Map<string, Assignment>(),
     seen = new Set<string>();
   for (const e of entries) {
+    if (e.allocation !== undefined) checkAllocation(e.allocation);
     if (!/^[a-zA-Z][\w-]{0,40}$/.test(e.key) || ids.has(e.key))
       throw Error("Duplicate or invalid task ID");
     if (
@@ -185,6 +188,7 @@ export class Board {
         key: e.key,
         agent: e.agent,
         profile: e.profile,
+        ...(e.allocation && { allocation: { ...e.allocation } }),
         objective: e.objective,
         after: e.after,
         paths: [...e.paths],
@@ -434,6 +438,7 @@ export function coordinator(
   roles: string[],
   policy: Strategy,
   dispatch: (signal: AbortSignal) => Promise<void>,
+  roster: readonly { name: string; mode: "plan" | "review" | "build"; profile?: string }[] = [],
 ): ControlTools {
   const allowed = new Set(roles);
   const scope = (jobs: Assignment[]) => {
@@ -444,7 +449,19 @@ export function coordinator(
     )
       throw Error("Assignment outside approved roster or strategy");
   };
-  const agent = { ...word, enum: roles };
+  // Only names already visible in the enum, mode and a fixed-route bit.
+  // Never publish private prompts, descriptions, budgets or account IDs.
+  const routes = roster
+    .filter((r) => allowed.has(r.name))
+    .map((r) => r.name + "=" + r.mode + (r.profile ? "*" : ""));
+  const agent = {
+    ...word,
+    enum: roles,
+    ...(routes.length && {
+      description:
+        "Only build can write. * means omit profile. " + routes.join(", "),
+    }),
+  };
   const plan = commandTool(
     "team_plan",
     "Assign distinct independent steps for this objective, then call team_run. Declare exact writable paths for each author. Use a reviewer for independent checks. No implicit root changes. Strategy: " +
@@ -463,6 +480,7 @@ export function coordinator(
             paths: list,
             after: list,
             profile: word,
+            allocation: allocationSchema,
           },
           required: ["key", "agent", "objective", "paths", "after"],
           additionalProperties: false,
