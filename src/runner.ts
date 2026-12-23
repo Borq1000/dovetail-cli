@@ -373,8 +373,9 @@ async function runInner(o: Run) {
         { quota: o.quota, ancestors: o.ancestors, completion },
       );
       beforeDispatch(clean, () => {
-        verifyInput(clean);
         db.assertDispatch(id, reservation);
+        // SQLite may have waited for a prior batch. Recheck the live grant last.
+        verifyInput(clean);
       });
       try {
         emit("request.reserved", { recipient, stepId, size });

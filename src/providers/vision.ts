@@ -152,19 +152,22 @@ export async function askImage(
   ].join("\n");
   fireHook(db, id, "UserPromptSubmit", { prompt: question });
   if (!(await b.approve(preview))) fail("Image transmission declined", 3);
-  signal.throwIfAborted();
-  allowed(c, b, s);
-  if (
-    generation !== c.trustVersion ||
-    b.permission !== permission ||
-    s.profile !== profile ||
-    JSON.stringify(c.profile(profile)) !== JSON.stringify(p) ||
-    contract !== JSON.stringify(capabilities(p)) ||
-    identity !== scope(p) ||
-    c.clean(question) !== question
-  )
-    fail("Image permission, profile or recipient changed during review", 3);
-  file?.verify();
+  const verifyApproval = () => {
+    signal.throwIfAborted();
+    allowed(c, b, s);
+    if (
+      generation !== c.trustVersion ||
+      b.permission !== permission ||
+      s.profile !== profile ||
+      JSON.stringify(c.profile(profile)) !== JSON.stringify(p) ||
+      contract !== JSON.stringify(capabilities(p)) ||
+      identity !== scope(p) ||
+      c.clean(question) !== question
+    )
+      fail("Image permission, profile or recipient changed during review", 3);
+    file?.verify();
+  };
+  verifyApproval();
   bindCredential(c.credentialHome, p);
   const key = db.reserve(id, profile, estimate, p.tariff, budget, {
     role: "vision",
@@ -175,7 +178,10 @@ export async function askImage(
     protocol: p.protocol,
     baseURL: p.baseURL,
   });
-  beforeDispatch(request, () => db.assertDispatch(id, key));
+  beforeDispatch(request, () => {
+    db.assertDispatch(id, key);
+    verifyApproval();
+  });
   const start = performance.now();
   let answer = "",
     usage: Usage | undefined,

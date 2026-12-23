@@ -272,6 +272,19 @@ test("F094 denied egress, revoked trust generation, profile change, unsupported 
   assert.equal(requests.length, 0);
   assert.equal(db.charges(s.id).length, 0);
 });
+test("F094 a trust rotation during the dispatch check blocks image transmission", async (t) => {
+  const { c, s, ask, db, requests } = await fixture(t);
+  const dispatch = db.assertDispatch.bind(db);
+  db.assertDispatch = (session, key) => {
+    dispatch(session, key);
+    c.trust(false);
+    c.trust(true);
+  };
+  await assert.rejects(ask(), /permission changed/i);
+  assert.equal(requests.length, 0);
+  assert.equal(db.usage(s.id).pending, 0);
+  assert.equal(db.usage(s.id).byCurrency.USD.spentMicros, 0);
+});
 test("F094 provider refusal releases reservation, malformed reply leaves hold", async (t) => {
   const { c, s, p, ask, db } = await fixture(t);
   c.save("test", { ...p, model: "denied" });

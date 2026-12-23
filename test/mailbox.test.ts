@@ -191,7 +191,7 @@ test("G04 recovered specialist mail needs the exact policy even if role and prof
   assert.deepEqual(new Team(db, id).inbox(), []);
 });
 
-for (const stage of ["reserved", "responding", "disconnecting"]) {
+for (const stage of ["reserved", "dispatching", "responding", "disconnecting"]) {
   test(
     "G04 revocation while " +
       stage +
@@ -212,6 +212,14 @@ for (const stage of ["reserved", "responding", "disconnecting"]) {
         config.trust(false);
         config.trust(true);
       };
+      if (stage === "dispatching") {
+        // A revocation by another writer can land during the display fence.
+        const dispatch = db.assertDispatch.bind(db);
+        db.assertDispatch = (session, key) => {
+          dispatch(session, key);
+          revoke();
+        };
+      }
       const packets: string[] = [];
       const server = createServer(async (req, res) => {
         let raw = "";
@@ -282,12 +290,12 @@ for (const stage of ["reserved", "responding", "disconnecting"]) {
         },
       });
       assert.notEqual(result.code, 0);
-      const sent = stage !== "reserved";
+      const sent = stage === "responding" || stage === "disconnecting";
       assert.equal(packets.length, sent ? 1 : 0);
       if (sent) assert.match(packets[0], /PRIVATE_MAIL/);
       assert.equal(
         new Team(db, id).inbox()[0]?.state,
-        sent ? "dispatched" : "delivered",
+        stage === "reserved" ? "delivered" : "dispatched",
       );
       if (stage === "disconnecting") {
         assert.equal(db.usage(id).pending, 1);
