@@ -1,0 +1,163 @@
+{
+  "F229": [
+    "Полностью",
+    "src/interactive.ts dispatch и startQueued, src/queue.ts GoalQueue.add и list",
+    "scripts/goal-check.mjs, test/queue.test.ts, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Длинная цель из 120 повторов сохранена дословно после trim. Редакция и ограничения остались доступны после двух открытий базы.",
+    "Проверено в пределах доступного размера ввода и одной сессии. Сохранение не гарантирует, что произвольный текст поместится в запрос."
+  ],
+  "F230": [
+    "Частично",
+    "src/runtime/board.ts strategy, src/interactive.ts task, src/core/index.ts runAgent",
+    "test/board.test.ts, scripts/goal-check.mjs",
+    "Эвристика учитывает окно, средства, модули, пути и риск. Проба показала единый трёхшаговый план для разных целей.",
+    "Решение single, review или team управляет доступными возможностями. Состав и качество плана зависят от модели."
+  ],
+  "F231": [
+    "Частично",
+    "src/runtime/board.ts coordinator и Board.plan, src/interactive.ts schedule",
+    "test/board.test.ts, test/orchestration.e2e.ts",
+    "Проверены отклонение циклов и дублей, два одновременных задания и зависимый обзор.",
+    "Разбиение предложил управляемый адаптер. Автономное разбиение незнакомой долгосрочной цели реальной моделью не доказано."
+  ],
+  "F232": [
+    "Частично",
+    "src/interactive.ts task, eligible и schedule, src/runtime/board.ts coordinator",
+    "test/orchestration.e2e.ts, test/board.test.ts",
+    "С включённым /team team получены три отчёта за шесть вызовов. Рабочим не передавались управляющие инструменты.",
+    "Проверяли планирование с заданными специалистами. Выбор состава и запуск после восстановления /goal без участия пользователя не проверены."
+  ],
+  "F233": [
+    "Частично",
+    "src/queue.ts GoalQueue.finish и list, src/core/index.ts runAgent, src/runtime/board.ts Board.report",
+    "test/queue.test.ts, test/obligations.test.ts, scripts/goal-check.mjs",
+    "Чужой зелёный тест оставил цель на паузе. Изменение проверенной версии перевело выполненную задачу в stale.",
+    "Завершение заданий на доске само по себе не доказывает покрытие общей цели. Полнота критериев зависит от постановки."
+  ],
+  "F234": [
+    "Частично",
+    "src/obligations.ts criteria и evaluate, src/queue.ts GoalQueue.approve",
+    "test/obligations.test.ts, test/core.test.ts, scripts/goal-check.mjs",
+    "Проверены точный файл, обязательные команды, совокупность условий, ручное согласие и изменение ревизии. Один smoke не закрыл произвольную цель.",
+    "Автоматический разбор точного артефакта узок. Смысловую связь произвольной команды с задачей детерминированно не доказывает."
+  ],
+  "F235": [
+    "Частично",
+    "src/core/index.ts runAgent, карта goal.failures и lastRead",
+    "test/core.test.ts Two identical failures, scripts/goal-check.mjs",
+    "Повтор ошибки вызвал требование изменить способ работы. Третий одинаковый сбой остановил попытку. Доказательства проверяются отдельно.",
+    "Нет общего критерия отсутствия прогресса для разных команд с эквивалентным результатом. Повтор счётчика через реальный аварийный рестарт не подтверждён."
+  ],
+  "F236": [
+    "Поверхностно",
+    "src/core/index.ts runAgent, src/runtime/board.ts Board.retry",
+    "test/core.test.ts Two identical failures, test/board.test.ts",
+    "Ядро меняет инструкцию после двух совпадающих ошибок и ограничивает повтор. Есть механизм переназначения.",
+    "Самостоятельная смена метода или исполнителя с измеримым улучшением после неудачи не показана."
+  ],
+  "F237": [
+    "Частично",
+    "src/core/index.ts runAgent, src/obligations.ts evaluate",
+    "test/core.test.ts A02 и A19, test/obligations.test.ts",
+    "Встроенная задача прошла через падение, правку, успешную проверку и идемпотентный повтор. Критерий regression требует исходного сбоя.",
+    "Произвольные серии экспериментов с сопоставлением вариантов, стоимости и итогов при перезапуске не демонстрировались."
+  ],
+  "F238": [
+    "Частично",
+    "src/core/index.ts runAgent, src/obligations.ts evaluate, src/queue.ts GoalQueue.finish",
+    "test/core.test.ts A19, test/obligations.test.ts, test/live.e2e.ts",
+    "Отсутствующая, упавшая, устаревшая или чужая проверка не дала успешный статус в отрицательных пробах.",
+    "В ed44c70 контрольный scripts/live.mjs не подтвердил успех исправления при check_rates 1 → 0. Одного имени команды после усиления проверки недостаточно."
+  ],
+  "F239": [
+    "Частично",
+    "src/core/index.ts runAgent, src/core/context.ts compactTurn, src/store/index.ts Store",
+    "test/continuity.test.ts, test/stale.test.ts, scripts/goal-check.mjs",
+    "Шесть сжатий и переоткрытий сохранили решения. После ручного compact и переоткрытия /continue сохранил ID и отфильтровал старую проверку.",
+    "Не доказано сквозное завершение длинной /goal после серии автоматических сжатий с несколькими исполнителями."
+  ],
+  "F240": [
+    "Частично",
+    "src/queue.ts GoalQueue.list и previous, src/interactive.ts startQueued, src/store/index.ts Store.resume",
+    "test/queue.test.ts, test/store.test.ts A14, scripts/goal-check.mjs",
+    "При повторном открытии базы вернулись ID, условия, приоритет и пауза. При аварии после эффекта повтор блокируется.",
+    "Сохранённые события не восстанавливают работающий процесс модели или незавершённое внешнее действие."
+  ],
+  "F241": [
+    "Частично",
+    "src/interactive.ts startQueued и dispatch, src/queue.ts GoalQueue.previous, src/store/index.ts Store.resume",
+    "test/commands.e2e.ts, test/queue.test.ts, scripts/goal-check.mjs",
+    "При /continue после compact и рестарта сохранён ID. Старое доказательство помечено stale, новое учтено, финальный статус blocked.",
+    "Требуется явный запуск продолжения, сверка неоднозначных операций и при необходимости повторный допуск. Не испытан полный рестарт команды."
+  ],
+  "F242": [
+    "Полностью",
+    "src/interactive.ts dispatch и startQueued, src/queue.ts GoalQueue.add",
+    "scripts/goal-check.mjs, test/handoff.e2e.ts, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Проверены черновик при отказе, явный запуск, требования и ограничения. Отказ не сменил режим прав. Статус не стал успешным при отсутствии файла.",
+    "Это оценка команды постановки цели. Качество автономной работы оценено отдельно."
+  ],
+  "F243": [
+    "Полностью",
+    "src/interactive.ts dispatch, src/queue.ts GoalQueue.list, src/obligations.ts criteria",
+    "scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
+    "По ID до и после нового подключения к БД получены ожидаемые статус paused и обновлённые условия.",
+    "Срез по запросу в текущей сессии. Показ непрерывного прогресса исполнителей оценивается отдельно."
+  ],
+  "F244": [
+    "Полностью",
+    "src/interactive.ts dispatch, src/queue.ts GoalQueue.edit",
+    "scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Отклонённая правка не создала задачу, одобренная заменила текст, ограничения и критерии с сохранением ID при рестарте.",
+    "Для работающей задачи сначала требуется пауза."
+  ],
+  "F245": [
+    "Частично",
+    "src/tui/index.ts Terminal.execute, src/interactive.ts dispatch и startQueued, src/queue.ts GoalQueue.command",
+    "scripts/goal-check.mjs, test/tui.test.ts, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Пауза по идентификатору подтверждена в /goal status после переоткрытия. Команда не превратилась в новую цель.",
+    "Проверка активной команды при параллельных запросах разрешений и прерывании внешнего действия не выполнена."
+  ],
+  "F246": [
+    "Частично",
+    "src/interactive.ts startQueued, src/queue.ts GoalQueue.previous и finish",
+    "scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
+    "После паузы и нового открытия базы /goal resume по ID вызвал адаптер один раз, сохранил идентификатор и не засчитал недоказанный результат.",
+    "Восстановление активных дочерних процессов и неподтверждённых внешних действий не демонстрировалось."
+  ],
+  "F247": [
+    "Частично",
+    "src/tui/index.ts Terminal.execute, src/interactive.ts startQueued и dispatch, src/queue.ts GoalQueue.command",
+    "test/commands.e2e.ts, scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
+    "После /goal stop по ID и нового открытия отменённая цель присутствовала в /goals и отсутствовала в /todo.",
+    "Не воспроизведена гонка остановки активной команды с записью последнего результата."
+  ],
+  "F248": [
+    "Полностью",
+    "src/interactive.ts dispatch и src/queue.ts GoalQueue.list",
+    "scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Вывод включил отредактированную цель при первом рестарте и отменённую при втором.",
+    "Перечень относится к открытой сессии."
+  ],
+  "F249": [
+    "Полностью",
+    "src/interactive.ts dispatch и startQueued, src/queue.ts GoalQueue.command, next и list",
+    "test/queue.test.ts, test/commands.e2e.ts, scripts/goal-check.mjs",
+    "Доказаны порядок по приоритету и FIFO при равенстве, запуск, отмена, восстановление, отказ /tasks done при потерянном доказательстве.",
+    "Зависимости и назначение специалистам ведутся на отдельной доске."
+  ],
+  "F250": [
+    "Полностью",
+    "src/interactive.ts dispatch и src/queue.ts GoalQueue.list",
+    "scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Приостановленная цель видна в /todo. После отмены она исключена сразу и после перезапуска базы, но сохранена в /goals.",
+    "Представление очереди текущей сессии."
+  ],
+  "F251": [
+    "Частично",
+    "src/interactive.ts control и dispatch, src/security/jobs.ts JobSupervisor",
+    "test/job-tools.test.ts, scripts/team-conpty.py, docs/v2-acceptance.md раздел «Проба очереди»",
+    "Вызов без параметров показал поле agents. Отдельно в Docker на 7cd4e84 проверены журнал, остановка и отзыв доступа для фонового процесса.",
+    "Списки исполнителей и процессов различаются. Для процессов предназначена /jobs. Не подтверждён перенос команды /goal в фон."
+  ]
+}
