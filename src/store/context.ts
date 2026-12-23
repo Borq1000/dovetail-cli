@@ -15,6 +15,11 @@ export interface Summary {
   paths: Record<string, string>;
   checks: Record<string, unknown>;
   questions: string[];
+  // Keep suggestions distinct from confirmed decisions. This is a local
+  // projection of visible messages, never native reasoning or private state.
+  proposals?: Record<number, string>;
+  experiments?: unknown[];
+  highlights?: number[];
   next: string;
   sources: number[];
   text: string;
@@ -236,6 +241,8 @@ export function summarize(
     focus,
     goal: prior?.goal ?? null,
     decisions: { ...prior?.decisions },
+    proposals: { ...prior?.proposals },
+    experiments: [...(prior?.experiments ?? [])],
     paths: Object.assign(Object.create(null), prior?.paths),
     checks: Object.assign(Object.create(null), structuredClone(prior?.checks)),
     questions: [...(prior?.questions ?? [])],
@@ -244,7 +251,10 @@ export function summarize(
     text: "",
   };
   const sources = new Set(prior?.sources);
-  const recent = new Map<string, number>();
+  const proposals = summary.proposals!;
+  const known = new Set(Object.values(proposals));
+  const experiments = summary.experiments!;
+  const recorded = new Set(experiments.map((x) => JSON.stringify(x)));
   for (const { seq, type, data: d } of events) {
     let keep = true;
     switch (type) {
@@ -254,7 +264,7 @@ export function summarize(
         else summary.decisions[seq] = d.content;
         break;
       case "goal.updated":
-        if (typeof summary.goal === "string" && summary.goal !== d.objective)
+        if (typeof summary.goal === "string")
           summary.decisions[seq] = summary.goal;
         summary.goal = d;
         break;
@@ -265,8 +275,15 @@ export function summarize(
         summary.questions.push(JSON.stringify(d));
         break;
       case "message.assistant":
-        if (d.content) recent.set(d.content, seq);
-        keep = false;
+        // A lexical decision classifier drops paraphrases and other languages.
+        // Deduplicate exact matches only. Prefer stopping before a model call
+        // over silently dropping an instruction to fit an undersized window.
+        keep =
+          typeof d.content === "string" && !!d.content && !known.has(d.content);
+        if (keep) {
+          known.add(d.content);
+          proposals[seq] = d.content;
+        }
         break;
       case "tool.result":
         if (d.paths?.length) {
@@ -278,7 +295,19 @@ export function summarize(
           for (const c of Object.values(summary.checks))
             if (c && typeof c === "object") Object.assign(c, { stale: true });
         }
-        if (d.check) summary.checks[d.check.command] = { ...d.check };
+        if (d.check) {
+          const previous = summary.checks[d.check.command];
+          if (previous && typeof previous === "object") {
+            // Previous attempts are explanatory observations, never proof.
+            const archived = { ...previous, stale: true };
+            const key = JSON.stringify(archived);
+            if (!recorded.has(key)) {
+              recorded.add(key);
+              experiments.push(archived);
+            }
+          }
+          summary.checks[d.check.command] = { ...d.check };
+        }
         if (!d.ok) summary.next = String(d.content).slice(0, 320);
         keep = Boolean(d.check || d.paths?.length || !d.ok);
         break;
@@ -290,17 +319,14 @@ export function summarize(
     }
     if (keep) sources.add(seq);
   }
-  const entries = [...recent];
-  for (const [msg, seq] of entries) {
-    if (
-      seq === entries.at(-1)?.[1] ||
-      /reject|decid|because|решил|отказ|потому/i.test(msg) ||
-      (focus && msg.toLowerCase().includes(focus.toLowerCase()))
-    ) {
-      summary.decisions[seq] = msg;
-      sources.add(seq);
-    }
-  }
+  if (focus)
+    summary.highlights = Object.entries({ ...summary.decisions, ...proposals })
+      .filter(([, text]) =>
+        String(text).toLowerCase().includes(focus.toLowerCase()),
+      )
+      .map(([seq]) => Number(seq));
+  if (!Object.keys(proposals).length) delete summary.proposals;
+  if (!experiments.length) delete summary.experiments;
   summary.sources = [...sources].sort((a, b) => a - b);
   if (
     !summary.goal ||
@@ -308,8 +334,61 @@ export function summarize(
     summary.sources.some((n) => n < summary.from || n > summary.to)
   )
     throw Error("Missing objective or sources");
+  validateCoverage(summary, events, prior);
   updateSummary(summary);
   if (Buffer.byteLength(summary.text) >= Buffer.byteLength(baseline))
     throw Error("Summary would not reduce context");
   return summary;
+}
+
+/** Verify the serialized projection before publication, not just the set of
+ * claimed source IDs. Non-selected queue entries intentionally stay local. */
+export function validateCoverage(
+  summary: Summary,
+  events: Event[],
+  prior?: Summary,
+) {
+  const copy: Summary = JSON.parse(JSON.stringify(summary));
+  const sources = new Set(copy.sources);
+  const known = new Set([
+    ...(prior?.sources ?? []),
+    ...events.map((e) => e.seq),
+  ]);
+  if (
+    copy.sources.some((id) => !known.has(id)) ||
+    prior?.sources.some((id) => !sources.has(id))
+  )
+    throw Error("Broken summary source reference");
+  const values = new Set([copy.goal, ...Object.values(copy.decisions)]);
+  const proposals = new Set(Object.values(copy.proposals ?? {}));
+  const goal = events.findLast((e) => e.type === "goal.updated");
+  if (goal && JSON.stringify(copy.goal) !== JSON.stringify(goal.data))
+    throw Error("Summary lost goal or constraints");
+  const checkKey = (value: unknown) =>
+    JSON.stringify({ ...(value as object), stale: true });
+  const checks = new Set(
+    [...Object.values(copy.checks), ...(copy.experiments ?? [])].map(checkKey),
+  );
+  const expect = (ok: boolean) => {
+    if (!ok) throw Error("Summary would lose a pinned observation");
+  };
+  for (const [id, value] of Object.entries(prior?.decisions ?? {}))
+    expect(copy.decisions[id] === value);
+  for (const [id, value] of Object.entries(prior?.proposals ?? {}))
+    expect(copy.proposals?.[Number(id)] === value);
+  for (const check of [
+    ...Object.values(prior?.checks ?? {}),
+    ...(prior?.experiments ?? []),
+  ])
+    expect(checks.has(checkKey(check)));
+  for (const { seq, type, data } of events) {
+    if ((type === "message.user" || type === "context.reset") && data.content)
+      expect(sources.has(seq) && values.has(data.content));
+    if (type === "decision")
+      expect(sources.has(seq) && copy.decisions[seq] === JSON.stringify(data));
+    if (type === "message.assistant" && data.content)
+      expect(proposals.has(data.content));
+    if (type === "tool.result" && data.check)
+      expect(sources.has(seq) && checks.has(checkKey(data.check)));
+  }
 }

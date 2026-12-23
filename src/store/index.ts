@@ -505,7 +505,14 @@ export class Store {
       this.get(id, true);
       if (this.unknown(id).length) throw Error("Unresolved operation");
       const { events, prior } = this.working(id);
-      const summary = summarize(events, this.redact(focus), prior);
+      const summary = summarize(events, JSON.parse(this.encode(focus)), prior);
+      const sourceCount = this.db
+        .prepare(
+          "SELECT count(*) n FROM events WHERE session=? AND seq>=? AND seq IN (SELECT value FROM json_each(?))",
+        )
+        .get(id, this.get(id).reset!, JSON.stringify(summary.sources))!.n;
+      if (sourceCount !== summary.sources.length)
+        throw Error("Missing summary source in recipient scope");
       this.db
         .prepare("INSERT INTO summaries VALUES(?,?,?)")
         .run(id, summary.to, JSON.stringify(summary));
@@ -530,7 +537,10 @@ export class Store {
         try {
           const candidate = summarize(events, "", prior);
           if (Buffer.byteLength(candidate.text) < Buffer.byteLength(text)) {
-            text = this.compact(id).text;
+            text =
+              Buffer.byteLength(candidate.text) <= availableBytes
+                ? this.compact(id).text
+                : candidate.text;
             compacted = true;
           }
         } catch (e) {
