@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { Journal, MAX, sha } from "../tools/files.js";
-import { dataHome, open } from "./schema.js";
+import { dataHome, historyIdentity, open } from "./schema.js";
 import type { Goal } from "../core/index.js";
 import {
   projectChecks,
@@ -98,6 +98,7 @@ export class Store {
   }
   private readonly db;
   private readonly patchHome?: string;
+  private readonly history?: string;
   private display?: ActivityWriter;
   readonly knowledge: Knowledge;
   constructor(
@@ -115,7 +116,15 @@ export class Store {
       (value) => this.encode(value),
       (fn) => this.transaction(fn),
     );
-    if (home !== ":memory:") this.patchHome = realpathSync.native(home);
+    if (home !== ":memory:") {
+      try {
+        this.patchHome = realpathSync.native(home);
+        this.history = historyIdentity(this.root, this.patchHome);
+      } catch (error) {
+        this.db.close();
+        throw error;
+      }
+    }
   }
   private encode(data: unknown) {
     return JSON.stringify(data ?? null, (key, value) => {
@@ -134,14 +143,23 @@ export class Store {
     });
   }
   appendActivity<T>(session: string, turn: string, data: T): T {
-    if (!this.patchHome)
+    if (!this.patchHome || !this.history)
       return this.append(session, "runtime.activity", data, turn).data;
     this.get(session, true);
-    this.display ??= new ActivityWriter(this.db, {
-      root: this.root, home: this.patchHome, owner: this.owner, workspace: this.workspace
-    }, () => this.workspace);
+    this.display ??= new ActivityWriter(
+      this.db,
+      {
+        root: this.root,
+        home: this.patchHome,
+        owner: this.owner,
+        workspace: this.workspace,
+        history: this.history,
+        identity: this.binding.identity,
+      },
+      () => this.workspace,
+    );
     const json = this.encode(data);
-    this.display.push({session, turn, time: Date.now(), json});
+    this.display.push({ session, turn, time: Date.now(), json });
     return JSON.parse(json) as T;
   }
   private transaction<T>(fn: () => T) {
@@ -183,6 +201,7 @@ export class Store {
     };
   }
   list() {
+    this.display?.fence();
     return this.db
       .prepare(
         sessionSnapshot + " WHERE workspace=? ORDER BY updated DESC,rowid DESC",
@@ -312,6 +331,7 @@ export class Store {
     return micros;
   }
   releaseCompletion(id: string, key: string) {
+    this.display?.fence();
     this.db
       .prepare(
         "DELETE FROM completion_holds WHERE id=? AND session=? AND writer=?",
@@ -716,6 +736,7 @@ export class Store {
   /** The caller supplies a revision only when the current policy permits reading.
    * Never apply a cached revision to observations produced after the snapshot. */
   refreshEvidence(id: string, current?: () => string) {
+    this.display?.fence();
     const since = this.get(id).reset!;
     const through = Number(
       this.db.prepare("SELECT max(seq) n FROM events WHERE session=?").get(id)!
@@ -852,16 +873,19 @@ export class Store {
       .map((r) => String(r.text));
   }
   remember(text: string) {
+    this.display?.fence();
     this.db
       .prepare("INSERT OR IGNORE INTO memory VALUES(?,?)")
       .run(this.workspace, this.redact(text));
   }
   forgetMemory(text: string) {
+    this.display?.fence();
     this.db
       .prepare("DELETE FROM memory WHERE workspace=? AND text=?")
       .run(this.workspace, text);
   }
   export(id: string) {
+    this.display?.fence();
     return this.encode({
       version: 1,
       session: this.snapshot(id),
@@ -871,6 +895,7 @@ export class Store {
     });
   }
   previewForget(id: string) {
+    this.display?.fence();
     this.get(id, true);
     const counts = ["events", "summaries", "ops", "ledger"].map((table) => [
       table,
@@ -981,6 +1006,7 @@ export class Store {
       .all(this.workspace);
   }
   assertResolved() {
+    this.display?.fence();
     const unresolved = this.outstanding()[0];
     if (unresolved)
       throw Error(
@@ -1341,6 +1367,7 @@ export class Store {
   /** Final synchronous gate at each HTTP dispatch. There is no guarantee
    * about a previously accepted request once bytes have left this process. */
   assertDispatch(id: string, key: string) {
+    this.display?.fence();
     const live = this.inFlight.get(key);
     if (!live || live.session !== id)
       throw new BudgetError("Missing or settled reservation");
@@ -1403,6 +1430,7 @@ export class Store {
   /** Called after transport has ended without usable accounting data.
    * Keep the full reservation until a human verifies the provider statement. */
   markChargeUnknown(sessionId: string, chargeId: string, timing?: object) {
+    this.display?.fence();
     this.get(sessionId, true);
     if (this.inFlight.get(chargeId)?.session !== sessionId)
       throw Error("No matching live request");

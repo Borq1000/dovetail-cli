@@ -66,25 +66,42 @@ INSERT OR IGNORE INTO budget_limits
   "CREATE TABLE IF NOT EXISTS completion_holds (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, writer TEXT NOT NULL, currency TEXT NOT NULL, micros INTEGER NOT NULL)",
 ];
 
+function databasePath(root: string, home: string) {
+  const canonical = realpathSync.native(home);
+  const rel = relative(root, canonical);
+  if (!(rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)))
+    throw Error("Storage must be outside workspace");
+  if (process.platform !== "win32" && (lstatSync(canonical).mode & 0o077) !== 0)
+    throw Error("Use a private state directory with mode 0700");
+  const path = join(canonical, "history.sqlite");
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const st = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (st && (!st.isFile() || st.nlink !== 1))
+      throw Error("Unsafe database path");
+  }
+  return path;
+}
+
+// The display connection must bind to the same existing file as the Store.
+// Check the sidecars too, including on batches using an already open handle.
+export function historyIdentity(root: string, home: string) {
+  const path = databasePath(root, home);
+  const st = lstatSync(path, { bigint: true });
+  if (
+    path !== join(home, "history.sqlite") ||
+    !st.ino ||
+    !st.isFile() ||
+    st.nlink !== 1n
+  )
+    throw Error("Unsafe database path");
+  return st.dev + ":" + st.ino;
+}
+
 export function open(root: string, home: string) {
   let path = ":memory:";
   if (home !== path) {
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    const canonical = realpathSync.native(home);
-    const rel = relative(root, canonical);
-    if (!(rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)))
-      throw Error("Storage must be outside workspace");
-    if (
-      process.platform !== "win32" &&
-      (lstatSync(canonical).mode & 0o077) !== 0
-    )
-      throw Error("Use a private state directory with mode 0700");
-    path = join(canonical, "history.sqlite");
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-      const st = lstatSync(path + suffix, { throwIfNoEntry: false });
-      if (st && (!st.isFile() || st.nlink !== 1))
-        throw Error("Unsafe database path");
-    }
+    path = databasePath(root, home);
   }
   const db = new DatabaseSync(path);
   try {

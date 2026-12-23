@@ -1,16 +1,36 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Worker, workerData, parentPort } from "node:worker_threads";
-import { open } from "./schema.js";
+import { historyIdentity, open } from "./schema.js";
 import { WorkspaceBinding } from "../security/workspace.js";
 
 type Display = { session: string; turn: string; time: number; json: string };
-type Scope = { owner: string; workspace: string; root: string; home: string };
+type Scope = {
+  owner: string;
+  workspace: string;
+  root: string;
+  home: string;
+  history: string;
+  identity: string;
+};
+
+function checkHistory(scope: Scope) {
+  if (historyIdentity(scope.root, scope.home) !== scope.history)
+    throw Error("History database changed");
+}
 
 // This channel has exactly one event type. Never put decisions, messages,
 // billing, operation boundaries or verification evidence on this path.
-function write(db: DatabaseSync, scope: Scope, rows: Display[]) {
+function write(
+  db: DatabaseSync,
+  scope: Scope,
+  rows: Display[],
+  check: () => string,
+) {
   db.exec("BEGIN IMMEDIATE");
   try {
+    // A competing transaction may have held the lock for several seconds.
+    checkHistory(scope);
+    if (check() !== scope.workspace) throw Error("Workspace changed");
     const owner = db.prepare(
       "UPDATE sessions SET meaningful=1, updated=? WHERE id=? AND workspace=? AND owner=?",
     );
@@ -40,15 +60,19 @@ if (parentPort && workerData?.type === "dovetail-display-writer") {
     port.close();
   };
   try {
+    checkHistory(scope);
     const binding = new WorkspaceBinding(scope.root, scope.home);
+    if (
+      binding.identity !== scope.identity ||
+      binding.check() !== scope.workspace
+    )
+      throw Error("Workspace changed");
     database = open(scope.root, scope.home);
     const db = database;
     port.on("message", ({ rows, n }: { rows: Display[] | null; n: number }) => {
       try {
         if (rows) {
-          if (binding.check() !== scope.workspace)
-            throw Error("Workspace changed");
-          write(db, scope, rows);
+          write(db, scope, rows, () => binding.check());
         } else {
           db.close();
           database = undefined;
@@ -106,10 +130,20 @@ export class ActivityWriter {
     this.timer = undefined;
     this.assertHealthy();
     if (!this.rows.length) return;
+    try {
+      this.send(immediate);
+    } catch (error) {
+      // A synchronous error must seal the writer just like a worker error.
+      // In particular, never replay rejected rows after a path is restored.
+      this.failed = true;
+      throw error;
+    }
+  }
+  private send(immediate: boolean) {
     const rows = this.rows;
     if (this.check() !== this.scope.workspace) throw Error("Workspace changed");
     if (!this.writer && (immediate || rows.length === 1)) {
-      write(this.db, this.scope, rows);
+      write(this.db, this.scope, rows, this.check);
     } else {
       if (!this.writer) {
         const writer = (this.writer = new Worker(

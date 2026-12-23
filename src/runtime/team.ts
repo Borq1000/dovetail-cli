@@ -539,8 +539,22 @@ export class Team {
     this.append(member.id, entry.kind, entry.label, entry.detail);
   }
   changed(member: Member) {
-    if (this.active.get(member.id)?.member !== member) return;
-    this.db.append(this.session, "runtime.member", member, member.attempt);
+    const channel = this.active.get(member.id);
+    if (channel?.member !== member) return;
+    try {
+      this.db.append(this.session, "runtime.member", member, member.attempt);
+    } catch (error) {
+      // The board references this mutable member. Never display an uncommitted
+      // completion or leave an undurable attempt eligible for more work.
+      member.state = "interrupted";
+      member.summary = undefined;
+      member.tool = undefined;
+      member.ended = Date.now();
+      member.problem = "Could not save agent state. Reopen session.";
+      this.active.delete(member.id);
+      channel.stop();
+      throw error;
+    }
     if (member.ended) {
       this.active.delete(member.id);
       if (member.id !== "main") this.onFinish?.(member.id, member.state);
