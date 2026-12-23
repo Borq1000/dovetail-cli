@@ -119,7 +119,11 @@ export async function knowledgeCommand(
     db.append(id, "project.export", { path, hash: hash(content) });
     return { path, bytes: Buffer.byteLength(content) };
   }
-  const recipient = memoryRecipient(s.profile, c.profile(s.profile));
+  const recipient = memoryRecipient(
+    s.profile,
+    c.profile(s.profile),
+    generation,
+  );
   if (op === "add" || op === "save") {
     const scope = op === "add" ? "project" : ref;
     const { text, ...details } = entry(scope, op === "add" ? rest : tail);
@@ -151,15 +155,25 @@ export async function knowledgeCommand(
     }
     if (op === "pin") {
       const profile = tail || s.profile,
-        p = c.profile(profile);
+        p = c.profile(profile),
+        target = memoryRecipient(profile, p, generation);
+      if (p?.apiKeyEnv && !process.env[p.apiKeyEnv])
+        throw Error("Missing recipient credential");
+      if (c.clean(JSON.stringify(fact)) !== JSON.stringify(fact))
+        throw Error("Protected memory cannot be pinned");
       await confirm({
         pin: fact,
         profile,
         model: p?.model,
         endpoint: p?.baseURL,
+        credentialVariable: p?.apiKeyEnv,
         session: id,
       });
-      k.pin(id, fact, memoryRecipient(profile, p));
+      if (
+        target !== memoryRecipient(profile, c.profile(profile), c.trustVersion)
+      )
+        throw Error("Memory recipient changed during approval");
+      k.pin(id, fact, target);
     } else {
       if (tail) throw Error(memoryUsage);
       await confirm({ action: op, fact });

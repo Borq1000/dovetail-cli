@@ -629,6 +629,15 @@ export class Store {
     if (view) for (const event of events) projectEvent(event, view);
     return { prior, events };
   }
+  /** Build a fresh, reviewable handoff without committing another compact.
+   * New user instructions since the last compact must not disappear merely
+   * because there is too little log output to shrink the history again. */
+  handoff(id: string) {
+    this.assertResolved();
+    const { events, prior } = this.working(id);
+    if (!prior || !events.length) return prior;
+    return summarize(events, prior.focus, prior, "handoff");
+  }
   compact(id: string, focus = "") {
     fireHook(this, id, "PreCompact", { kind: "session" });
     const result = this.transaction(() => {

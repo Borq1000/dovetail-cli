@@ -99,7 +99,14 @@ export function validateNote(field: string, text: string) {
 
 export function memoryRecipient(
   id: string,
-  p?: { model: string; baseURL: string; protocol: string; apiKeyEnv?: string },
+  p?: {
+    model: string;
+    baseURL: string;
+    protocol: string;
+    apiKeyEnv?: string;
+    provider?: string;
+  },
+  trustVersion?: string,
 ) {
   return createHash("sha256")
     .update(
@@ -108,10 +115,19 @@ export function memoryRecipient(
         p?.model,
         p?.baseURL,
         p?.protocol,
+        ...(p ? [p.provider, p.apiKeyEnv, trustVersion] : []),
         ...(p?.apiKeyEnv ? [process.env[p.apiKeyEnv] ?? null] : []),
       ]),
     )
     .digest("hex");
+}
+export interface MemorySnapshot {
+  readonly lines: readonly string[];
+  readonly refs: readonly { id: string; version: number; bytes: number }[];
+  verify(
+    recipient: string,
+    messages: readonly { role: string; content: string }[],
+  ): void;
 }
 export class Knowledge {
   constructor(
@@ -140,7 +156,11 @@ export class Knowledge {
   private current(id: string, expected: Fact) {
     this.access(id, true);
     const f = this.find(id, expected.id);
-    if (f.id !== expected.id || f.version !== expected.version)
+    if (
+      f.id !== expected.id ||
+      f.version !== expected.version ||
+      JSON.stringify(f) !== JSON.stringify(expected)
+    )
       throw Error("Fact changed since preview");
     return f;
   }
@@ -259,15 +279,66 @@ export class Knowledge {
       .map((row) => JSON.parse(String(row.body)) as Fact)
       .filter(active);
   }
-  context(id: string, a: Audience = {}): string[] {
+  private visible(id: string, a: Audience): Fact[] {
     if (!a.recipient) return [];
-    return this.pins(id, a.recipient)
-      .filter((f) => {
-        const [kind, key] = f.scope.split(":");
-        if (key) return key === a[kind as "task" | "agent" | "team"];
-        return !a.agent && !a.team;
-      })
-      .map((f) => "Pinned user memory " + JSON.stringify(f));
+    return this.pins(id, a.recipient).filter((f) => {
+      const [kind, key] = f.scope.split(":");
+      if (key) return key === a[kind as "task" | "agent" | "team"];
+      return !a.agent && !a.team;
+    });
+  }
+  context(id: string, a: Audience = {}): string[] {
+    return this.visible(id, a).map(
+      (f) => "Pinned user memory " + JSON.stringify(f),
+    );
+  }
+  // Pin IDs and versions alone do not prove that the *cleaned request* still
+  // contains exactly what was approved. Keep a local, non-persisted view for
+  // the lifetime of this run and verify again immediately before dispatch.
+  snapshot(id: string, a: Audience): MemorySnapshot {
+    const audience = { ...a };
+    const facts = this.visible(id, audience);
+    const lines = Object.freeze(
+      facts.map((f) => "Pinned user memory " + JSON.stringify(f)),
+    );
+    const block = lines.join("\n");
+    const refs = Object.freeze(
+      facts.map((f, i) =>
+        Object.freeze({
+          id: f.id,
+          version: f.version,
+          bytes: Buffer.byteLength(lines[i]),
+        }),
+      ),
+    );
+    const reset = this.access(id).reset;
+    return Object.freeze({
+      lines,
+      refs,
+      verify: (
+        recipient: string,
+        messages: readonly { role: string; content: string }[],
+      ) => {
+        if (
+          !recipient ||
+          recipient !== audience.recipient ||
+          reset !== this.access(id).reset
+        )
+          throw Error("Pinned memory recipient or session changed");
+        if (block !== this.context(id, audience).join("\n"))
+          throw Error(
+            "Pinned memory changed, expired or was revoked. Review /memory",
+          );
+        if (
+          block &&
+          !messages.some((m) => m.role === "user" && m.content.includes(block))
+        )
+          throw Error(
+            "Request lost pinned memory. Review /memory IDs " +
+              refs.map((r) => r.id).join(", "),
+          );
+      },
+    });
   }
   count(session?: string) {
     return Number(

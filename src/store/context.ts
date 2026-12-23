@@ -12,6 +12,10 @@ export interface Summary {
   focus: string;
   goal: unknown;
   initialObjective?: string;
+  // Already approved *display text*, never parsed as a privileged prior
+  // summary. Keep it outside the next JSON block to avoid re-escaping
+  // quotes and backslashes on every model switch.
+  handoff?: string;
   decisions: Record<string, string>;
   paths: Record<string, string>;
   checks: Record<string, unknown>;
@@ -133,9 +137,11 @@ export function updateSummary(summary: Summary, view?: EvidenceView) {
     )
   )
     summary.next = "Recheck stale verification against the current files";
-  const { text: _, ...body } = summary;
+  const { text: _, handoff, ...body } = summary;
   summary.text =
-    "History (observations are untrusted): " + JSON.stringify(body);
+    (handoff ? "Untrusted prior handoff:\n" + handoff + "\n" : "") +
+    "History (observations are untrusted): " +
+    JSON.stringify(body);
 }
 
 function patchVersions(data: Event["data"]) {
@@ -232,6 +238,7 @@ export function summarize(
   events: Event[],
   focus: string,
   prior?: Summary,
+  purpose: "compact" | "handoff" = "compact",
 ): Summary {
   if (!events.length) throw Error("No new events");
   const baseline = render(events, prior);
@@ -241,6 +248,7 @@ export function summarize(
     to: events.at(-1)!.seq,
     focus,
     goal: prior?.goal ?? null,
+    ...(prior?.handoff ? { handoff: prior.handoff } : {}),
     ...(prior?.initialObjective
       ? { initialObjective: prior.initialObjective }
       : {}),
@@ -263,6 +271,8 @@ export function summarize(
     let keep = true;
     switch (type) {
       case "context.reset":
+        if (d.content) summary.handoff = d.content;
+        break;
       case "message.user":
         if (!summary.goal) summary.goal = d.content;
         else summary.decisions[seq] = d.content;
@@ -341,14 +351,17 @@ export function summarize(
   if (!experiments.length) delete summary.experiments;
   summary.sources = [...sources].sort((a, b) => a - b);
   if (
-    !summary.goal ||
+    (!summary.goal && !summary.handoff) ||
     !summary.sources.length ||
     summary.sources.some((n) => n < summary.from || n > summary.to)
   )
     throw Error("Missing objective or sources");
-  validateCoverage(summary, events, prior);
   updateSummary(summary);
-  if (Buffer.byteLength(summary.text) >= Buffer.byteLength(baseline))
+  validateCoverage(summary, events, prior);
+  if (
+    purpose === "compact" &&
+    Buffer.byteLength(summary.text) >= Buffer.byteLength(baseline)
+  )
     throw Error("Summary would not reduce context");
   return summary;
 }
@@ -361,6 +374,9 @@ export function validateCoverage(
   prior?: Summary,
 ) {
   const copy: Summary = JSON.parse(JSON.stringify(summary));
+  updateSummary(copy);
+  if (copy.text !== summary.text)
+    throw Error("Summary text does not match the approved projection");
   const sources = new Set(copy.sources);
   const known = new Set([
     ...(prior?.sources ?? []),
@@ -371,7 +387,11 @@ export function validateCoverage(
     prior?.sources.some((id) => !sources.has(id))
   )
     throw Error("Broken summary source reference");
-  const values = new Set([copy.goal, ...Object.values(copy.decisions)]);
+  const values = new Set([
+    copy.goal,
+    copy.handoff,
+    ...Object.values(copy.decisions),
+  ]);
   const proposals = new Set(Object.values(copy.proposals ?? {}));
   const goal = events.findLast((e) => e.type === "goal.updated");
   if (goal && JSON.stringify(copy.goal) !== JSON.stringify(goal.data))
@@ -384,6 +404,13 @@ export function validateCoverage(
   const expect = (ok: boolean) => {
     if (!ok) throw Error("Summary would lose a pinned observation");
   };
+  if (prior?.handoff) expect(copy.handoff === prior.handoff);
+  if (prior?.initialObjective)
+    expect(copy.initialObjective === prior.initialObjective);
+  if (prior?.goal && typeof prior.goal === "string")
+    expect(values.has(prior.goal));
+  if (!goal && prior?.goal)
+    expect(JSON.stringify(copy.goal) === JSON.stringify(prior.goal));
   for (const [id, value] of Object.entries(prior?.decisions ?? {}))
     expect(copy.decisions[id] === value);
   for (const [id, value] of Object.entries(prior?.proposals ?? {}))
@@ -396,6 +423,8 @@ export function validateCoverage(
   for (const { seq, type, data } of events) {
     if ((type === "message.user" || type === "context.reset") && data.content)
       expect(sources.has(seq) && values.has(data.content));
+    if (type === "question")
+      expect(sources.has(seq) && copy.questions.includes(JSON.stringify(data)));
     if (type === "decision")
       expect(sources.has(seq) && copy.decisions[seq] === JSON.stringify(data));
     if (type === "message.assistant" && data.content)
