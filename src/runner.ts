@@ -271,7 +271,6 @@ async function runInner(o: Run) {
           "Model capabilities changed during approval. Review /profile before resuming.",
           4,
         );
-      o.channel?.dispatch();
       bindCredential(config.credentialHome, p);
       const reservation = db.reserve(
         id,
@@ -287,6 +286,7 @@ async function runInner(o: Run) {
       reservations.set(stepId, reservation);
       emit("request.reserved", { recipient, stepId, size });
       broker.files.confirmReads(clean.messages);
+      o.channel?.dispatch();
       return clean;
     },
     settle(stepId, usage, timing, completed, rejected) {

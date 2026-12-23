@@ -326,6 +326,7 @@ async function runComparison(t: TestContext, isolated: boolean) {
       res.end("Invalid fixture request");
     }
   });
+  server.keepAliveTimeout=120000;
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => {
     server.close();

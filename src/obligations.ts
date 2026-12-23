@@ -83,7 +83,7 @@ export function criteria(goal: Contract): Criterion[] {
     );
   let subjective =
     !list.length ||
-    list.every((c) => c.kind === "exists" || c.kind === "maxBytes");
+    list.every((c) => ["exists", "maxBytes", "command"].includes(c.kind));
   if (artifact) {
     const [, path, value] = artifact;
     const exact = value && artifact[0] === goal.objective.trim();

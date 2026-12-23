@@ -92,3 +92,32 @@ test("G04 individual pause, cancellation and parent abort are independent", asyn
     db.close();
   }
 });
+
+test("a paused worker times out, mail never crosses a profile transfer", async () => {
+  const db = new Store(".", ":memory:");
+  try {
+    const id = db.create("demo").id,
+      team = new Team(db, id);
+    const channel = team.start(
+      "qa",
+      "demo",
+      "review",
+      "inspect",
+      new AbortController().signal,
+    );
+    channel.pause();
+    const deadline = new AbortController();
+    const check = channel.ready(deadline.signal);
+    deadline.abort();
+    await assert.rejects(check);
+    team.send("qa", "do not merge", "user", "id1");
+    channel.finish("blocked");
+    assert.throws(() => team.send("qa", "lost"), /recipient/);
+    assert.throws(() => db.transfer(id, "beta", ""), /instructions/);
+    assert.throws(() => db.forget(id), /instructions/);
+    new Team(db, id).cancel("id1@qa");
+    assert.equal(db.transfer(id, "beta", "").profile, "beta");
+  } finally {
+    db.close();
+  }
+});

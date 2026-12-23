@@ -670,13 +670,13 @@ export async function interactive(o: Options) {
             side && type === "goal.updated" ? mode + ".updated" : type,
             data,
           ),
-        channel: team.start("main", s.profile, "main", text, signal),
         goal,
         limits,
         budget,
         context: [context(goal?.queueId).text, extra]
           .filter(Boolean)
           .join("\n"),
+        channel: team.start("main", s.profile, "main", text, signal),
       });
     } finally {
       if (implicit && goal?.queueId) {
@@ -1697,7 +1697,11 @@ export async function interactive(o: Options) {
           project: root,
           guard,
           reviewResults: true,
-          authorize: (url) => show("OAuth • open this link in your browser and return to the console within 2 minutes.\n" + url.href),
+          authorize: (url) =>
+            show(
+              "OAuth • open this link in your browser and return to the console within 2 minutes.\n" +
+                url.href,
+            ),
         });
         broker.extension = mcp;
         show(await mcp.command(arg, signal));
@@ -1842,15 +1846,16 @@ export async function interactive(o: Options) {
             );
             const start = performance.now();
             const steps = new Set<unknown>();
+            const channel = team.start(
+              turn.slice(0, 8) + "-" + ++sequence,
+              id,
+              role,
+              text,
+              signal,
+            );
             const out = await run({
               broker: worker,
-              channel: team.start(
-                turn.slice(0, 8) + "-" + ++sequence,
-                id,
-                role,
-                text,
-                signal,
-              ),
+              channel,
               profile: c.profile(id),
               profileId: id,
               mode,
@@ -1865,7 +1870,11 @@ export async function interactive(o: Options) {
               budget,
               send: "workspace",
               context: "",
-              accounting: { teamId: turn, taskId: turn, agentId: session.id },
+              accounting: {
+                teamId: turn,
+                taskId: turn,
+                agentId: channel.member.id,
+              },
               ledger: { db, id: s.id },
             });
             authorize();
@@ -1876,7 +1885,8 @@ export async function interactive(o: Options) {
               );
             record("worker.candidate", {
               batch,
-              agent: session.id,
+              agent: channel.member.id,
+              attemptId: channel.member.attempt,
               profile: id,
               code: out.code,
               paths: out.paths,

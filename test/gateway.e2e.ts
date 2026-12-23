@@ -208,7 +208,14 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
         invoke("test", test, "after"),
         stream({ content: "Checked with unittest." }),
       ][i - 1] || stream({ content: "Done" });
-    const result = await run(0, ...build);
+    const result = await run(
+      0,
+      ...build,
+      "--check",
+      "python -m unittest",
+      "--check",
+      "contains:calc.py=return a+b",
+    );
     assert.deepEqual(
       result.checks.map((x: any) => x.exitCode),
       [1, 0],

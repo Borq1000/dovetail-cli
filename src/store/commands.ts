@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { Broker } from "../broker.js";
 import type { Session } from "./index.js";
 import { memoryRecipient, validateNote } from "./memory.js";
@@ -34,10 +33,14 @@ export async function knowledgeCommand(
     k = db.knowledge;
   const [op, rest] = split(arg),
     [ref, tail] = split(rest);
+  const generation = c.trustVersion;
+  const policy = broker.permission;
   function check() {
     signal.throwIfAborted();
     if (
       !c.trusted ||
+      generation !== c.trustVersion ||
+      policy !== broker.permission ||
       (broker.permission === "custom" && c.settings.custom?.read !== "allow")
     )
       throw Error("Project access requires trust and read permission");
@@ -102,12 +105,17 @@ export async function knowledgeCommand(
     await confirm({ path, diff: patch.diff });
     if (k.document(path) !== content)
       throw Error("Status changed during approval. Review again.");
-    const result = await broker.execute(
-      { name: action, arguments: args, id: randomUUID() },
-      "build",
-      signal,
+    // A user invoked export is bound to the exact full diff reviewed above.
+    // It must not mint a model read receipt for this file.
+    await broker.effect(
+      { name: "project.export", paths: [path], patch: hash(patch.diff) },
+      async () => {
+        check();
+        if (c.clean(patch.diff) !== patch.diff || k.document(path) !== content)
+          throw Error("Export preview stale");
+        return patch.apply();
+      },
     );
-    if (!result.ok) throw Error(result.content);
     db.append(id, "project.export", { path, hash: hash(content) });
     return { path, bytes: Buffer.byteLength(content) };
   }

@@ -193,3 +193,16 @@ test("G03 stale when access revoked or effects unknown, fail closed for legacy c
   db.append(id, "task.queue", { ...task, state: "completed" });
   assert.equal(queue.list()[0].state, "stale");
 });
+
+for (const task of [
+  "Добавь в проект файл report.txt со строкой Hello",
+  "Create README containing the exact text Hello",
+  "Implement CSV parser in parser.ts and document it in README.md",
+]) {
+  test("G03 green smoke alone cannot prove " + task, async (t) => {
+    const { run, queue } = fixture(t);
+    const x = await run(task, ["node --test smoke"]);
+    assert.notEqual(x.out.status, "completed");
+    assert.notEqual(queue.finish(x.task.id, x.out).state, "completed");
+  });
+}
