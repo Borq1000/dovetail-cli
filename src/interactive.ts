@@ -1659,7 +1659,7 @@ export async function interactive(o: Options) {
         assertPrompt(db, s.id, skill);
       }
     }
-    await task(text, signal, undefined, s.mode as Mode, skill);
+    await task(text, signal, undefined, s.mode as Mode, { extra: skill });
   }
   async function dispatch(line: string, signal: AbortSignal) {
     turn = randomUUID();
