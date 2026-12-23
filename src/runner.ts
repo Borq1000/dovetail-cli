@@ -59,7 +59,11 @@ export type Run = {
   ledger?: { db: Store; id: string };
 };
 export const estimate = (text: string) => Buffer.byteLength(text, "utf8");
-import { contextLimit, defaultOutput } from "./providers/capabilities.js";
+import {
+  allowsTools,
+  contextLimit,
+  defaultOutput,
+} from "./providers/capabilities.js";
 export const windowOf = contextLimit;
 export const outputOf = defaultOutput;
 export function ensureFits(
@@ -208,7 +212,7 @@ async function runInner(o: Run) {
     window: p ? windowOf(p) : undefined,
   });
   const available =
-    p && capabilities(p).tools === "no"
+    p && !allowsTools(p)
       ? []
       : broker.registry(mode, !p, () => !o.channel?.pending());
   // A cross-file batch needs a separate decision. Unattended writers can propose
@@ -230,7 +234,7 @@ async function runInner(o: Run) {
   );
   const control =
     p &&
-    capabilities(p).tools !== "no" &&
+    allowsTools(p) &&
     generation &&
     mode !== "ask" &&
     !restricted
@@ -301,6 +305,7 @@ async function runInner(o: Run) {
       o.channel?.event("goal.updated", { ...goal });
     }),
     get tools() {
+      if (p && !allowsTools(p)) return [];
       if (!externalByName.size) return tools;
       const active = new Set(broker.extension?.tools);
       return tools.filter(
@@ -565,6 +570,8 @@ async function runInner(o: Run) {
         };
       try {
         verifyGrant();
+        if (p && !allowsTools(p))
+          fail("Model tool support changed. Review /profile before resuming.", 3);
         if (control?.tools.some((t) => t.name === call.name)) {
           db.assertResolved();
           checkDeadline(signal);

@@ -92,6 +92,32 @@ const flags = [
   "temperature",
 ] as const;
 const limits = ["contextTokens", "maxOutputTokens"] as const;
+// A v1 profile can omit the original transport flags. Keep that behavior
+// visible in /profile. Explicit unknown opts out until we have confirmation.
+export function wirePolicy(p: Profile, cap: Capabilities) {
+  const legacyDefaults: string[] = [];
+  function enabled(
+    name: "tools" | "streaming" | "streamingTools" | "parallelTools",
+  ) {
+    if (cap[name] !== "unknown") return cap[name] === "yes";
+    // The operator requested a synthetic nonce exchange on a private copy.
+    if (name === "tools" && probing.has(p)) return true;
+    if (p.capabilities?.[name] !== undefined) return false;
+    legacyDefaults.push(name);
+    return true;
+  }
+  const tools = enabled("tools");
+  const streaming = enabled("streaming");
+  return {
+    tools,
+    streaming,
+    streamingTools: tools && streaming && enabled("streamingTools"),
+    parallelTools: tools && enabled("parallelTools"),
+    legacyDefaults,
+  };
+}
+export const allowsTools = (p: Profile) => capabilityReport(p).policy.tools;
+
 export function capabilityReport(p: Profile, live = true) {
   const now = Date.now();
   const id = key(p);
@@ -232,6 +258,7 @@ export function capabilityReport(p: Profile, live = true) {
     model: p.model,
     protocol: p.protocol,
     outputLimit: runnerOutput(effective),
+    policy: wirePolicy(p, effective),
     effective,
     sources,
     restrictedBy,
@@ -310,7 +337,8 @@ export function validateControls(
       !(
         p.provider === "zai" &&
         p.protocol === "chat-completions" &&
-        cap.streamingTools === "yes"
+        cap.streamingTools === "yes" &&
+        wirePolicy(p, cap).streamingTools
       )
     )
       throw new ProtocolError(path + ".params.tool_stream unsupported");

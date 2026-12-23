@@ -198,10 +198,33 @@ async function* chunks(response: Response) {
   }
 }
 
+// JSON.parse keeps only the last value of duplicate keys and maps a huge
+// exponent to Infinity. Either can change a call between validation and replay.
+// In valid JSON each colon outside a string denotes one object member. Compare
+// that count with the parsed objects, including keys written with escapes.
+export function parseWireJson(text: string) {
+  let members = 0;
+  const parsed = JSON.parse(text, (_, value) => {
+    if (typeof value === "number" && !Number.isFinite(value))
+      throw new ProtocolError("Invalid provider number");
+    if (value && typeof value === "object" && !Array.isArray(value))
+      members += Object.keys(value).length;
+    return value;
+  });
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === "\\") i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ":") members--;
+  }
+  if (members !== 0) throw new ProtocolError("Duplicate provider JSON key");
+  return parsed;
+}
+
 export async function readJson(response: Response) {
   let text = "";
   for await (const chunk of chunks(response)) text += chunk;
-  return JSON.parse(text);
+  return parseWireJson(text);
 }
 
 export async function* frames(
@@ -222,7 +245,7 @@ export async function* frames(
       const line = buffer.slice(start, end).replace(/\r$/, "");
       start = end + 1;
       if (mode === "ndjson") {
-        if (line.trim()) yield JSON.parse(line);
+        if (line.trim()) yield parseWireJson(line);
       } else if (line === "") {
         if (data.length) {
           const value = data.join("\n");
@@ -231,7 +254,7 @@ export async function* frames(
             yield null;
             return;
           }
-          const frame = JSON.parse(value);
+          const frame = parseWireJson(value);
           if (!frame || typeof frame !== "object" || Array.isArray(frame))
             throw new ProtocolError("Invalid event payload");
           yield frame;
@@ -241,7 +264,7 @@ export async function* frames(
     }
     buffer = buffer.slice(start);
   }
-  if (mode === "ndjson" && buffer.trim()) yield JSON.parse(buffer);
+  if (mode === "ndjson" && buffer.trim()) yield parseWireJson(buffer);
   else if (data.length || buffer.trim())
     throw new ProtocolError("Truncated event");
 }

@@ -34,10 +34,12 @@ test("F075 F078 /connect, simultaneous creation, restart, exact recipients and c
     DT_NEW_KEY: "local-new-secret-596",
   };
   const requests: unknown[] = [];
+  const streaming: boolean[] = [];
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
-    const { model, seed, temperature } = JSON.parse(text || "{}");
+    const { model, seed, temperature, stream } = JSON.parse(text || "{}");
+    streaming.push(stream);
     const auth = req.headers.authorization;
     requests.push([req.method, req.url, auth, model, seed, temperature]);
     // Even a server reflecting credentials must not put them in the journal.
@@ -151,9 +153,30 @@ test("F075 F078 /connect, simultaneous creation, restart, exact recipients and c
   await first.enter("legacy", /old\/v1/);
   await first.enter("y");
   assert.equal(read().defaultProfile, "legacy");
+  assert.deepEqual(read().profiles.legacy.capabilities, {
+    tools: "unknown",
+    streaming: "unknown",
+    streamingTools: "unknown",
+    parallelTools: "unknown",
+  });
+  assert.match(await first.enter("/profile"), /"tools": false/);
+  await first.enter("/connect --options", /ollama/);
+  await first.enter("ollama", /URL \[/);
+  await first.enter(url, /API key ENV/);
+  await first.enter("DT_OLD_KEY", /Model \[/);
+  await first.enter("local-only", /JSON/);
+  await first.enter('{"capabilities":{"tools":"yes"}}', /Profile \[/);
+  const preview = await first.enter("local", /"tools": "yes"/);
+  assert.match(preview, /"streaming": "unknown"/);
+  await first.enter("n");
+  assert.equal(read().profiles.local, undefined);
 
   const options = (seed: number) => ({
-    capabilities: { temperature: "yes", parameters: ["seed"] },
+    capabilities: {
+      temperature: "yes",
+      parameters: ["seed"],
+      streaming: "yes",
+    },
     params: { seed, temperature: seed / 10 },
   });
   const sessions = [first, await launch()];
@@ -223,6 +246,7 @@ test("F075 F078 /connect, simultaneous creation, restart, exact recipients and c
     assert.ok((await restarted.enter("/history")).includes(reply));
   }
   await restarted.exit();
+  assert.deepEqual(streaming, [true, true, false]);
   const modern = (n: number) => [
     "POST",
     "/new/v1/chat/completions",

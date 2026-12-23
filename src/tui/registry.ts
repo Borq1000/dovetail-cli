@@ -20,7 +20,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["exit", "", "Сохранить сессию и выйти", "Save and exit"],
   [
     "connect",
-    "[provider|custom --options]",
+    "[provider] [--options]",
     "Подключить профиль",
     "Configure a profile",
   ],

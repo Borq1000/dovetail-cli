@@ -62,7 +62,7 @@ import { type Store, type Session } from "./store/index.js";
 import { Terminal, help, suggest } from "./tui/index.js";
 import { Broker, type ActionEdit } from "./broker.js";
 import { defaultPlan, instruction, type Goal, type Mode } from "./core/index.js";
-import { validateControls } from "./providers/capabilities.js";
+import { allowsTools, validateControls } from "./providers/capabilities.js";
 import { Config, fail, hash, atomic, read } from "./config.js";
 import {
   parseProfiles,
@@ -1245,7 +1245,7 @@ export async function interactive(o: Options) {
     text = c.clean(text);
     if (p) {
       const mode = s.mode as Mode;
-      const tools = capabilities(p).tools === "no" ? [] : broker.tools(mode, false);
+      const tools = allowsTools(p) ? broker.tools(mode, false) : [];
       // Use the actual guidance and initial policy for an empty transfer.
       // Fixed build-mode padding made even empty 2K ask sessions impossible.
       const policy = {
@@ -1306,12 +1306,12 @@ export async function interactive(o: Options) {
     await reset(db.transfer(s.id, id, text, carry), "transfer");
   }
   async function connect(arg: string, signal: AbortSignal) {
-    const [provider, flag] = split(arg);
+    const [provider, flag] = arg === "--options" ? ["", arg] : split(arg);
     const key =
       provider || (await ui.ask(Object.keys(presets).join(" | ") + " "));
     if (!Object.hasOwn(presets, key)) fail("Unknown provider");
-    if (flag && (key !== "custom" || flag !== "--options"))
-      fail("/connect [provider] | /connect custom --options");
+    if (flag && flag !== "--options")
+      fail("/connect [provider] [--options]");
     const p = { ...presets[key] };
     if (["custom", "ollama"].includes(key))
       p.baseURL = (await ui.ask("URL [" + p.baseURL + "] ")) || p.baseURL;
@@ -1353,6 +1353,22 @@ export async function interactive(o: Options) {
     const id = (await ui.ask("Profile [" + key + "] ")) || key;
     if (c.profiles && Object.hasOwn(c.profiles.profiles, id))
       fail("Choose a new profile ID");
+    // A new connection waits for explicit support. Pass malformed values
+    // through untouched so parseProfiles can still reject them.
+    if (
+      p.capabilities === undefined ||
+      (p.capabilities &&
+        typeof p.capabilities === "object" &&
+        !Array.isArray(p.capabilities))
+    ) {
+      p.capabilities = {
+        tools: "unknown",
+        streaming: "unknown",
+        streamingTools: "unknown",
+        parallelTools: "unknown",
+        ...p.capabilities,
+      };
+    }
     const prior = c.profiles;
     c.profiles = parseProfiles({
       version: 1,
@@ -1524,7 +1540,7 @@ export async function interactive(o: Options) {
       const base = context(goal?.queueId);
       const account = showBudget();
       const scope =
-        !!p && capabilities(p).tools !== "no" &&
+        !!p && allowsTools(p) &&
         mode !== "ask" && canRead() &&
         (broker.permission !== "custom" || (c.customWorkers.length > 0 && teamDepth === 1));
       const rolesFor = (policy: Strategy) =>

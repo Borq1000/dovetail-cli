@@ -33,6 +33,7 @@ import {
   observedProbe,
   requestedOutput,
   probing,
+  wirePolicy,
 } from "./capabilities.js";
 export { cachedModels, capabilityReport } from "./capabilities.js";
 
@@ -56,6 +57,8 @@ function catalogCapabilities(row: any): Partial<Capabilities> {
     ["temperature", "temperature"],
     ["thinking", "thinking"],
   ] as const) {
+    if (c[field] !== undefined && typeof c[field] !== "boolean")
+      throw new ProtocolError("Invalid catalog capability " + field);
     if (typeof c[field] === "boolean") result[name] = c[field] ? "yes" : "no";
   }
   if (Array.isArray(c.reasoning_effort)) result.effort = c.reasoning_effort;
@@ -257,11 +260,14 @@ async function probe(
   const result: Probe = {
     ...cap,
     tools: ok ? "yes" : "no",
-    streamingTools: ok
-      ? !streamed || cap.streaming === "no" || cap.streamingTools === "no"
-        ? "no"
-        : "yes"
-      : "unknown",
+    // Not requesting a stream tells us nothing about a sibling profile
+    // that targets the same account and model with streaming enabled.
+    streamingTools:
+      ok && wirePolicy(p, cap).streamingTools
+        ? streamed
+          ? "yes"
+          : "no"
+        : "unknown",
     usage: metered ? total : undefined,
     time: new Date(start).toISOString(),
     durationMs: Date.now() - start,
