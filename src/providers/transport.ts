@@ -84,6 +84,7 @@ export async function request(
       signal.throwIfAborted();
     } catch (error) {
       observe?.({ ...info, result: "withheld", time: Date.now() });
+      if (error instanceof RequestRefused) throw error;
       if (error instanceof BudgetError)
         throw new RequestRefused(
           "Budget policy changed or provider ceiling expired before dispatch",

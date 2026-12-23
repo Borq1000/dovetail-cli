@@ -24,13 +24,17 @@ function key(p: Profile) {
     .digest("hex");
 }
 const lifetime = 300_000;
+function fresh(time: number, now: number) {
+  return time <= now && now - time < lifetime;
+}
+const defaultLimits = { contextTokens: 32768, maxOutputTokens: 4096 };
 type Catalog = { time: number; models: ModelDescriptor[] };
 type Observation = { time: number; tools: Support; streamingTools: Support };
 const catalogue = new Map<string, Catalog>();
 const probes = new Map<string, Observation>();
 export function cachedModels(p: Profile) {
   const entry = catalogue.get(key(p));
-  return entry && Date.now() - entry.time < lifetime
+  return entry && fresh(entry.time, Date.now())
     ? structuredClone(entry)
     : undefined;
 }
@@ -40,20 +44,22 @@ export function cacheModels(p: Profile, models: ModelDescriptor[]) {
     if (!m.id || ids.has(m.id))
       throw new ProtocolError("Invalid or ambiguous model ID");
     ids.add(m.id);
-    const effort = m.capabilities?.effort;
-    if (
-      effort !== undefined &&
-      (!Array.isArray(effort) ||
-        new Set(effort).size !== effort.length ||
-        effort.some(
-          (level) =>
-            typeof level !== "string" ||
-            !level.trim() ||
-            level.length > 2048 ||
-            /[\u0000-\u001f\u007f]/.test(level),
-        ))
-    )
-      throw new ProtocolError("Invalid model effort list");
+    for (const field of ["effort", "parameters"] as const) {
+      const values = m.capabilities?.[field];
+      if (
+        values !== undefined &&
+        (!Array.isArray(values) ||
+          new Set(values).size !== values.length ||
+          values.some(
+            (value) =>
+              typeof value !== "string" ||
+              !value.trim() ||
+              value.length > 2048 ||
+              /[\u0000-\u001f\u007f]/.test(value),
+          ))
+      )
+        throw new ProtocolError("Invalid model " + field + " list");
+    }
     for (const n of [
       m.capabilities?.contextTokens,
       m.capabilities?.maxOutputTokens,
@@ -87,6 +93,7 @@ const flags = [
 ] as const;
 const limits = ["contextTokens", "maxOutputTokens"] as const;
 export function capabilityReport(p: Profile, live = true) {
+  const now = Date.now();
   const id = key(p);
   const entry = live ? catalogue.get(id) : undefined;
   const row = entry?.models.find((m) => m.id === p.model)?.capabilities;
@@ -116,17 +123,42 @@ export function capabilityReport(p: Profile, live = true) {
       : [...(asserted?.effort ?? [])],
   };
   const sources: Record<string, string[]> = {
+    parameters: asserted?.parameters ? ["profile"] : [],
     effort: [
       ...(builtin ? ["preset"] : []),
       ...(asserted?.effort ? ["profile"] : []),
     ],
   };
+  // Keep the full set of observations separate from the sources responsible
+  // for a denial or a tighter limit. A successful probe can lose a conflict.
+  const restrictedBy: Record<string, string[]> = {};
   // A catalog can narrow a trusted wire contract, never expand it. Retain
   // this restriction after expiry, like a negative capability observation.
   if (row?.effort) {
     const allowed = new Set(row.effort);
+    if (effective.effort.some((level) => !allowed.has(level)))
+      restrictedBy.effort = ["catalog"];
     effective.effort = effective.effort.filter((level) => allowed.has(level));
     sources.effort.push("catalog");
+  }
+  if (row?.parameters) {
+    const allowed = new Set(row.parameters);
+    if (effective.parameters!.some((n) => !allowed.has(n)))
+      restrictedBy.parameters = ["catalog"];
+    effective.parameters = effective.parameters!.filter((n) => allowed.has(n));
+    sources.parameters.push("catalog");
+  }
+  if (p.protocol === "responses") {
+    if (effective.parameters!.some((n) => n !== "top_p"))
+      (restrictedBy.parameters ??= []).push("protocol");
+    effective.parameters = effective.parameters!.filter((n) => n === "top_p");
+    sources.parameters.push("protocol");
+  }
+  if (p.provider === "zai" || p.thinking !== undefined) {
+    effective.effort = [];
+    const reason = p.provider === "zai" ? "protocol" : "thinking";
+    sources.effort.push(reason);
+    (restrictedBy.effort ??= []).push(reason);
   }
   for (const name of flags) {
     const values: Array<[string, Support | undefined]> = [
@@ -141,15 +173,12 @@ export function capabilityReport(p: Profile, live = true) {
         v === "no" ||
         (v === "yes" &&
           (origin === "profile" ||
-            Date.now() - (origin === "probe" ? probe!.time : entry!.time) <
-              lifetime)),
+            fresh(origin === "probe" ? probe!.time : entry!.time, now))),
     );
     sources[name] = allowed.map(([origin]) => origin);
-    effective[name] = allowed.some(([, v]) => v === "no")
-      ? "no"
-      : allowed.length
-        ? "yes"
-        : "unknown";
+    const denied = allowed.filter(([, v]) => v === "no");
+    if (denied.length) restrictedBy[name] = denied.map(([origin]) => origin);
+    effective[name] = denied.length ? "no" : allowed.length ? "yes" : "unknown";
   }
   for (const name of limits) {
     const values = [asserted?.[name], row?.[name]].filter(
@@ -159,16 +188,52 @@ export function capabilityReport(p: Profile, live = true) {
       ...(asserted?.[name] !== undefined ? ["profile"] : []),
       ...(row?.[name] !== undefined ? ["catalog"] : []),
     ];
-    if (values.length) effective[name] = Math.min(...values);
+    if (values.length) {
+      effective[name] = Math.min(...values);
+      restrictedBy[name] = sources[name].filter(
+        (_, i) => values[i] === effective[name],
+      );
+    }
+    // An expired large window cannot widen the unconfirmed fallback.
+    if (
+      entry &&
+      !fresh(entry.time, now) &&
+      asserted?.[name] === undefined &&
+      (row?.[name] ?? 0) > defaultLimits[name]
+    ) {
+      effective[name] = defaultLimits[name];
+      sources[name] = ["fallback"];
+      restrictedBy[name] = ["fallback"];
+    }
   }
-  if (effective.tools === "no" || effective.streaming === "no")
+  const thinkingProtocol =
+    p.protocol === "ollama" ||
+    (p.provider === "zai" &&
+      p.protocol === "chat-completions" &&
+      !/^glm-5\.(3|4)/i.test(p.model));
+  if (!thinkingProtocol || p.effort) {
+    effective.thinking = "no";
+    const reason = !thinkingProtocol ? "protocol" : "effort";
+    sources.thinking.push(reason);
+    (restrictedBy.thinking ??= []).push(reason);
+  }
+  if (effective.tools === "no" || effective.streaming === "no") {
     effective.streamingTools = "no";
-  if (effective.tools === "no") effective.parallelTools = "no";
+    const reason = effective.tools === "no" ? "tools" : "streaming";
+    sources.streamingTools.push(reason);
+    (restrictedBy.streamingTools ??= []).push(reason);
+  }
+  if (effective.tools === "no") {
+    effective.parallelTools = "no";
+    sources.parallelTools.push("tools");
+    (restrictedBy.parallelTools ??= []).push("tools");
+  }
   return {
     model: p.model,
     protocol: p.protocol,
     effective,
     sources,
+    restrictedBy,
     catalogExpiresAt:
       row && entry ? new Date(entry.time + lifetime).toISOString() : undefined,
     probeExpiresAt: probe
@@ -178,12 +243,12 @@ export function capabilityReport(p: Profile, live = true) {
 }
 export const capabilities = (p: Profile) => capabilityReport(p).effective;
 export const contextLimit = (p?: Profile) =>
-  (p && capabilities(p).contextTokens) ?? 32768;
+  (p && capabilities(p).contextTokens) ?? defaultLimits.contextTokens;
 export function defaultOutput(p?: Profile) {
   return Math.max(
     1,
     Math.min(
-      (p && capabilities(p).maxOutputTokens) ?? 4096,
+      (p && capabilities(p).maxOutputTokens) ?? defaultLimits.maxOutputTokens,
       Math.floor(contextLimit(p) / 4),
     ),
   );
@@ -202,28 +267,18 @@ export function validateControls(
   // Loading profiles or refreshing a catalog must remain possible when an
   // observation narrows a saved control. Revalidate it at serialization time.
   const cap = capabilityReport(p, source === "request").effective;
+  if (p.provider === "zai" && p.effort)
+    throw new ProtocolError(
+      path + ".effort unsupported, configure thinking explicitly",
+    );
+  if (p.thinking !== undefined && cap.thinking !== "yes")
+    throw new ProtocolError(path + ".thinking unsupported");
   if (
     p.effort &&
     !cap.effort.includes(p.effort) &&
     !(source === "adapter" && p.provider === "hetzner" && !cap.effort.length)
   )
     throw new ProtocolError(path + ".effort unsupported");
-  if (
-    p.thinking !== undefined &&
-    (p.effort ||
-      cap.thinking !== "yes" ||
-      !(
-        p.protocol === "ollama" ||
-        (p.provider === "zai" &&
-          p.protocol === "chat-completions" &&
-          !/^glm-5\.(3|4)/i.test(p.model))
-      ))
-  )
-    throw new ProtocolError(path + ".thinking unsupported");
-  if (p.provider === "zai" && p.effort)
-    throw new ProtocolError(
-      path + ".effort unsupported, configure thinking explicitly",
-    );
   const params = p.params ?? {};
   for (const name of Object.keys(params)) {
     if (

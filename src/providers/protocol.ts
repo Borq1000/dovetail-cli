@@ -282,6 +282,9 @@ export async function* generate(
   let accepted: Parameters<HttpObserver>[0] | undefined;
   try {
     signal.throwIfAborted();
+    const account = scope(p);
+    const contract = JSON.stringify(capabilities(p));
+    const guard = dispatchGuards.get(r);
     const { suffix, body } = prepare(p, r);
     const output = requestedOutput(p, r);
     if (inputEstimate(p, r, body) + output > contextLimit(p))
@@ -295,7 +298,15 @@ export async function* generate(
         attempts.retries = count;
       },
       !r.image,
-      dispatchGuards.get(r),
+      () => {
+        guard?.();
+        // A 429 backoff or a slow ledger write can outlive an observation.
+        // Never retry a serialized request under a different model contract.
+        if (scope(p) !== account || JSON.stringify(capabilities(p)) !== contract)
+          throw new RequestRefused(
+            "Model account or capabilities changed. Review /profile and retry.",
+          );
+      },
       observe &&
         ((receipt) => {
           observe(receipt);

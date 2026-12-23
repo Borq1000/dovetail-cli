@@ -66,11 +66,14 @@ export function ensureFits(
 ) {
   // Builtins count the actual encoded protocol (including params, native packets
   // and schemas). The internal call objects duplicate native arguments.
-  const wire = adapter.estimate(request).input;
+  const { input: wire, output } = adapter.estimate(request);
   const size = ["responses", "chat-completions", "ollama"].includes(p.protocol)
     ? wire + 512
     : Math.max(estimate(JSON.stringify(request)) + 512, wire);
-  if (size + outputOf(p) > windowOf(p))
+  // An empty handoff previews the runner default. Explicit requests use
+  // the adapter's actual output limit, including catalogue caps.
+  const reserved = request.maxOutputTokens === undefined ? outputOf(p) : output;
+  if (size + reserved > windowOf(p))
     fail("Context too large • /compact, /drop or use an empty handoff", 4);
   return size;
 }

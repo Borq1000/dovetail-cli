@@ -15,6 +15,7 @@ import type {
   ProviderAdapter,
   ModelDescriptor,
   ModelRequest,
+  Capabilities,
   Probe,
   ProbeHooks,
   HttpObserver,
@@ -34,6 +35,34 @@ import {
   probing,
 } from "./capabilities.js";
 export { cachedModels, capabilityReport } from "./capabilities.js";
+
+// Only consume explicit metadata. A boolean for reasoning support doesn't
+// establish which levels the provider accepts.
+function catalogCapabilities(row: any): Partial<Capabilities> {
+  const c = row.capabilities ?? {};
+  const result: Partial<Capabilities> = {
+    tools: "unknown",
+    images: "unknown",
+    contextTokens: row.max_context_length ?? undefined,
+    maxOutputTokens: row.max_output_tokens ?? undefined,
+  };
+  for (const [field, name] of [
+    ["function_calling", "tools"],
+    ["vision", "images"],
+    ["streaming", "streaming"],
+    ["streaming_tools", "streamingTools"],
+    ["parallel_tool_calls", "parallelTools"],
+    ["structured_output", "structuredOutput"],
+    ["temperature", "temperature"],
+    ["thinking", "thinking"],
+  ] as const) {
+    if (typeof c[field] === "boolean") result[name] = c[field] ? "yes" : "no";
+  }
+  if (Array.isArray(c.reasoning_effort)) result.effort = c.reasoning_effort;
+  else if (c.reasoning_effort === false) result.effort = [];
+  if (c.parameters !== undefined) result.parameters = c.parameters;
+  return result;
+}
 
 async function list(p: Profile, signal: AbortSignal, observe?: HttpObserver) {
   const key = scope(p);
@@ -72,36 +101,8 @@ async function list(p: Profile, signal: AbortSignal, observe?: HttpObserver) {
       }
     } else {
       const data = await fetchList("/models");
-      for (const row of data.data ?? data) {
-        const supports = row.capabilities?.function_calling;
-        // Compatible APIs may provide an explicit per-model list. Boolean
-        // support alone does not tell us which values can be serialized.
-        const effort = row.capabilities?.reasoning_effort;
-        models.push({
-          id: row.id,
-          capabilities: {
-            tools:
-              typeof supports === "boolean"
-                ? supports
-                  ? "yes"
-                  : "no"
-                : "unknown",
-            images:
-              typeof row.capabilities?.vision === "boolean"
-                ? row.capabilities.vision
-                  ? "yes"
-                  : "no"
-                : "unknown",
-            ...(Array.isArray(effort)
-              ? { effort }
-              : effort === false
-                ? { effort: [] }
-                : {}),
-            contextTokens: row.max_context_length ?? undefined,
-            maxOutputTokens: row.max_output_tokens ?? undefined,
-          },
-        });
-      }
+      for (const row of data.data ?? data)
+        models.push({ id: row.id, capabilities: catalogCapabilities(row) });
     }
     for (const m of models)
       if (typeof m.id !== "string" || /[\u0000-\u001f]/.test(m.id))

@@ -141,7 +141,7 @@ const guidance = [
   "If a tool fails, diagnose and adapt. Never repeat an ambiguous external effect.",
 ].join("\n");
 
-function instruction(mode: Mode, tools: Tool[]) {
+export function instruction(mode: Mode, tools: Tool[]) {
   if (!tools.length)
     return (
       guidance +
@@ -248,16 +248,19 @@ function missingChecks(goal: Goal) {
   return [...required];
 }
 
+export function defaultPlan(mode: Mode) {
+  return mode === "build"
+    ? ["Inspect and reproduce", "Apply minimal change", "Verify and review"]
+    : ["Answer request"];
+}
+
 export async function runAgent(o: AgentOptions): Promise<Outcome> {
   const goal: Goal = structuredClone({
     objective: o.task,
     constraints: [],
     acceptanceChecks: [],
     artifacts: [],
-    plan:
-      o.mode === "build"
-        ? ["Inspect and reproduce", "Apply minimal change", "Verify and review"]
-        : ["Answer request"],
+    plan: defaultPlan(o.mode),
     doneEvidence: [],
     runLimits: {},
     ...o.goal,

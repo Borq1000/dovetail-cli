@@ -27,7 +27,7 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Выбор профиля и перенос данных",
     "Switch profile and review handoff",
   ],
-  ["effort", "[level]", "Глубина рассуждения", "Set reasoning effort"],
+  ["effort", "[level|--clear]", "Глубина рассуждения", "Set reasoning effort"],
   ["profile", "[favorite on|off]", "Параметры модели", "Show model settings"],
   [
     "permissions",

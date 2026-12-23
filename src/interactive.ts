@@ -46,7 +46,8 @@ import fs from "node:fs";
 import { type Store, type Session } from "./store/index.js";
 import { Terminal, help, suggest } from "./tui/index.js";
 import { Broker, type ActionEdit } from "./broker.js";
-import { type Goal, type Mode } from "./core/index.js";
+import { defaultPlan, instruction, type Goal, type Mode } from "./core/index.js";
+import { validateControls } from "./providers/capabilities.js";
 import { Config, fail, hash, atomic, read } from "./config.js";
 import {
   parseProfiles,
@@ -1020,10 +1021,23 @@ export async function interactive(o: Options) {
       } else if (method !== "empty") return;
     }
     text = c.clean(text);
-    if (p)
+    if (p) {
+      const mode = s.mode as Mode;
+      const tools = capabilities(p).tools === "no" ? [] : broker.tools(mode, false);
+      // Use the actual guidance and initial policy for an empty transfer.
+      // Fixed build-mode padding made even empty 2K ask sessions impossible.
+      const policy = {
+        mode,
+        constraints: [],
+        required: [],
+        plan: defaultPlan(mode),
+      };
       ensureFits(p, {
         messages: [
-          { role: "system", content: " ".repeat(1100) },
+          {
+            role: "system",
+            content: instruction(mode, tools) + "\n" + JSON.stringify(policy),
+          },
           {
             role: "user",
             content: [
@@ -1033,11 +1047,9 @@ export async function interactive(o: Options) {
             ].join("\n"),
           },
         ],
-        tools:
-          capabilities(p).tools === "no"
-            ? []
-            : broker.tools(s.mode as Mode, false),
+        tools,
       });
+    }
     if (
       !(await approve(
         [
@@ -1600,17 +1612,34 @@ export async function interactive(o: Options) {
           c.save(s.profile, { ...p, favorite: rest === "on" }, false);
         }
         const current = profile();
-        show(
-          current
-            ? { ...current, capabilities: capabilityReport(current) }
-            : "offline demo",
-        );
+        if (!current) show("offline demo");
+        else {
+          const report = capabilityReport(current);
+          try {
+            validateControls(current);
+          } catch (error) {
+            const { effort, params, thinking, ...rest } = current;
+            show({
+              ...rest,
+              capabilities: report,
+              blocked: String(error),
+              saved: { effort, params, thinking },
+            });
+            break;
+          }
+          show({ ...current, capabilities: report });
+        }
         break;
       }
       case "effort": {
         const p = profile() || fail("Demo does not support effort");
         if (!arg) show(capabilities(p).effort);
-        else if (capabilities(p).effort.includes(arg)) {
+        else if (arg === "--clear") {
+          writer();
+          const { effort, ...rest } = p;
+          c.save(s.profile, rest, false);
+          show("Effort cleared");
+        } else if (capabilities(p).effort.includes(arg)) {
           writer();
           c.save(s.profile, { ...p, effort: arg }, false);
           show(arg);
