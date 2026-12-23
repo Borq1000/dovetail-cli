@@ -1,3 +1,4 @@
+import { ActivityWriter } from "./activity.js";
 import { WorkspaceBinding } from "../security/workspace.js";
 import { fireHook } from "../extensions/hooks.js";
 import { Knowledge } from "./memory.js";
@@ -97,6 +98,7 @@ export class Store {
   }
   private readonly db;
   private readonly patchHome?: string;
+  private display?: ActivityWriter;
   readonly knowledge: Knowledge;
   constructor(
     root: string,
@@ -131,7 +133,19 @@ export class Store {
       return value;
     });
   }
+  appendActivity<T>(session: string, turn: string, data: T): T {
+    if (!this.patchHome)
+      return this.append(session, "runtime.activity", data, turn).data;
+    this.get(session, true);
+    this.display ??= new ActivityWriter(this.db, {
+      root: this.root, home: this.patchHome, owner: this.owner, workspace: this.workspace
+    }, () => this.workspace);
+    const json = this.encode(data);
+    this.display.push({session, turn, time: Date.now(), json});
+    return JSON.parse(json) as T;
+  }
   private transaction<T>(fn: () => T) {
+    this.display?.fence();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();
@@ -418,6 +432,7 @@ export class Store {
     });
   }
   release(id: string) {
+    this.display?.fence();
     this.assertIdle(id);
     this.db
       .prepare("UPDATE sessions SET pid=NULL,owner=NULL WHERE id=? AND owner=?")
@@ -425,11 +440,15 @@ export class Store {
   }
   close() {
     try {
-      this.db
-        .prepare("UPDATE sessions SET pid=NULL,owner=NULL WHERE owner=?")
-        .run(this.owner);
+      this.display?.close();
     } finally {
-      this.db.close();
+      try {
+        this.db
+          .prepare("UPDATE sessions SET pid=NULL,owner=NULL WHERE owner=?")
+          .run(this.owner);
+      } finally {
+        this.db.close();
+      }
     }
   }
   fork(id: string) {
@@ -614,6 +633,7 @@ export class Store {
     });
   }
   runtimeEvents(id: string): Event[] {
+    this.display?.fence();
     const session = this.get(id);
     return this.db
       .prepare(
@@ -623,6 +643,7 @@ export class Store {
       .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
   }
   events(id: string, afterSeq = 0): Event[] {
+    this.display?.fence();
     this.get(id);
     return this.db
       .prepare(

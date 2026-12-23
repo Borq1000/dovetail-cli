@@ -504,9 +504,9 @@ export class Team {
       this.append(member.id, kind, label, detail);
       return;
     }
-    const entry = this.db.append(
+    const entry = this.db.appendActivity(
       this.session,
-      "runtime.activity",
+      member.attempt,
       {
         id: member.id,
         type,
@@ -517,8 +517,7 @@ export class Team {
             ? detail.slice(0, 5984) + "\n[truncated]"
             : detail,
       },
-      member.attempt,
-    ).data;
+    );
     this.append(member.id, entry.kind, entry.label, entry.detail);
   }
   changed(member: Member) {

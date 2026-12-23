@@ -130,8 +130,8 @@ async function exercise(signal) {
   assert.equal(timer.activeMs + timer.pausedMs, timer.ended - timer.started);
   report = {
     storage,
-    commitP95ms: +commits[5699].toFixed(2),
-    commitMaxMs: +commits.at(-1).toFixed(2),
+    eventP95ms: +commits[5699].toFixed(2),
+    eventMaxMs: +commits.at(-1).toFixed(2),
     identicalWrites,
     events: events.length,
     durationMs,
