@@ -673,7 +673,7 @@ export class FileTools {
         c.before?.directory || c.after?.directory
           ? (c.after ? "Create directory " : "Remove empty directory ") + c.path
           : c.rename
-            ? "Rename " + c.path + " → " + c.rename
+            ? "Rename " + c.path + " → " + c.rename + "\n"
             : preview(
                 c.path,
                 c.before ? blobs.get(c.before.hash)! : null,

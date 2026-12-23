@@ -90,6 +90,9 @@ function gitRunner(root: string) {
     })[0];
   if (!exe) throw Error("No Git outside the workspace");
   return function git(cwd: string, ...args: string[]) {
+    // check-ignore rejects --literal-pathspecs. Feed only normalized file
+    // names over NUL-delimited stdin, never options or pathspec arguments.
+    const checking = args[0] === "check-ignore";
     const env: NodeJS.ProcessEnv = {
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
@@ -108,7 +111,7 @@ function gitRunner(root: string) {
         exe,
         [
           "--no-pager",
-          "--literal-pathspecs",
+          ...(checking ? [] : ["--literal-pathspecs"]),
           "-c",
           "core.hooksPath=/dev/null",
           "-c",
@@ -119,19 +122,22 @@ function gitRunner(root: string) {
           "user.name=Dovetail",
           "-c",
           "user.email=local@localhost",
-          ...args,
+          ...(checking ? ["check-ignore", "-z", "--stdin"] : args),
         ],
         {
           env,
           cwd,
           windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [checking ? "pipe" : "ignore", "pipe", "pipe"],
+          input: checking ? args.slice(1).join("\0") + "\0" : undefined,
           encoding: "utf8",
           timeout: 15000,
           maxBuffer: 2 ** 21,
         },
       );
-    } catch {
+    } catch (error) {
+      // Exit 1 specifically means no supplied path was ignored.
+      if (checking && (error as { status?: number }).status === 1) return "";
       throw Error(
         "Git snapshot unavailable. Use a single author or read-only review.",
       );
@@ -179,6 +185,7 @@ function snapshot(
     root,
     "ls-files",
     "--cached",
+    "-t",
     "--others",
     "--exclude-standard",
     "-z",
@@ -189,31 +196,56 @@ function snapshot(
     .filter(Boolean);
   if (paths.length > 10000) throw Error("Snapshot limit exceeded");
   const base: Snapshot = new Map();
+  const tracked = new Map<string, string>();
+  const aliases = new Set<string>();
   let size = 0,
     omitted = 0;
-  for (let path of paths) {
+  const capture = (path: string) => {
+    const { version, text } = current(root, path);
+    if (!version) return;
+    size += Buffer.byteLength(text);
+    if (size > 32 * 1024 * 1024) throw Error("Snapshot exceeds 32 MiB");
+    base.set(path, { mode: version.mode, text });
+  };
+  for (const entry of paths) {
     signal.throwIfAborted();
+    const path = entry.slice(2); // ls-files -t prefixes untracked files with "? ".
     if (sensitive(path)) {
       omitted++;
       continue;
     }
+    let actual: string;
     try {
-      const actual = normalize(root, path);
-      if (actual !== path) {
-        // Git retains the spelling in the index after a Windows case rename.
-        // Witness the physical name, never silently omit that tracked file.
-        if (!caseChange(path, actual)) throw Error("Noncanonical path");
-        path = actual;
-      }
+      actual = normalize(root, path);
     } catch {
       omitted++;
       continue;
     }
-    const { version, text } = current(root, path);
-    if (!version) continue;
-    size += Buffer.byteLength(text);
-    if (size > 32 * 1024 * 1024) throw Error("Snapshot exceeds 32 MiB");
-    base.set(path, { mode: version.mode, text });
+    if (!entry.startsWith("? ")) {
+      const prior = tracked.get(actual);
+      if (prior !== undefined && prior !== path)
+        throw Error("Git path collision in comparison snapshot");
+      tracked.set(actual, path);
+    }
+    if (actual === path) capture(path);
+    else if (caseChange(path, actual)) aliases.add(actual);
+    else omitted++;
+  }
+  // With core.ignorecase=false an old index spelling can resolve to a
+  // different, ignored file. Never copy those bytes into a seed or its Git
+  // objects. A visible untracked spelling plus its cached alias is one file.
+  if (aliases.size) {
+    const ignored = new Set(git(root, "check-ignore", ...aliases).split("\0"));
+    for (const path of aliases) {
+      signal.throwIfAborted();
+      if (ignored.has(path)) {
+        base.delete(path);
+        omitted++;
+      } else if (!base.has(path)) {
+        if (normalize(root, path) !== path) throw Error("Base changed");
+        capture(path);
+      }
+    }
   }
   return { base, omitted };
 }
@@ -527,6 +559,7 @@ export async function compare(o: Comparison): Promise<string> {
     }
     const changes = [...merged.values()];
     if (!changes.length) return "No changes";
+    const renames = changes.flatMap((c) => (c.rename ? [c.rename] : []));
     validate(o.root, base, changes);
     assertRoot();
     const proposed = new Map(base);
@@ -573,6 +606,13 @@ export async function compare(o: Comparison): Promise<string> {
     const assertFresh = (operation?: string) => {
       assertCandidate(operation);
       assertRoot(initial, operation);
+      // An exclude rule can change during consent without changing the
+      // current snapshot. Validate the future spelling before writing.
+      if (renames.length) {
+        if (git(o.root, "check-ignore", ...renames))
+          throw Error("Rename destination ignored by Git");
+        guard(operation);
+      }
     };
     assertFresh();
     const pending = candidates.flatMap((c) => c.confirmation ?? []);

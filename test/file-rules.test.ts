@@ -18,7 +18,7 @@ import { Broker, type Approval } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import type { FileRule } from "../src/security/file-rules.js";
-import { compare } from "../src/parallel/index.js";
+import { compare, type Comparison } from "../src/parallel/index.js";
 import { FileTools } from "../src/tools/index.js";
 
 const rule = (
@@ -649,3 +649,308 @@ test("F052 worker case change preserves Git index, approval boundaries, verifica
   exact(root, target);
   assert.equal(git("ls-files", "--stage"), index);
 });
+
+const windows = { skip: process.platform !== "win32" };
+
+function caseFixture(t: TestContext) {
+  const f = fixture(t, false);
+  const { root, home } = f.issuer;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
+      cwd,
+      windowsHide: true,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "NUL",
+      },
+    });
+  git(root, "init", "--template=", "-q");
+  git(root, "config", "core.ignorecase", "false");
+  const source = "module.ts",
+    target = "Module.ts";
+  const before = "export const dirty = true;";
+  f.write(source, before);
+  const options: Comparison = {
+    root,
+    home,
+    profiles: ["rename"],
+    independentGit: true,
+    signal: AbortSignal.timeout(30000),
+    async run(tree, _, state) {
+      const tools = new FileTools(tree, state, "rename");
+      tools.read("read_file", { path: source });
+      const op = tools.prepare("move_file", { path: source, to: target });
+      op.apply();
+      return {
+        code: 0,
+        answer: "",
+        checks: [],
+        paths: op.paths,
+        movePaths: tools.movePaths(),
+      };
+    },
+    async choose(preview, _, available) {
+      assert.deepEqual(available, [0], preview);
+      return 0;
+    },
+    async verify(tree) {
+      assert.equal(realpathSync.native(join(tree, target)), join(tree, target));
+      return { passed: true, summary: "ok" };
+    },
+    async apply(changes, fresh) {
+      const patch = f.broker.files.prepareMerge(changes);
+      fresh();
+      patch.apply();
+    },
+  };
+  return { ...f, git, root, source, target, before, options };
+}
+
+test(
+  "F052 a stale Git spelling cannot reveal an ignored physical alias",
+  windows,
+  async (t) => {
+    const f = caseFixture(t);
+    const { root, git, source, target, options } = f;
+    git(root, "add", "--", source);
+    renameSync(f.path(source), f.path(target));
+    f.write(".gitignore", target + "\n");
+    f.write(target, "ignored-content");
+    assert.equal(
+      git(root, "ls-files", "--others", "--ignored", "--exclude-standard"),
+      target + "\n",
+    );
+    const seen: string[] = [];
+    await compare({
+      ...options,
+      async run(tree) {
+        if (existsSync(join(tree, target))) seen.push("working tree");
+        if (git(tree, "ls-tree", "-r", "--name-only", "HEAD").includes(target))
+          seen.push("HEAD");
+        return { code: 0, answer: "", checks: [], paths: [] };
+      },
+      async choose(preview) {
+        assert.doesNotMatch(preview, /Unavailable/);
+        return -1;
+      },
+    });
+    assert.deepEqual(seen, []);
+  },
+);
+
+test(
+  "F052 both journal names and unchanged bytes are required before preview",
+  windows,
+  async (t) => {
+    const f = caseFixture(t);
+    const { source, target, options } = f;
+    await compare({
+      ...options,
+      profiles: ["missing source", "missing target", "modified"],
+      async run(tree, profile, state) {
+        const proposal = await options.run(tree, profile, state);
+        if (profile === "modified") {
+          writeFileSync(join(tree, target), "unreviewed");
+          return proposal;
+        }
+        return {
+          ...proposal,
+          movePaths: new Set([profile === "missing source" ? target : source]),
+        };
+      },
+      async choose(preview, drafts, available) {
+        assert.deepEqual(available, [], preview);
+        assert.deepEqual(drafts, [null, null, null]);
+        assert.equal(preview.match(/Unsafe worker path/g)?.length, 2);
+        assert.match(preview, /Separate case-only rename and content changes/);
+        assert.doesNotMatch(preview, /unreviewed/);
+        return -1;
+      },
+    });
+    assert.equal(realpathSync.native(f.path(source)), f.path(source));
+    assert.equal(f.read(source), f.before);
+  },
+);
+
+test(
+  "F052 distinct Git index entries cannot collapse into one Windows rename",
+  windows,
+  async (t) => {
+    const f = caseFixture(t);
+    const { root, git, source, target, options } = f;
+    git(root, "add", "--", source);
+    renameSync(f.path(source), f.path(target));
+    f.write(target, "second entry");
+    git(root, "add", "--", target);
+    renameSync(f.path(target), f.path(source));
+    const index = git(root, "ls-files", "--stage");
+    assert.equal(index.trim().split("\n").length, 2);
+    let started = false;
+    await assert.rejects(
+      compare({
+        ...options,
+        async run(...args) {
+          started = true;
+          return options.run(...args);
+        },
+      }),
+      /Git path collision/,
+    );
+    assert.equal(started, false);
+    assert.equal(git(root, "ls-files", "--stage"), index);
+    assert.equal(realpathSync.native(f.path(source)), f.path(source));
+    assert.equal(f.read(source), "second entry");
+  },
+);
+
+test(
+  "F052 an untracked case rename newly ignored during consent is refused before writing",
+  windows,
+  async (t) => {
+    const f = caseFixture(t);
+    const { target, source, options } = f;
+    await assert.rejects(
+      compare({
+        ...options,
+        async apply(changes, fresh) {
+          const patch = f.broker.files.prepareMerge(changes);
+          mkdirSync(f.path(".git/info"), { recursive: true });
+          f.write(".git/info/exclude", target + "\n");
+          fresh();
+          patch.apply();
+        },
+      }),
+      /ignored|Base changed/,
+    );
+    assert.equal(realpathSync.native(f.path(source)), f.path(source));
+    assert.equal(f.read(source), f.before);
+    assert.equal(f.broker.files.diff(), "");
+  },
+);
+
+test(
+  "F052 mixed selection preserves dirty bytes and checks each rename permission on merge and undo",
+  windows,
+  async (t) => {
+    const f = caseFixture(t);
+    const { root, git, source, target, options } = f;
+    git(root, "add", "--", source);
+    const index = git(root, "ls-files", "--stage");
+    const dirty = "\uFEFF// local\r\n" + f.before;
+    f.write(source, dirty);
+    f.write("note", "before");
+    const grants = [
+      rule("move_from", source),
+      rule("delete_file", source),
+      rule("move_to", target),
+      rule("create_file", target),
+      rule("edit_file", "note"),
+    ];
+    let active = grants;
+    const files = new FileTools(root, options.home, "mixed", () => active);
+    function check(name: string, note: string) {
+      assert.equal(realpathSync.native(f.path(name)), f.path(name));
+      assert.equal(f.read(name), dirty);
+      assert.equal(f.read("note"), note);
+      assert.equal(git(root, "ls-files", "--stage"), index);
+    }
+    await compare({
+      ...options,
+      profiles: ["rename", "edit"],
+      async run(tree, profile, state) {
+        if (profile === "rename") return options.run(tree, profile, state);
+        writeFileSync(join(tree, "note"), "after");
+        return { code: 0, answer: "", checks: [], paths: ["note"] };
+      },
+      async choose(preview, _, available) {
+        assert.deepEqual(available, [0, 1], preview);
+        return [0, 1];
+      },
+      async verify(tree, ...rest) {
+        assert.equal(readFileSync(join(tree, "note"), "utf8"), "after");
+        assert.equal(readFileSync(join(tree, target), "utf8"), dirty);
+        return options.verify(tree, ...rest);
+      },
+      async apply(changes, fresh) {
+        for (const grant of grants) {
+          active = grants.filter((r) => r !== grant);
+          assert.throws(() => files.prepareMerge(changes), /denied/);
+        }
+        check(source, "before");
+        active = grants;
+        const patch = files.prepareMerge(changes);
+        assert.ok(
+          patch.diff.startsWith("Rename " + source + " → " + target + "\n"),
+          patch.diff,
+        );
+        fresh();
+        patch.apply();
+      },
+    });
+    check(target, "after");
+    const undo = files.prepareHistory("undo");
+    for (const grant of grants) {
+      active = grants.filter((r) => r !== grant);
+      assert.throws(() => undo.apply(), /denied/);
+    }
+    check(target, "after");
+    active = grants;
+    undo.apply();
+    check(source, "before");
+    files.prepareHistory("redo").apply();
+    check(target, "after");
+  },
+);
+
+test(
+  "F052 competing spellings and a late external case change cannot overwrite a user's name",
+  windows,
+  async (t) => {
+    const f = caseFixture(t);
+    const { source, options } = f;
+    const third = "MODULE.ts";
+    await assert.rejects(
+      compare({
+        ...options,
+        profiles: ["rename", "other"],
+        async run(tree, profile, state) {
+          if (profile === "rename") return options.run(tree, profile, state);
+          const tools = new FileTools(tree, state, profile);
+          tools.read("read_file", { path: source });
+          const move = tools.prepare("move_file", { path: source, to: third });
+          move.apply();
+          return {
+            code: 0,
+            answer: "",
+            checks: [],
+            paths: move.paths,
+            movePaths: tools.movePaths(),
+          };
+        },
+        async choose(preview, _, available) {
+          assert.match(preview, /Conflict: module\.ts/);
+          return available;
+        },
+      }),
+      /Conflicting selected patches/,
+    );
+    assert.equal(realpathSync.native(f.path(source)), f.path(source));
+    await assert.rejects(
+      compare({
+        ...options,
+        async apply(changes, fresh) {
+          const patch = f.broker.files.prepareMerge(changes);
+          renameSync(f.path(source), f.path(third));
+          fresh();
+          patch.apply();
+        },
+      }),
+      /Base changed/,
+    );
+    assert.equal(realpathSync.native(f.path(source)), f.path(third));
+    assert.equal(f.read(third), f.before);
+    assert.equal(f.broker.files.diff(), "");
+  },
+);
