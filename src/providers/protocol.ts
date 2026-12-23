@@ -168,6 +168,7 @@ export async function* generate(
     AbortSignal.timeout(p.timeoutMs ?? 120000),
   ]);
   let usage: Usage | undefined;
+  const attempts: { retries?: number } = {};
   try {
     signal.throwIfAborted();
     const { suffix, body } = prepare(p, r);
@@ -180,7 +181,9 @@ export async function* generate(
       (p.capabilities?.contextTokens ?? 32768)
     )
       throw new ProtocolError("Serialized request exceeds context window");
-    const response = await request(p, suffix, signal, body);
+    const response = await request(p, suffix, signal, body, (count) => {
+      attempts.retries = count;
+    });
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";
     const json =
@@ -269,7 +272,17 @@ export async function* generate(
       } else {
         const choices = frame.choices;
         if (!ollama) {
-          usage = normalize(frame.usage) ?? usage;
+          // A cumulative receipt is valid only through the most recent output.
+          // An empty stop frame can follow the last metered delta.
+          const payload = choices?.[0]?.message ?? choices?.[0]?.delta ?? {};
+          const emitted = Object.entries(payload).some(
+            ([key, value]) =>
+              key !== "role" &&
+              value != null &&
+              value !== "" &&
+              (!Array.isArray(value) || value.length > 0),
+          );
+          if (frame.usage != null || emitted) usage = normalize(frame.usage);
           ensure(Array.isArray(choices) && choices.length <= 1);
           if (!choices.length) continue;
         }
@@ -368,19 +381,21 @@ export async function* generate(
           ),
         },
       ];
-    if (usage) yield { type: "usage", usage };
+    if (usage) yield { type: "usage", usage, ...attempts };
     for (const call of calls) yield { type: "tool.complete", call };
     yield {
       type: "completed",
+      ...attempts,
       ...(calls.length ? { native: [{ scope: scope(p), items, ids }] } : {}),
     };
   } catch (e) {
     // Intermediate cumulative counters are not final receipts. Keep the
     // reservation open if completion was lost or the response is malformed.
-    if (external.aborted) yield { type: "cancelled" };
+    if (external.aborted) yield { type: "cancelled", ...attempts };
     else
       yield {
         type: "error",
+        ...attempts,
         ...(e instanceof RequestRefused ? { rejected: true as const } : {}),
         message: signal.aborted
           ? "Provider timeout"

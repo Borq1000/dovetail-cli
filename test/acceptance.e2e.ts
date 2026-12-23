@@ -57,7 +57,7 @@ function project(t: { after: (f: () => void) => void }) {
     assert.equal(events.at(-1).data.code, code);
     return events;
   }
-  return { root, run, json };
+  return { root, run, json, home: join(dir, "home") };
 }
 test("A01 A21 offline startup, no TTY, explicit trust and policy, exit 3 and final event", (t) => {
   const { run, json } = project(t);
@@ -69,6 +69,7 @@ test("A01 A21 offline startup, no TTY, explicit trust and policy, exit 3 and fin
   assert.equal(run(["trust", "--root", "."]).status, 0);
   json(["fix"], 3);
   json(["--mode", "build", "--permissions", "ask", "fix"], 3);
+  json(["--mode", "build", "--permissions", "read-only", "fix"], 3);
   json(["--mode", "plan", "--permissions", "read-only"], 0, "обзор");
   json(["--mode", "wrong", "hello"], 2);
 });
@@ -105,4 +106,43 @@ test("A02 A16 demo reproduces, repairs and checks with user bytes and Git index 
   assert.match(again.stdout, new RegExp(events[0].sessionId));
   assert.match(again.stdout, /dovetail-demo\.json/);
   assert.deepEqual(readFileSync(join(root, ".git", "index")), index);
+});
+
+test("A13 resume reports a partial patch without rolling back before consent", async (t) => {
+  const { root, home, run } = project(t);
+  assert.equal(run(["trust", "--root", "."]).status, 0);
+  const { Store } = await import("../src/store/index.js");
+  const { FileTools } = await import("../src/tools/index.js");
+  const fs = (await import("node:fs")).default;
+  const db = new Store(root, home);
+  const { id } = db.create("demo", "build");
+  db.append(id, "message.user", { content: "change two files" });
+  db.close();
+  const files = new FileTools(root, home, id);
+  const paths = ["one", "two"];
+  for (const path of paths) {
+    writeFileSync(join(root, path), path);
+    files.read("read_file", { path });
+  }
+  const patch = files.prepare("apply_patch", {
+    changes: paths.map((path) => ({ path, old: path, new: path + "2" })),
+  });
+  const rename = fs.renameSync;
+  const fault = t.mock.method(
+    fs,
+    "renameSync",
+    (...args: Parameters<typeof rename>) => {
+      if (String(args[1]) === join(root, "two")) throw Error("EIO");
+      rename(...args);
+    },
+  );
+  assert.throws(() => patch.apply(), /EIO/);
+  fault.mock.restore();
+  const again = run(["resume", id, "--plain"], "/recover\n/exit\n");
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /applied/);
+  assert.match(again.stdout, /unchanged/);
+  assert.equal(readFileSync(join(root, "one"), "utf8"), "one2");
+  assert.equal(readFileSync(join(root, "two"), "utf8"), "two");
+  assert.ok(files.hasPending());
 });

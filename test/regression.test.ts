@@ -117,3 +117,96 @@ test("A04 account for provider wire overhead before charging", async () => {
     /Context too large/,
   );
 });
+
+import fs from "node:fs";
+test("A13/A14 broker keeps partially applied patches unknown and blocks subsequent effects", async (t) => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "patch-")));
+  const root = join(dir, "root"),
+    home = join(dir, "state");
+  mkdirSync(root);
+  mkdirSync(home, { mode: 0o700 });
+  const c = new Config(home, root);
+  c.trust(true);
+  let db = new Store(root, home);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { id } = db.create("fixture", "build");
+  const open = () => new Broker(c, db, id, async () => true, "workspace");
+  const broker = open();
+  const signal = new AbortController().signal;
+  const changes = ["a", "b"].map((path) => ({
+    path,
+    old: path,
+    new: path + "2",
+  }));
+  for (const { path } of changes) {
+    writeFileSync(join(root, path), path);
+    broker.files.read("read_file", { path });
+  }
+  const rename = fs.renameSync;
+  const failure = t.mock.method(
+    fs,
+    "renameSync",
+    (...args: Parameters<typeof rename>) => {
+      if (args[1] === join(root, "b")) throw Error("ENOSPC");
+      rename(...args);
+    },
+  );
+  await assert.rejects(
+    broker.execute(
+      { name: "apply_patch", id: "edit", arguments: { changes } },
+      "build",
+      signal,
+    ),
+    { code: 3, message: /Pending patch.*ENOSPC/ },
+  );
+  failure.mock.restore();
+  assert.equal(db.unknown(id).length, 1);
+  assert.equal(fs.readFileSync(join(root, "a"), "utf8"), "a2");
+  assert.equal(fs.readFileSync(join(root, "b"), "utf8"), "b");
+  db.close();
+  db = new Store(root, home);
+  db.resume(id);
+  const reopened = open();
+  const [operation] = db.unknown(id);
+  assert.equal(operation.args.name, "apply_patch");
+  const facts = reopened.files.inspectRecovery()!;
+  assert.deepEqual(
+    facts.paths.map((p) => p.state),
+    ["applied", "unchanged"],
+  );
+  assert.equal(facts.paths[0].current?.hash, facts.paths[0].after?.hash);
+  const check = await reopened.execute(
+    { name: "read_file", id: "read", arguments: { path: "a" } },
+    "plan",
+    signal,
+  );
+  assert(check.ok);
+  await assert.rejects(
+    reopened.execute(
+      {
+        name: "create_file",
+        id: "edit2",
+        arguments: { path: "new", content: "x" },
+      },
+      "build",
+      signal,
+    ),
+    /Pending patch/,
+  );
+  assert(!fs.existsSync(join(root, "new")));
+  let count = 0;
+  const more = () => reopened.effect({ name: "external" }, async () => ++count);
+  await assert.rejects(more, /Pending patch/);
+  const report = reopened.files.recover(facts);
+  assert.match(report, /rolled back/);
+  assert.equal(reopened.files.inspectRecovery(), null);
+  assert.equal(fs.readFileSync(join(root, "a"), "utf8"), "a");
+  await assert.rejects(more, /unknown/);
+  assert.equal(count, 0);
+  db.finish(id, operation.operationId, { report });
+  await more();
+  assert.equal(count, 1);
+});

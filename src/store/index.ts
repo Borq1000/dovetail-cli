@@ -1,7 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { dataHome, open } from "./schema.js";
 import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { Journal, MAX, sha } from "../tools/files.js";
+import { dataHome, open } from "./schema.js";
+import type { Goal } from "../core/index.js";
+import {
+  projectChecks,
+  projectEvent,
+  projectReceipts,
+  updateSummary,
+  type EvidenceView,
   render,
   summarize,
   trimLogs,
@@ -50,6 +66,7 @@ export class Store {
       if (session === id) throw Error("Session has a live request");
   }
   private readonly db;
+  private readonly patchHome?: string;
   constructor(
     root: string,
     home = dataHome(),
@@ -57,6 +74,7 @@ export class Store {
   ) {
     this.root = realpathSync.native(root);
     this.db = open(this.root, home);
+    if (home !== ":memory:") this.patchHome = realpathSync.native(home);
   }
   private encode(data: unknown) {
     return JSON.stringify(data ?? null, (key, value) => {
@@ -207,28 +225,99 @@ export class Store {
     }
   }
   fork(id: string) {
-    return this.transaction(() => {
-      const row = this.get(id);
-      const s = this.insert(String(row.profile), String(row.mode), id);
-      this.db
-        .prepare(
-          "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=?",
-        )
-        .run(s.id, id);
-      this.db
-        .prepare(
-          "INSERT INTO summaries SELECT ?,upto,body FROM summaries WHERE session=?",
-        )
-        .run(s.id, id);
-      this.db
-        .prepare(
-          "INSERT INTO ops SELECT ?,operationId,args,started,result,finished FROM ops WHERE session=?",
-        )
-        .run(s.id, id);
-      this.db
-        .prepare("UPDATE sessions SET reset=?,meaningful=? WHERE id=?")
-        .run(row.reset!, row.meaningful!, s.id);
-      return s;
+    let created: string | undefined;
+    try {
+      return this.transaction(() => {
+        const row = this.get(id);
+        const s = this.insert(String(row.profile), String(row.mode), id);
+        this.db
+          .prepare(
+            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=?",
+          )
+          .run(s.id, id);
+        this.db
+          .prepare(
+            "INSERT INTO summaries SELECT ?,upto,body FROM summaries WHERE session=?",
+          )
+          .run(s.id, id);
+        this.db
+          .prepare(
+            "INSERT INTO ops SELECT ?,operationId,args,started,result,finished FROM ops WHERE session=?",
+          )
+          .run(s.id, id);
+        this.db
+          .prepare("UPDATE sessions SET reset=?,meaningful=? WHERE id=?")
+          .run(row.reset!, row.meaningful!, s.id);
+        this.forkPatches(id, s.id, (dir) => {
+          created = dir;
+        });
+        return s;
+      });
+    } catch (error) {
+      if (created) rmSync(created, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  /** Link only state blobs referenced by applied edits. No workspace files or
+   * undo rights cross the fork. Journal writes replace blobs atomically, so
+   * either branch may be deleted or edited without changing the other. */
+  private forkPatches(
+    parent: string,
+    child: string,
+    created: (dir: string) => void,
+  ) {
+    if (!this.patchHome) return;
+    const patches = join(this.patchHome, "patches");
+    const project = join(patches, sha(this.root));
+    const source = join(project, sha(parent));
+    const destination = join(project, sha(child));
+    for (const dir of [patches, project, source]) {
+      const st = lstatSync(dir, { throwIfNoEntry: false });
+      if (!st) return;
+      if (!st.isDirectory() || realpathSync.native(dir) !== dir)
+        throw Error("Unsafe patch state");
+    }
+    for (const file of [
+      join(project, "writer.sqlite"),
+      join(source, "history.json"),
+    ]) {
+      const st = lstatSync(file, { throwIfNoEntry: false });
+      if (st && (!st.isFile() || st.nlink !== 1))
+        throw Error("Unsafe patch journal");
+    }
+    new Journal(this.root, this.patchHome, parent).lock((history) => {
+      if (history.pending) throw Error("Recover pending patch before forking");
+      const inherited = [...(history.inherited ?? []), ...history.done];
+      if (!inherited.length && !history.points.length) return;
+      const hashes = new Set<string>();
+      for (const tx of inherited)
+        for (const change of tx.changes) {
+          for (const v of [change.before, change.after]) {
+            if (!v) continue;
+            if (typeof v.hash !== "string" || !/^[a-f0-9]{64}$/.test(v.hash))
+              throw Error("Invalid snapshot ID");
+            hashes.add(v.hash);
+          }
+        }
+      mkdirSync(destination, { mode: 0o700 });
+      created(destination);
+      for (const hash of hashes) {
+        const path = join(source, hash);
+        const st = lstatSync(path);
+        if (!st.isFile() || st.size > MAX || sha(readFileSync(path)) !== hash)
+          throw Error("Invalid patch snapshot");
+        linkSync(path, join(destination, hash));
+      }
+      writeFileSync(
+        join(destination, "history.json"),
+        JSON.stringify({
+          inherited,
+          done: [],
+          redo: [],
+          points: history.points,
+        }),
+        { flag: "wx", mode: 0o600, flush: true },
+      );
     });
   }
   private record(id: string, type: string, data: unknown, turnId: string) {
@@ -309,14 +398,66 @@ export class Store {
         "SELECT body FROM summaries WHERE session=? AND upto>=? ORDER BY upto DESC LIMIT 1",
       )
       .get(id, this.get(id).reset!);
-    return row ? JSON.parse(String(row.body)) : undefined;
+    if (!row) return;
+    const summary: Summary = JSON.parse(String(row.body));
+    const view = this.views.get(id);
+    if (view) updateSummary(summary, view);
+    return summary;
+  }
+  private readonly views = new Map<string, EvidenceView>();
+  currentGoal(id: string): (Goal & { queueId?: string }) | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT seq,data FROM events WHERE session=? AND seq>? AND type='goal.updated' ORDER BY seq DESC LIMIT 1",
+      )
+      .get(id, this.get(id).reset!);
+    if (!row) return;
+    const data = JSON.parse(String(row.data));
+    projectEvent(
+      { seq: Number(row.seq), type: "goal.updated", data },
+      this.views.get(id),
+    );
+    return data;
+  }
+  /** The caller supplies a revision only when the current policy permits reading.
+   * Never apply a cached revision to observations produced after the snapshot. */
+  refreshEvidence(id: string, current?: () => string) {
+    const since = this.get(id).reset!;
+    const through = Number(
+      this.db.prepare("SELECT max(seq) n FROM events WHERE session=?").get(id)!
+        .n,
+    );
+    this.views.delete(id);
+    const latest = new Map<string, unknown>();
+    for (const row of this.db
+      .prepare(
+        "SELECT json_extract(data,'$.check') evidence FROM events WHERE session=? AND seq>? AND seq<=? AND type='tool.result' AND json_type(data,'$.check')='object' ORDER BY seq",
+      )
+      .iterate(id, since, through)) {
+      const check = JSON.parse(String(row.evidence));
+      latest.set(check.command, check);
+    }
+    const goal = this.currentGoal(id);
+    for (const check of goal?.doneEvidence ?? [])
+      if (!check.stale && !latest.has(check.command))
+        latest.set(check.command, check);
+    if (!latest.size) return false;
+    const view: EvidenceView = { through };
+    try {
+      view.revision = current?.();
+    } catch {
+      // Incomplete enumeration or unreadable files cannot prove freshness.
+    }
+    this.views.set(id, view);
+    return projectChecks([...latest.values()], view);
   }
   private working(id: string) {
     const prior = this.summary(id);
-    return {
-      prior,
-      events: this.events(id, prior?.to ?? Number(this.get(id).reset) - 1),
-    };
+    const events = this.events(id, prior?.to ?? Number(this.get(id).reset) - 1);
+    projectReceipts(events);
+    const view = this.views.get(id);
+    if (view) for (const event of events) projectEvent(event, view);
+    return { prior, events };
   }
   compact(id: string, focus = "") {
     return this.transaction(() => {

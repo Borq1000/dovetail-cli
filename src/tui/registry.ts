@@ -50,6 +50,12 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Сохранить точку восстановления",
     "Create a checkpoint",
   ],
+  [
+    "recover",
+    "",
+    "Проверить незавершённый патч и согласовать восстановление",
+    "Inspect and approve interrupted patch recovery",
+  ],
   ["undo", "", "Отменить правку агента", "Undo agent edit"],
   ["redo", "", "Повторить правку", "Redo agent edit"],
   ["test", "[command]", "Запустить проверку", "Run a check"],

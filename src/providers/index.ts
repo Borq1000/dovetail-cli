@@ -124,7 +124,8 @@ async function probe(
       throw new Error("Probe context exceeds model window");
     const key = hooks?.reserve(estimate);
     const started = performance.now();
-    let firstMs: number | undefined;
+    let firstMs: number | undefined,
+      retries = 0;
     const settle = (usage: Usage, completed: boolean) => {
       if (hooks && key !== undefined)
         hooks.settle(key, usage, {
@@ -132,6 +133,7 @@ async function probe(
           model: p.model,
           durationMs: performance.now() - started,
           firstMs,
+          ...(retries ? { retries } : {}),
           completed,
           ...(!completed ? { rejected: true as const } : {}),
         });
@@ -143,6 +145,7 @@ async function probe(
       streamed &&= value;
     })) {
       firstMs ??= performance.now() - started;
+      if ("retries" in e && e.retries) retries = e.retries;
       if (e.type === "usage") usage = e.usage;
       if (e.type === "text.delta") msg.content += e.text;
       if (e.type === "tool.complete") calls.push(e.call);

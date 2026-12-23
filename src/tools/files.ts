@@ -4,6 +4,7 @@ import { join, dirname, relative, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTwoFilesPatch } from "diff";
 import { safePath, redact } from "../security/path.js";
+import { isDeepStrictEqual } from "node:util";
 
 export const sha = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
@@ -20,22 +21,29 @@ interface Transaction {
   changes: Change[];
 }
 interface History {
+  inherited?: Transaction[];
   done: Transaction[];
   redo: Transaction[];
   points: string[];
   pending?: { kind: "undo" | "redo" | "edit"; tx: Transaction };
 }
+export type Recovery = {
+  id: string;
+  kind: "undo" | "redo" | "edit";
+  paths: (Change & {
+    current: Version | undefined;
+    state: "applied" | "unchanged" | "conflict" | "unreadable";
+  })[];
+};
 const same = (a: Version, b: Version) =>
   a?.hash === b?.hash && a?.mode === b?.mode;
 const reverse = (changes: Change[]) =>
-  changes
-    .toReversed()
-    .map(({ path, rename, before, after }) => ({
-      path: rename ?? path,
-      rename: rename ? path : undefined,
-      before: after,
-      after: before,
-    }));
+  changes.toReversed().map(({ path, rename, before, after }) => ({
+    path: rename ?? path,
+    rename: rename ? path : undefined,
+    before: after,
+    after: before,
+  }));
 export function textFile(buf: Buffer) {
   if (buf.length > MAX || buf.includes(0))
     throw Error("Binary or oversized file");
@@ -132,9 +140,12 @@ export class Journal {
     fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
   }
   history(): History {
-    return fs.existsSync(this.manifest)
-      ? JSON.parse(fs.readFileSync(this.manifest, "utf8"))
-      : { done: [], redo: [], points: [] };
+    try {
+      return JSON.parse(fs.readFileSync(this.manifest, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return { done: [], redo: [], points: [] };
+    }
   }
   lock<T>(fn: (h: History) => T) {
     const db = new DatabaseSync(join(this.folder, "..", "writer.sqlite"));
@@ -219,15 +230,17 @@ export class Journal {
     delete h.pending;
     this.persist(h);
   }
-  recover() {
-    return this.lock((h) => {
-      if (!h.pending) return "";
-      const { tx, kind } = h.pending;
-      const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
-      const report = changes.map(({ path, rename, before, after }) => {
+  private inspect(h: History): Recovery | null {
+    if (!h.pending) return null;
+    const { tx, kind } = h.pending;
+    const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
+    const paths = changes.map((change): Recovery["paths"][number] => {
+      const { path, rename, before, after } = change;
+      try {
         const { version } = current(this.root, path);
         return {
-          path,
+          ...change,
+          current: version,
           state:
             same(version, after) &&
             (!rename || normalize(this.root, rename) === rename)
@@ -237,9 +250,30 @@ export class Journal {
                 ? "unchanged"
                 : "conflict",
         };
-      });
+      } catch {
+        return { ...change, current: undefined, state: "unreadable" };
+      }
+    });
+    return { id: tx.id, kind, paths };
+  }
+  inspectRecovery() {
+    return this.inspect(this.history());
+  }
+  recover(expected?: Recovery) {
+    return this.lock((h) => {
+      const observed = this.inspect(h);
+      if (expected && !isDeepStrictEqual(expected, observed))
+        throw Error("Conflict: pending patch changed after approval");
+      if (!observed) return "";
+      const changes = observed.paths;
+      const report = changes.map(({ path, state }) => ({
+        path,
+        state: String(state),
+      }));
       if (report.every((item) => item.state === "applied")) this.finalize(h);
       else {
+        if (report.some((item) => item.state === "unreadable"))
+          return JSON.stringify(report);
         for (let i = changes.length - 1; i >= 0; i--) {
           if (report[i].state !== "applied") continue;
           this.write(reverse([changes[i]])[0]);
@@ -310,6 +344,7 @@ export class Journal {
   }
   checkpoint() {
     return this.lock((h) => {
+      if (h.pending) throw Error("Pending patch: recover before checkpoint");
       const point = h.done.at(-1)?.id ?? "base";
       h.points.push(point);
       this.persist(h);
@@ -320,13 +355,23 @@ export class Journal {
     const h = this.history();
     let result = "";
     const last = new Map<string, Version>();
-    for (const tx of [...h.done, ...(h.pending ? [h.pending.tx] : [])]) {
+    for (const tx of [
+      ...(h.inherited ?? []),
+      ...h.done,
+      ...(h.pending ? [h.pending.tx] : []),
+    ]) {
+      const label =
+        tx === h.pending?.tx
+          ? "Pending "
+          : h.inherited?.includes(tx)
+            ? "Inherited "
+            : "Agent ";
       for (const c of tx.changes) {
         if (path && path !== c.path && path !== c.rename) continue;
         if (c.rename) {
           safePath(this.root, c.rename);
           result +=
-            "Agent " + tx.id + "\nRename " + c.path + " → " + c.rename + "\n";
+            label + tx.id + "\nRename " + c.path + " → " + c.rename + "\n";
           last.delete(c.path);
           last.set(c.rename, c.after);
           continue;
@@ -341,7 +386,7 @@ export class Journal {
               this.content(c.before),
             );
         result +=
-          (tx === h.pending?.tx ? "Pending " : "Agent ") +
+          label +
           tx.id +
           "\n" +
           preview(c.path, this.content(c.before), this.content(c.after));

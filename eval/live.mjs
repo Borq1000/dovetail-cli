@@ -67,7 +67,8 @@ for (const task of selected)
       GIT_CONFIG_NOSYSTEM: "1",
     };
     function checked(args) {
-      const r = run(args, dir, env);
+      // Only the CLI handling generation needs the evaluation credential.
+      const r = run(args, dir, profile.apiKeyEnv ? {...env, [profile.apiKeyEnv]:undefined} : env);
       if (r.code !== 0) throw Error(r.err);
       return r.out;
     }
@@ -93,8 +94,9 @@ for (const task of selected)
       );
       return { code: r.code, detail: (r.stdout + r.stderr).slice(-1800) };
     }
+    let runInfo = {id:task.id,iteration,provider:profile.provider,model:profile.model,started:new Date().toISOString()};
     try {
-      git("init", "-q");
+      git("init", "-q","--template=");
       git("add", ".");
       git(
         "-c",
@@ -155,6 +157,7 @@ for (const task of selected)
       const final = lines.at(-1);
       if (final?.type !== "run.finished")
         throw Error("Missing final event: " + r.err);
+      runInfo={...runInfo, before, originalHashes,durationMs,code:r.code, final:final.data};
       const external = join(parent, "external");
       mkdirSync(external);
       const files = {};
@@ -208,6 +211,9 @@ for (const task of selected)
         id: task.id,
         iteration,
         verifyObjective,
+        profileId,
+        effort: profile.effort,
+        contextTokens:profile.capabilities?.contextTokens,
         provider: profile.provider,
         model: profile.model,
         started: new Date(start).toISOString(),
@@ -250,6 +256,10 @@ for (const task of selected)
       observations.push(result);
       console.log(JSON.stringify(result));
       if (process.env.EVAL_KEEP === "yes") console.error(parent);
+    } catch (error) {
+      const record={...runInfo,candidate:false,infrastructureError:redact(String(error)).slice(0,1024)}
+      console.log(JSON.stringify(record))
+      throw error
     } finally {
       if (process.env.EVAL_KEEP !== "yes") clean();
     }

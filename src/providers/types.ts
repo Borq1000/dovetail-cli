@@ -67,10 +67,10 @@ export type ModelEvent =
   | { type: "text.delta"; text: string }
   | { type: "tool.delta"; index: number; delta: string }
   | { type: "tool.complete"; call: Call }
-  | { type: "usage"; usage: Usage }
-  | { type: "completed"; native?: unknown[] }
-  | { type: "error"; message: string; rejected?: true }
-  | { type: "cancelled" };
+  | { type: "usage"; usage: Usage; retries?: number }
+  | { type: "completed"; native?: unknown[]; retries?: number }
+  | { type: "error"; message: string; rejected?: true; retries?: number }
+  | { type: "cancelled"; retries?: number };
 export interface ModelDescriptor {
   id: string;
   capabilities?: Partial<Capabilities>;
@@ -97,6 +97,7 @@ export interface ProbeHooks {
       durationMs: number;
       firstMs?: number;
       completed: boolean;
+      retries?: number;
       rejected?: true;
     },
   ): void;

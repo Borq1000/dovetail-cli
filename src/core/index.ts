@@ -63,7 +63,7 @@ export interface AgentOptions {
   settle?(
     stepId: string,
     usage: Usage | undefined,
-    timing: { durationMs: number; firstMs?: number },
+    timing: { durationMs: number; firstMs?: number; retries?: number },
     completed: boolean,
     rejected?: boolean,
   ): void | Promise<void>;
@@ -320,6 +320,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       let ended = false,
         completed = false,
         rejected = false,
+        retries = 0,
         content = "";
       const calls: Call[] = [];
       const fragments = new Set<number>();
@@ -328,6 +329,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         change("generating", stepId);
         for await (const event of o.adapter.generate(request, signal)) {
           signal.throwIfAborted();
+          if ("retries" in event && typeof event.retries === "number")
+            retries = event.retries;
           firstMs ??= performance.now() - start;
           if (ended) throw fault(5, "Event after completion");
           switch (event.type) {
@@ -378,7 +381,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         await o.settle?.(
           stepId,
           usage,
-          { firstMs, durationMs: performance.now() - start },
+          {
+            firstMs,
+            durationMs: performance.now() - start,
+            ...(retries ? { retries } : {}),
+          },
           completed,
           rejected,
         );

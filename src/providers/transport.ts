@@ -29,11 +29,14 @@ export async function request(
   suffix: string,
   signal: AbortSignal,
   body?: unknown,
+  onRetry?: (count: number) => void,
 ) {
   const token = credential(p);
   for (let i = 0; ; i++) {
     let response: Response;
     try {
+      signal.throwIfAborted();
+      if (i > 0) onRetry?.(i);
       response = await fetch(p.baseURL.replace(/\/+$/, "") + suffix, {
         signal,
         redirect: "manual",

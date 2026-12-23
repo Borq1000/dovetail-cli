@@ -7,6 +7,99 @@ import {
   type ProbeHooks,
 } from "../src/providers/index.js";
 
+test("A06 cumulative usage expires on unmetered content but survives an empty stop", async (t) => {
+  const usage = { prompt_tokens: 2, completion_tokens: 3 };
+  const text = { choices: [{ delta: { content: "a" } }] };
+  const stop = { choices: [{ delta: {}, finish_reason: "stop" }] };
+  let frames: unknown[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(
+        frames.map((f) => "data: " + JSON.stringify(f) + "\n\n").join("") +
+          "data: [DONE]\n\n",
+      ),
+  );
+  const adapter = createAdapter({ ...presets.hetzner, apiKeyEnv: undefined });
+  const cases: [unknown[], number | undefined][] = [
+    [[{ ...text, usage }, text, stop], undefined],
+    [
+      [
+        { ...text, usage },
+        { choices: [{ delta: { reasoning: "hidden" } }] },
+        stop,
+      ],
+      undefined,
+    ],
+    [[{ ...text, usage }, stop], 3],
+    [
+      [
+        { ...text, usage },
+        text,
+        { ...stop, usage: { ...usage, completion_tokens: 8 } },
+      ],
+      8,
+    ],
+    [
+      [
+        { ...text, usage },
+        text,
+        stop,
+        { choices: [], usage: { ...usage, completion_tokens: 12 } },
+      ],
+      12,
+    ],
+  ];
+  for (const [input, expected] of cases) {
+    frames = input;
+    const out: ModelEvent[] = [];
+    for await (const e of adapter.generate(
+      { messages: [{ role: "user", content: "x" }] },
+      new AbortController().signal,
+    ))
+      out.push(e);
+    assert.equal(out.at(-1)?.type, "completed");
+    assert.deepEqual(
+      out.filter((e) => e.type === "usage").map((e) => e.usage.output),
+      expected ? [expected] : [],
+    );
+  }
+});
+test("A08 HTTP retry count follows the actual second attempt into usage and probe accounting", async (t) => {
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async () =>
+    ++attempts % 2
+      ? new Response("rate limit", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        })
+      : Response.json({
+          choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 3, completion_tokens: 5 },
+        }),
+  );
+  const adapter = createAdapter(presets.custom);
+  const events: ModelEvent[] = [];
+  for await (const e of adapter.generate(
+    { messages: [{ role: "user", content: "x" }] },
+    new AbortController().signal,
+  ))
+    events.push(e);
+  assert.equal(events.find((e) => e.type === "usage")?.retries, 1);
+  assert.equal(events.find((e) => e.type === "completed")?.retries, 1);
+  let recorded = 0;
+  await adapter.probe("test", new AbortController().signal, {
+    reserve: () => "key",
+    settle: (_, usage, meta) => {
+      recorded++;
+      assert.equal(meta.retries, 1);
+      assert.equal(usage.output, 5);
+    },
+  });
+  assert.equal(attempts, 4);
+  assert.equal(recorded, 1);
+});
 test("A08 only typed non-generation HTTP refusals release funds", async (t) => {
   let status = 401;
   t.mock.method(globalThis, "fetch", async () => {
@@ -25,6 +118,7 @@ test("A08 only typed non-generation HTTP refusals release funds", async (t) => {
       events.push(e);
     const last = events.at(-1);
     assert(last?.type === "error");
+    assert.equal(last.retries, status === 429 ? 1 : undefined);
     assert.equal(
       !!last.rejected,
       [401, 403, 429, 413, 415, 422].includes(status),

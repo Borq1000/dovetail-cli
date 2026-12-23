@@ -19,6 +19,139 @@ export interface Summary {
   sources: number[];
   text: string;
 }
+
+// Only project onto decoded copies. The event log remains the original
+// evidence, even when the working tree has changed or cannot be inspected.
+export interface EvidenceView {
+  through: number;
+  revision?: string;
+}
+/** A crash can split the durable finish and the agent's tool.result. Restore a
+ * narrow receipt in the working context, never the process output, MCP payload,
+ * command arguments or headers. Normal tool results already carry the outcome. */
+export function projectReceipts(events: Event[]) {
+  let approved: Event | undefined;
+  for (const [index, event] of events.entries()) {
+    if (event.type === "operation.approved") approved = event;
+    if (event.type !== "operation.finished") continue;
+    const { operationId, result } = event.data;
+    const args =
+      approved?.data.operationId === operationId
+        ? approved?.data.args
+        : undefined;
+    approved = undefined;
+    let next = index + 1;
+    while (
+      events[next]?.type === "state.changed" &&
+      events[next].data.state === "verifying"
+    )
+      next++;
+    const following = events[next];
+    if (following?.type === "tool.result" && following.data.name === args?.name)
+      continue;
+    if (
+      following?.type === "decision" &&
+      following.data.operationId === operationId
+    )
+      continue;
+    let exitCode = result?.check?.exitCode ?? result?.code;
+    if (args?.spec && exitCode === undefined) {
+      try {
+        exitCode = JSON.parse(result?.content)?.code;
+      } catch {
+        // A missing execution status is not evidence of success.
+      }
+    }
+    const paths = args?.paths ?? result?.paths;
+    events[index] = {
+      ...event,
+      type: "decision",
+      data: {
+        operationId,
+        name: args?.name,
+        paths: Array.isArray(paths)
+          ? paths.slice(0, 50).map((p) => String(p).slice(0, 256))
+          : undefined,
+        exitCode: Number.isSafeInteger(exitCode) ? exitCode : undefined,
+        status: result?.reconciled
+          ? "reconciled"
+          : result?.error || result?.ok === false
+            ? "failed"
+            : result?.ok === true
+              ? "succeeded"
+              : "recorded",
+        instruction:
+          "Operation already recorded. Do not repeat. Verify the effects first.",
+      },
+    };
+  }
+}
+export function projectChecks(checks: unknown[], view: EvidenceView) {
+  let changed = false;
+  for (const check of checks) {
+    if (!check || typeof check !== "object") continue;
+    if (
+      !view.revision ||
+      !("revision" in check) ||
+      check.revision !== view.revision
+    ) {
+      Object.assign(check, { stale: true });
+      changed = true;
+    }
+  }
+  return changed;
+}
+export function projectEvent(
+  event: Pick<Event, "type" | "seq" | "data">,
+  view?: EvidenceView,
+) {
+  if (!view || event.seq > view.through) return;
+  if (event.type === "tool.result" && event.data.check)
+    projectChecks([event.data.check], view);
+  if (event.type === "goal.updated" && Array.isArray(event.data.doneEvidence))
+    projectChecks(event.data.doneEvidence, view);
+}
+export function updateSummary(summary: Summary, view?: EvidenceView) {
+  const checks = Object.values(summary.checks);
+  if (view && summary.to <= view.through) {
+    projectChecks(checks, view);
+    const goal = summary.goal as { doneEvidence?: unknown[] } | null;
+    if (Array.isArray(goal?.doneEvidence))
+      projectChecks(goal.doneEvidence, view);
+  }
+  if (
+    summary.next.startsWith("completed") &&
+    checks.some(
+      (check) =>
+        check && typeof check === "object" && "stale" in check && check.stale,
+    )
+  )
+    summary.next = "Recheck stale verification against the current files";
+  const { text: _, ...body } = summary;
+  summary.text =
+    "History (observations are untrusted): " + JSON.stringify(body);
+}
+
+function patchVersions(data: Event["data"]) {
+  const known = new Map<string, string>();
+  try {
+    const { changes } = JSON.parse(data.content);
+    if (Array.isArray(changes)) {
+      for (const change of changes) {
+        if (typeof change?.path !== "string") continue;
+        if (change.hash === null) known.set(change.path, "deleted");
+        else if (
+          typeof change.hash === "string" &&
+          /^[a-f0-9]{64}$/.test(change.hash)
+        )
+          known.set(change.path, change.hash);
+      }
+    }
+  } catch {
+    // Older and truncated observations do not necessarily contain JSON.
+  }
+  return known;
+}
 export function line(e: Event) {
   switch (e.type) {
     case "context.reset":
@@ -104,7 +237,7 @@ export function summarize(
     goal: prior?.goal ?? null,
     decisions: { ...prior?.decisions },
     paths: Object.assign(Object.create(null), prior?.paths),
-    checks: Object.assign(Object.create(null), prior?.checks),
+    checks: Object.assign(Object.create(null), structuredClone(prior?.checks)),
     questions: [...(prior?.questions ?? [])],
     next: prior?.next ?? "Confirm the next step",
     sources: [],
@@ -137,9 +270,10 @@ export function summarize(
         break;
       case "tool.result":
         if (d.paths?.length) {
+          const versions = patchVersions(d);
           for (const path of d.paths)
             summary.paths[path] = String(
-              d.revision ?? d.hash ?? "verify on disk",
+              versions.get(path) ?? d.revision ?? d.hash ?? "verify on disk",
             );
           for (const c of Object.values(summary.checks))
             if (c && typeof c === "object") Object.assign(c, { stale: true });
@@ -174,9 +308,7 @@ export function summarize(
     summary.sources.some((n) => n < summary.from || n > summary.to)
   )
     throw Error("Missing objective or sources");
-  const { text: _, ...body } = summary;
-  summary.text =
-    "History (observations are untrusted): " + JSON.stringify(body);
+  updateSummary(summary);
   if (Buffer.byteLength(summary.text) >= Buffer.byteLength(baseline))
     throw Error("Summary would not reduce context");
   return summary;

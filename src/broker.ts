@@ -67,12 +67,18 @@ export class Broker {
     run: (operationId: string) => Promise<T>,
     ambiguous = false,
   ) {
+    if (this.files.hasPending())
+      fail("Pending patch: reconcile before continuing", 3);
     const op = randomUUID();
     this.db.begin(this.id, op, args);
     let result: T;
     try {
       result = await run(op);
     } catch (error) {
+      // A file write may already have succeeded. Leave the durable operation
+      // open until a human reconciles the journal, including after a restart.
+      if (this.files.hasPending())
+        fail("Pending patch: reconcile before continuing. " + String(error), 3);
       if (!ambiguous) this.db.finish(this.id, op, { error: String(error) });
       throw error;
     }
@@ -156,6 +162,8 @@ export class Broker {
     }
     if (!config.trusted || mode !== "build" || permission === "read-only")
       return denied;
+    if (files.hasPending())
+      fail("Pending patch: reconcile before continuing", 3);
     if (action?.effect === "write") {
       if (
         permission === "custom" &&

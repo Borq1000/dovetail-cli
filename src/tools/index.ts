@@ -14,6 +14,7 @@ import {
   MAX,
   type Change,
   type Version,
+  type Recovery,
 } from "./files.js";
 import { git } from "./git.js";
 export { fileTools };
@@ -300,8 +301,16 @@ export class FileTools {
   checkpoint() {
     return this.journal.checkpoint();
   }
-  recover() {
-    return this.journal.recover();
+  inspectRecovery() {
+    return this.journal.inspectRecovery();
+  }
+  hasPending() {
+    return !!this.journal.history().pending;
+  }
+  recover(expected?: Recovery) {
+    const report = this.journal.recover(expected);
+    this.versions.clear();
+    return report;
   }
   diff(path?: string) {
     return this.journal.diff(path ? normalize(this.root, path) : undefined);

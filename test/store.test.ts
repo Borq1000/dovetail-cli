@@ -1,6 +1,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Store, BudgetError, price } from "../src/store/index.js";
+import { FileTools } from "../src/tools/index.js";
+import { sha } from "../src/tools/files.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync, execFileSync } from "node:child_process";
@@ -11,6 +13,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
@@ -136,6 +140,90 @@ test("A18 crashed writer leaves a hold until explicit zero-usage confirmation", 
     assert.equal(next.usage(id).byCurrency.EUR.spentMicros, 1000);
   } finally {
     next.close();
+  }
+});
+
+test("A16 fork shares immutable snapshots, not the undo stack, and survives parent deletion", (t) => {
+  const { root, home } = fixture(t);
+  const db = new Store(root, home);
+  const other = new Store(root, home);
+  const { id } = db.create("glm");
+  const parent = new FileTools(db.root, home, id);
+  const folder = (session: string) =>
+    join(home, "patches", sha(db.root), sha(session));
+  const path = "demo.ts";
+  const source = join(root, path);
+  try {
+    writeFileSync(source, "original");
+    parent.read("read_file", { path });
+    parent
+      .prepare("replace_text", { path, old: "original", new: "edited" })
+      .apply();
+    parent.checkpoint();
+    parent
+      .prepare("replace_text", { path, old: "edited", new: "abandoned" })
+      .apply();
+    parent.undo();
+    const branch = other.fork(id);
+    const fork = new FileTools(db.root, home, branch.id);
+    const blob = (session: string) =>
+      statSync(join(folder(session), sha("original")), { bigint: true });
+    assert.equal(blob(branch.id).ino, blob(id).ino);
+    assert.equal(blob(id).nlink, 2n);
+    assert.equal(statSync(source).nlink, 1);
+    assert.match(fork.diff(), /original/);
+    assert.doesNotMatch(fork.diff(), /abandoned/);
+    assert.throws(() => fork.undo(), /Nothing to undo/);
+    assert.throws(() => fork.redo(), /Nothing to redo/);
+    db.forget(id);
+    rmSync(folder(id), { recursive: true, force: true });
+    assert.equal(blob(branch.id).nlink, 1n);
+    assert.match(fork.diff(), /edited/);
+    fork.read("read_file", { path });
+    fork
+      .prepare("replace_text", { path, old: "edited", new: "branch" })
+      .apply();
+    const nested = new FileTools(db.root, home, other.fork(branch.id).id);
+    assert.match(nested.diff(), /original/);
+    assert.match(nested.diff(), /branch/);
+    assert.throws(() => nested.undo(), /Nothing to undo/);
+    fork.undo();
+    assert.equal(readFileSync(source, "utf8"), "edited");
+    assert.throws(() => fork.undo(), /Nothing to undo/);
+  } finally {
+    db.close();
+    other.close();
+  }
+});
+
+test("A16 fork rejects pending or corrupt patch state and rolls back child", (t) => {
+  const { root, home } = fixture(t);
+  const db = new Store(root, home);
+  try {
+    const { id } = db.create("glm");
+    const parent = new FileTools(db.root, home, id);
+    parent
+      .prepare("create_file", { path: "demo.ts", content: "original" })
+      .apply();
+    const project = join(home, "patches", sha(db.root));
+    const before = readdirSync(project);
+    const manifest = join(project, sha(id), "history.json");
+    const history = JSON.parse(readFileSync(manifest, "utf8"));
+    writeFileSync(
+      manifest,
+      JSON.stringify({
+        ...history,
+        pending: { kind: "edit", tx: history.done[0] },
+      }),
+    );
+    assert.throws(() => db.fork(id), /pending patch/);
+    writeFileSync(manifest, JSON.stringify(history));
+    writeFileSync(join(project, sha(id), sha("original")), "corrupt");
+    assert.throws(() => db.fork(id), /Invalid patch snapshot/);
+    assert.deepEqual(readdirSync(project), before);
+    assert.equal(db.list().length, 1);
+  } finally {
+    db.close();
   }
 });
 

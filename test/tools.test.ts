@@ -117,7 +117,7 @@ test("A12 stale approval, post-approval junction, ambiguous and malformed edits"
 });
 
 test("A13 ENOSPC before snapshot, then interrupted batch and manual conflict", (t) => {
-  const { tools, read, write, open } = workspace(t);
+  const { tools, read, write, open, file } = workspace(t);
   for (const path of ["a", "b", "c"]) {
     write(path, path);
     tools.read("read_file", { path });
@@ -135,26 +135,49 @@ test("A13 ENOSPC before snapshot, then interrupted batch and manual conflict", (
   assert.throws(() => patch.apply(), /ENOSPC/);
   mock.mock.restore();
   assert.equal(read("a"), "a");
+  assert.equal(open().inspectRecovery(), null);
   let n = 0;
   const rename = fs.renameSync;
   const failure = t.mock.method(
     fs,
     "renameSync",
     (...args: Parameters<typeof rename>) => {
-      if (String(args[1]).endsWith("c") && ++n === 1) throw Error("EIO");
+      if (args[1] === file("c") && ++n === 1) throw Error("EIO");
       rename(...args);
     },
   );
   assert.throws(() => patch.apply(), /EIO/);
   failure.mock.restore();
   assert.equal(read("a"), "a2");
+  const pending = open().inspectRecovery()!;
+  assert.deepEqual(
+    pending.paths.map((p) => p.state),
+    ["applied", "applied", "unchanged"],
+  );
+  assert.equal(read("b"), "b2");
+  assert.throws(() => open().checkpoint(), /Pending patch/);
+  write(".dovetailignore", "b\n");
+  const blocked = open().inspectRecovery()!;
+  assert.equal(blocked.paths[1].state, "unreadable");
+  assert.match(open().recover(blocked), /unreadable/);
+  assert.equal(read("a"), "a2");
+  write(".dovetailignore", "");
   write("b", "manual");
-  const report = open().recover();
+  assert.throws(() => open().recover(pending), /changed after approval/);
+  assert.equal(read("a"), "a2");
+  const updated = open().inspectRecovery()!;
+  assert.equal(updated.paths[1].state, "conflict");
+  const report = open().recover(updated);
   assert.match(report, /conflict/);
   assert.match(report, /rolled back/);
   assert.equal(read("a"), "a");
   assert.equal(read("b"), "manual");
   assert.equal(read("c"), "c");
+  assert(open().hasPending());
+  write("b", "b");
+  open().recover(open().inspectRecovery()!);
+  assert.equal(open().inspectRecovery(), null);
+  assert.throws(() => open().recover(updated), /changed after approval/);
 });
 
 test("search, create, rename, delete, undo and redo", (t) => {
@@ -269,4 +292,50 @@ test("empty search directory means project root, never an empty file path", asyn
   assert.doesNotMatch(tools.read("list_files", { path: "" }), /env/);
   assert.throws(() => tools.read("read_file", { path: "" }));
   assert.throws(() => tools.read("list_files", { path: ".." }));
+});
+
+test("A13 applied edits and undo survive manifest finalization failure without replay", (t) => {
+  const { write, read, open, prepare } = workspace(t);
+  write("file", "original");
+  const edit = prepare("file", "original", "patched");
+  for (const [kind, before, after] of [
+    ["edit", "original", "patched"],
+    ["undo", "patched", "original"],
+    ["redo", "original", "patched"],
+  ]) {
+    assert.equal(read("file"), before);
+    const rename = fs.renameSync;
+    let persisted = 0;
+    const injected = t.mock.method(
+      fs,
+      "renameSync",
+      (...args: Parameters<typeof rename>) => {
+        if (String(args[1]).endsWith("history.json") && ++persisted === 2)
+          throw Error("ENOSPC");
+        rename(...args);
+      },
+    );
+    assert.throws(
+      () =>
+        kind === "edit"
+          ? edit.apply()
+          : kind === "undo"
+            ? open().undo()
+            : open().redo(),
+      /ENOSPC/,
+    );
+    injected.mock.restore();
+    const pending = open().inspectRecovery()!;
+    assert.equal(pending.kind, kind);
+    assert.equal(pending.paths[0].state, "applied");
+    assert.equal(read("file"), after);
+    const observe = t.mock.method(fs, "renameSync");
+    assert.match(open().recover(pending), /applied/);
+    assert.equal(observe.mock.callCount(), 1);
+    assert.match(String(observe.mock.calls[0].arguments[1]), /history\.json$/);
+    observe.mock.restore();
+    assert.equal(open().inspectRecovery(), null);
+    assert.equal(read("file"), after);
+    assert.equal(open().recover(), "");
+  }
 });

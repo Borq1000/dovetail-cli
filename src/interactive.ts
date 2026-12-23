@@ -1,3 +1,4 @@
+import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
 import { bindCredential } from "./providers/binding.js";
 import { Transcript } from "./output.js";
@@ -122,6 +123,7 @@ export async function interactive(o: Options) {
         "review",
         "diff",
         "checkpoint",
+        "recover",
         "skills",
         "commands",
       ].includes(name)
@@ -193,7 +195,12 @@ export async function interactive(o: Options) {
           fmt(data.check ?? data.paths ?? (!data.ok ? data.content : "")),
       );
   }
+  function refreshEvidence() {
+    if (db.refreshEvidence(s.id, canRead() ? () => revision(root) : undefined))
+      show("Результаты прошлых проверок устарели. Запустите тесты заново.");
+  }
   function latest(type: string) {
+    if (type === "goal.updated") return db.currentGoal(s.id);
     const events = db.events(s.id);
     const start = events.findLastIndex((e) => e.type === "context.reset");
     return events
@@ -257,15 +264,12 @@ export async function interactive(o: Options) {
         fail("Conflicting budget currencies", 4);
       if (o.budget.maxCost < budget.maxCost) budget = o.budget;
     }
-    if (
-      canRead() &&
-      !s.readOnly &&
-      broker.permission === "ask" &&
-      s.mode === "build"
-    ) {
-      const report = broker.files.recover();
-      if (report) show(report);
+    if (canRead()) {
+      const pending = broker.files.inspectRecovery();
+      if (pending)
+        show({ pending, next: "/recover • проверить незавершённый патч" });
     }
+    refreshEvidence();
     size = estimate(db.context(s.id));
     calls = db.usage(s.id).calls;
     status();
@@ -282,6 +286,7 @@ export async function interactive(o: Options) {
     });
   }
   function context() {
+    refreshEvidence();
     let history = db.context(s.id);
     const fragments = [...attached].map(attachment);
     const project = canRead()
@@ -327,6 +332,7 @@ export async function interactive(o: Options) {
       return;
     }
     const p = c.profile(id);
+    refreshEvidence();
     const original = db.context(s.id);
     let text = "",
       carry: Goal | undefined;
@@ -451,6 +457,7 @@ export async function interactive(o: Options) {
       home,
       credential: p?.apiKeyEnv ? !!process.env[p.apiKeyEnv] : "none",
       sandbox: await sandboxStatus(),
+      stateAcl: await (await import("./security/acl.js")).inspectStateAcl(home),
     });
     if (probe && p) {
       if (
@@ -734,6 +741,36 @@ export async function interactive(o: Options) {
         if (latest("workspace.initial")) show(latest("workspace.initial"));
         show(broker.files.diff(arg || undefined) || "Нет правок агента");
         break;
+      case "recover": {
+        trusted();
+        writer();
+        const preview = broker.files.inspectRecovery();
+        if (!preview) {
+          show("Нет незавершённого патча");
+          break;
+        }
+        show(preview);
+        if (
+          !["workspace", "ask"].includes(broker.permission) ||
+          s.mode !== "build"
+        )
+          fail("Use /build and ask or workspace for recovery", 3);
+        if (
+          !(await approve(
+            "Если все изменения на диске, завершить запись журнала. Иначе откатить только совпавшие правки. Конфликты оставить для ручной проверки?",
+          ))
+        )
+          break;
+        signal.throwIfAborted();
+        trusted();
+        record("recovery.approved", preview);
+        const result = broker.files.recover(preview);
+        record("recovery.result", { result });
+        show(result);
+        if (db.unknown(id).length)
+          show("Проверьте /status. Сверьте результат операции в /continue.");
+        break;
+      }
       case "checkpoint":
         trusted();
         writer();
@@ -790,6 +827,7 @@ export async function interactive(o: Options) {
         await reset(db.fork(id));
         break;
       case "compact":
+        refreshEvidence();
         show(db.compact(id, arg));
         break;
       case "clear": {
@@ -919,6 +957,8 @@ export async function interactive(o: Options) {
         if (arg) {
           const [maxSteps, maxActions, minutes] = arg.split(/\s+/).map(Number);
           if (
+            arg.split(/\s+/).length !== 3 ||
+            minutes * 60000 > 2147483647 ||
             ![maxSteps, maxActions, minutes].every(
               (n) => Number.isSafeInteger(n) && n > 0,
             )
@@ -930,6 +970,7 @@ export async function interactive(o: Options) {
         show(limits);
         break;
       case "tasks": {
+        refreshEvidence();
         const queue = new GoalQueue(db, id);
         if (!arg) {
           show({ goal: latest("goal.updated"), queue: queue.list() });
@@ -977,8 +1018,11 @@ export async function interactive(o: Options) {
         break;
       }
       case "continue": {
+        refreshEvidence();
         const goal = latest("goal.updated") as
           (Goal & { queueId?: string }) | undefined;
+        if (canRead() && broker.files.inspectRecovery())
+          fail("Inspect the interrupted patch with /recover first", 3);
         const unresolved = db.unknown(id);
         for (const op of unresolved) {
           const launch = db

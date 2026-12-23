@@ -75,6 +75,10 @@ export async function run(o: Run) {
       : available;
   const reservations = new Map<string, string>();
   const recipient = p ? p.baseURL + " • " + p.model : "demo";
+  if (broker.files.hasPending())
+    fail("Interrupted patch • inspect /recover before continuing", 3);
+  if (!p && mode === "build" && broker.permission === "read-only")
+    fail("Demo edits require write approval", 3);
   if (broker.db.unknown(broker.id).length)
     fail("Unknown operation • reconcile before /continue", 3);
   if (!config.trusted && mode !== "ask" && (p || mode !== "plan"))
@@ -216,7 +220,12 @@ export async function run(o: Run) {
           );
         else {
           db.markChargeUnknown(id, key);
-          emit("usage.unknown", { recipient, stepId, chargeId: key });
+          emit("usage.unknown", {
+            recipient,
+            stepId,
+            chargeId: key,
+            ...timing,
+          });
         }
       }
     },
