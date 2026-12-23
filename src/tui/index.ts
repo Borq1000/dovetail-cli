@@ -391,8 +391,9 @@ export class Terminal {
           return;
         }
       } else if (
-        /y один|\[y\/N\]/i.test(p.label) &&
+        /y один|y once|\[y\/N\]/i.test(p.label) &&
         command &&
+        !(p.label.includes("edit ") && /^edit \{.*\}$/u.test(command)) &&
         !/^(?:y|yes|да|нет|no|n|workspace|edit|(?:task|session|project)(?: .*)?)$/i.test(
           command,
         )

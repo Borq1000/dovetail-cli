@@ -29,7 +29,7 @@ import { join } from "node:path";
 import fs from "node:fs";
 import { type Store, type Session } from "./store/index.js";
 import { Terminal, help, suggest } from "./tui/index.js";
-import { Broker } from "./broker.js";
+import { Broker, type ActionEdit } from "./broker.js";
 import { type Goal, type Mode } from "./core/index.js";
 import { Config, fail, hash, atomic, read } from "./config.js";
 import {
@@ -395,7 +395,12 @@ export async function interactive(o: Options) {
   }
   const approvals = new Set<string>();
   const grants = new ApprovalBook(home, root);
-  async function approve(text: string, scope?: string, request?: GrantRequest) {
+  async function approve(
+    text: string,
+    scope?: string,
+    request?: GrantRequest,
+    edit?: ActionEdit,
+  ) {
     if (!tty) return false;
     const generation = c.trustVersion;
     const recheck = () => {
@@ -444,8 +449,16 @@ export async function interactive(o: Options) {
       );
     const answer = await ui.ask(
       request
-        ? "y один раз • task до конца запуска • session до смены сеанса • project для проекта • до 20 повторов и 24 ч • edit уточнить • N отказ "
-        : "Разрешить один раз? [y/N] ",
+        ? tr(
+            "y один раз • task до конца запуска • session до смены сеанса • project для проекта • до 20 повторов и 24 ч • N отказ ",
+            "y once • task • session • project (up to 20 repeats / 24h) • N deny ",
+          ) +
+            (edit
+              ? tr("• edit изменить параметры ", "• edit change arguments ")
+              : "")
+        : (edit
+            ? tr("edit изменить параметры • ", "edit change arguments • ")
+            : "") + tr("Разрешить один раз? [y/N] ", "Allow once? [y/N] "),
     );
     recheck();
     const [lifetime, rest] = split(answer.trim());
@@ -458,13 +471,27 @@ export async function interactive(o: Options) {
       show("Правило " + saved + " • /approvals revoke " + saved);
       return true;
     }
-    if (scope && answer === "edit") {
-      const update = await ui.editor();
-      if (update) {
+    if (edit && lifetime === "edit") {
+      const update =
+        rest ||
+        (await ui.ask(
+          tr(
+            'Поля JSON, например {"argv":["--test"]} • остальные сохраняются • пусто для отмены ',
+            'JSON fields, e.g. {"argv":["--test"]} • others stay as shown • blank cancels ',
+          ),
+        ));
+      recheck();
+      if (update.trim()) {
         assertPrompt(db, s.id, update);
-        record("message.user", { content: update });
-        show("Уточнение сохранено • /continue");
+        edit.update = update;
+        show(
+          tr(
+            "Исходное действие отклонено. Проверьте новую версию.",
+            "Original action rejected. Review the replacement.",
+          ),
+        );
       }
+      return false;
     }
     return yes(answer);
   }
@@ -1246,6 +1273,9 @@ export async function interactive(o: Options) {
                 name: data.name,
                 effect: data.effect,
                 approved: data.approved,
+                decision: data.decision,
+                attempt: data.attempt,
+                risk: data.risk,
                 request: data.request,
               })),
           );
