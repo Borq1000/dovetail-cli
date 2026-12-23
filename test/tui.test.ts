@@ -279,24 +279,28 @@ test("N06 steering and stopping a sibling cannot answer another worker's questio
   io.send("\x15");
   enter("/tell charlie private note");
   enter("/agent bravo stop");
+  enter("/agent  bravo  stop");
   enter("n");
   assert.equal(await prompt, "n");
   assert.deepEqual(commands, [
     "/tell unknown keep this",
     "/tell charlie private note",
     "/agent bravo stop",
+    "/agent  bravo  stop",
   ]);
   assert.match(io.output, /alpha review preview/);
-  const cancelled = term.ask("Allow once? [y/N]", false, approval);
-  enter("/agent alpha stop");
-  await assert.rejects(cancelled, { name: "AbortError" });
+  for (const command of ["/agent alpha stop", "/agent  alpha  stop"]) {
+    const cancelled = term.ask("Allow once? [y/N]", false, approval);
+    enter(command);
+    await assert.rejects(cancelled, { name: "AbortError" });
+  }
   const pasted = term.ask("Allow once? [y/N]", false, approval);
   io.send("\x1b[200~/tell bravo pasted\x1b[201~");
   io.send("\r");
   io.send("\x15");
   enter("n");
   assert.equal(await pasted, "n");
-  assert.equal(commands.length, 4);
+  assert.equal(commands.length, 6);
   const dismissed = term.ask("Allow once? [y/N]", false, approval);
   io.send("y");
   io.send("\x1b");

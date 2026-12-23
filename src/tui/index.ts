@@ -402,9 +402,11 @@ export class Terminal {
     const p = this.pending;
     if (!p) return;
     const text = this.buffer.text;
-    if (!cancel && p.approval && !p.secret && !p.editor) {
-      const command = text.trim();
-      const stop = /^\/agent (\S+) stop$/.exec(command);
+    const command = cancel || p.secret || p.editor ? undefined : text.trim();
+    // Use the same target for routing and dismissal. The dispatcher accepts
+    // repeated whitespace between the command, worker ID and action.
+    const stop = command && /^\/agent\s+(\S+)\s+stop$/.exec(command);
+    if (p.approval && command !== undefined) {
       if (this.buffer.pasted) {
         this.write(
           this.tr("Введите ответ вручную", "Type your decision manually"),
@@ -425,12 +427,11 @@ export class Terminal {
         return;
       }
     }
-    if (!cancel && !p.secret && !p.editor && !this.buffer.pasted) {
-      const command = text.trim();
+    if (command !== undefined && !this.buffer.pasted) {
       const interrupted = this.interruptRun(command);
       if (interrupted === false) return;
       if (interrupted) cancel = true;
-      else if (/^\/(trust off|agent .+ stop)$/.test(command)) {
+      else if (command === "/trust off" || stop) {
         try {
           if (!this.options.control?.(command))
             throw Error("Command not available");
