@@ -88,7 +88,10 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
       return ok({
         id,
         jsonrpc: "2.0",
-        result: { content: [{ type: "text", text: lastToken }] },
+        result: {
+          content: [{ type: "text", text: lastToken }],
+          structuredContent: { [lastToken]: "hidden", visible: true },
+        },
       });
     }
     res.writeHead(404).end();
@@ -136,7 +139,9 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
       { id: "m", name: "mcp_lab__read", arguments: {} },
       AbortSignal.timeout(10000),
     );
-  assert.doesNotMatch(await invoke(), /private_ACCESS/);
+  const result = await invoke();
+  assert.doesNotMatch(result, /private_ACCESS|hidden/);
+  assert.equal(JSON.parse(result).structuredContent.visible, true);
   assert.equal(requests.filter((x) => x === "refresh_token").length, 1);
   for (const name of readdirSync(home))
     assert.doesNotMatch(

@@ -442,6 +442,23 @@ test("MCP delegation requires both agent and tool scope, logs parent effect, and
       id: "a",
       arguments: { text: "test" },
     };
+    await assert.rejects(
+      child.execute({ ...req, arguments: {} }, "build", signal()),
+      /Invalid MCP arguments/,
+    );
+    assert.equal(f.count(), 0);
+    for (const broker of [parent, child]) {
+      assert.deepEqual(broker.db.unknown(broker.id), []);
+      assert.ok(
+        broker.db
+          .events(broker.id)
+          .some(
+            (e) =>
+              e.type === "operation.finished" &&
+              e.data.result.dispatched === false,
+          ),
+      );
+    }
     assert.equal((await child.execute(req, "build", signal())).ok, true);
     assert.ok(ask.every((msg) => msg.startsWith("a1 (author)")));
     assert.ok(ask.some((msg) => msg.includes("external side effects")));

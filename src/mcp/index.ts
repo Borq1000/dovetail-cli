@@ -16,6 +16,7 @@ import {
 } from "./browser.js";
 import { BrowserProfile, profileTool } from "./browser-profile.js";
 import { modernRequest } from "./http.js";
+import { McpNotDispatched, OAuthRequired } from "./errors.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -297,7 +298,8 @@ async function rpc<T>(
       schema as never,
       limit(signal),
     )) as T;
-  } catch {
+  } catch (e) {
+    if (e instanceof OAuthRequired) throw e;
     throw Error(
       "MCP RPC failed. Check /mcp doctor and /mcp auth. Reconcile any pending effects.",
     );
@@ -378,6 +380,9 @@ function secretsFor(server: Server) {
 }
 function present(value: unknown, secrets: string[]) {
   const shown = JSON.stringify(value, (key, v) => {
+    // Replacing a JSON value still exposes its key. Drop the entire field
+    // when the peer has echoed a credential in the property name.
+    if (key && clean(key, secrets) !== key) return undefined;
     if (
       /cookie|password|token|secret|authorization|credential|api[-_]?key|session[-_]?id|headers|_meta|blob/i.test(
         key,
@@ -398,15 +403,17 @@ function present(value: unknown, secrets: string[]) {
   return shown;
 }
 function checkArguments(value: unknown, depth = 0) {
-  assert(depth < 12, "MCP arguments too deep");
+  if (depth >= 12) throw new McpNotDispatched("MCP arguments too deep");
   if (value && typeof value === "object")
     for (const [k, v] of Object.entries(value)) {
-      assert(
-        !/^(?:file[_-]?path|output[_-]?(?:path|file)|cookie[s]?|password|authorization|access[_-]?token|refresh[_-]?token|headers)$/i.test(
+      if (
+        /^(?:file[_-]?path|output[_-]?(?:path|file)|cookie[s]?|password|authorization|access[_-]?token|refresh[_-]?token|headers)$/i.test(
           k,
-        ),
-        "MCP arguments include a protected path or credential field",
-      );
+        )
+      )
+        throw new McpNotDispatched(
+          "MCP arguments include a protected path or credential field",
+        );
       checkArguments(v, depth + 1);
     }
 }
@@ -759,13 +766,15 @@ export class Mcp implements Extension {
               health.set(name, "tool list changed, reconnect");
               await this.disconnect(name);
             } else health.set(name, "tools/list verified");
-          } catch {
+          } catch (e) {
             await this.disconnect(name).catch(() => {});
             signal.throwIfAborted();
             this.scope.guard?.();
             health.set(
               name,
-              "RPC unavailable, check authorization and reconnect",
+              e instanceof OAuthRequired
+                ? e.message + " " + name
+                : "RPC unavailable, check authorization and reconnect",
             );
           }
         }
@@ -806,6 +815,8 @@ export class Mcp implements Extension {
                         : (() => {
                             try {
                               secretsFor(s);
+                              if (this.session(name, s)?.hasGrant === false)
+                                return "No OAuth grant. Run /mcp auth " + name;
                               return "config valid";
                             } catch {
                               return "missing credential";
@@ -1091,6 +1102,7 @@ export class Mcp implements Extension {
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
     } catch (e) {
       await client.close();
+      if (e instanceof OAuthRequired) throw Error(e.message + " " + id);
       if (
         e instanceof Error &&
         /^(?:MCP tools denied|MCP catalogue contains credentials|Browser MCP is restricted|MCP changed|MCP disabled|Unsupported MCP schema|Oversized MCP schema|MCP catalogue too large|Invalid MCP tool ID)/.test(
@@ -1107,17 +1119,20 @@ export class Mcp implements Extension {
     const id = call.name.slice(4).split("__")[0];
     const link = this.live(id),
       tool = link?.tools.find((t) => t.name === call.name);
-    assert(link && tool, "MCP tool unavailable");
+    if (!link || !tool) throw new McpNotDispatched("MCP tool unavailable");
     checkArguments(call.arguments);
     if (signal.aborted && link.profile) await link.profile.close();
     signal.throwIfAborted();
-    assert(
-      new Ajv({ strict: false, ownProperties: true }).validate(
+    if (
+      !new Ajv({ strict: false, ownProperties: true }).validate(
         tool.parameters,
         call.arguments,
-      ),
-      "Invalid MCP arguments",
-    );
+      )
+    )
+      throw new McpNotDispatched("Invalid MCP arguments");
+    let phase: "discovery" | "request" | "effect" = link.remote
+      ? "discovery"
+      : "effect";
     try {
       const guard = () => {
         current?.();
@@ -1168,6 +1183,7 @@ export class Mcp implements Extension {
       );
       const api = await import("@modelcontextprotocol/sdk/types.js");
       guard();
+      phase = "request";
       const result = await rpc(
         remote,
         "tools/call",
@@ -1175,6 +1191,7 @@ export class Mcp implements Extension {
         api.CallToolResultSchema,
         signal,
       );
+      phase = "effect";
       guard();
       const text = isolatedChrome(server)
         ? JSON.stringify([
@@ -1187,6 +1204,24 @@ export class Mcp implements Extension {
     } catch (e) {
       if (link.profile) await link.profile.close();
       else if (this.links.get(id) === link) await this.disconnect(id);
+      // SDK HTTP obtains its token inside client.request. Only a local
+      // authorization failure here proves that no tool body was sent.
+      // HTTP 401 and other remote errors still have an unknown outcome.
+      if (
+        phase === "discovery" ||
+        (phase === "request" && e instanceof OAuthRequired)
+      ) {
+        if (e instanceof OAuthRequired)
+          throw new McpNotDispatched(e.message + " " + id);
+        if (e instanceof Error && /^MCP changed/.test(e.message))
+          throw new McpNotDispatched(
+            "MCP changed, reconnect to review capabilities",
+          );
+        throw new McpNotDispatched(
+          "MCP operation failed or cancelled before tools/call. Check /mcp doctor and /mcp auth " +
+            id,
+        );
+      }
       if (e instanceof BrowserFailure) throw e;
       if (e instanceof Error && e.message.startsWith("MCP RPC failed."))
         throw Error(

@@ -9,6 +9,7 @@ import type {
   OAuthMetadata,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { boundedStream } from "./http.js";
+import { OAuthRequired } from "./errors.js";
 
 export type OAuth = { issuer: string; clientId: string; scopes: string[] };
 type Grant = {
@@ -105,6 +106,11 @@ export class OAuthSession {
   ) {
     this.binding = hash(JSON.stringify([scope, resource, options]));
     this.file = join(home, "oauth-" + this.binding + ".json");
+  }
+  // Doctor can report a missing grant without decrypting credentials or
+  // contacting the issuer. Presence alone says nothing about validity.
+  get hasGrant() {
+    return process.platform === "win32" ? existsSync(this.file) : !!this.grant;
   }
   private load() {
     if (process.platform === "win32") {
@@ -337,7 +343,7 @@ export class OAuthSession {
       this.save(tokens, options.metadata);
     } catch {
       if (previous === this.load()) this.clear();
-      throw Error("OAuth refresh failed. Use /mcp auth.");
+      throw new OAuthRequired(true);
     }
   }
   async authorization(
@@ -348,7 +354,7 @@ export class OAuthSession {
     guard();
     signal.throwIfAborted();
     const current = this.load();
-    if (!current) throw Error("Run /mcp auth first");
+    if (!current) throw new OAuthRequired();
     if (current.expiresAt <= Date.now()) {
       this.inflight ??= this.refresh(signal, guard).finally(() => {
         this.inflight = undefined;

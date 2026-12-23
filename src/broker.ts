@@ -1,4 +1,5 @@
 import { assessRisk } from "./security/risk.js";
+import { McpNotDispatched } from "./mcp/errors.js";
 import { webSearch, searchRequest, parseSearch } from "./security/search.js";
 import { JobSupervisor, jobTools } from "./security/jobs.js";
 import { canVarySource, type GrantRequest } from "./security/approvals.js";
@@ -200,6 +201,7 @@ export class Broker {
         handle: async (call, signal, waiting) => {
           if (
             call.name !== name ||
+            (effect === "external" && !this.extension?.tools.includes(tool)) ||
             this.permission !== policy.permission ||
             this.config.trustVersion !== grant
           )
@@ -230,7 +232,7 @@ export class Broker {
   async effect<T>(
     args: unknown,
     run: (operationId: string) => Promise<T>,
-    ambiguous = false,
+    ambiguous: boolean | "mcp" = false,
   ) {
     if (this.files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
@@ -245,7 +247,13 @@ export class Broker {
       // open until a human reconciles the journal, including after a restart.
       if (this.files.hasPending())
         fail("Pending patch: reconcile before continuing. " + String(error), 3);
-      if (!ambiguous) this.db.finish(this.id, op, { error: String(error) });
+      if (ambiguous === "mcp" && error instanceof McpNotDispatched)
+        this.db.finish(this.id, op, {
+          dispatched: false,
+          error: error.message,
+        });
+      else if (!ambiguous)
+        this.db.finish(this.id, op, { error: String(error) });
       throw error;
     }
     this.db.finish(this.id, op, result);
@@ -469,6 +477,12 @@ export class Broker {
         });
       return denied;
     }
+    // Both the read and external prompts below can yield to a reconnect.
+    // Pin the registration before either prompt, even for an unchanged name.
+    const external =
+      effect === "external"
+        ? extension?.tools.find((t) => t.name === name)
+        : undefined;
     // Preparation (including fingerprints, diffs and revision hashes) itself
     // consumes workspace inputs. Get explicit permission before reading any.
     if (
@@ -698,11 +712,10 @@ export class Broker {
         true,
       );
     }
-    if (
-      this.extension?.tools.some((t) => t.name === name) &&
-      (await check("external", "MCP • external side effects"))
-    ) {
+    if (external && (await check("external", "MCP • external side effects"))) {
       guard();
+      if (!extension!.tools.includes(external))
+        fail("Tool registration changed", 3);
       return this.effect(
         { name, args: a },
         async () => {
@@ -712,7 +725,7 @@ export class Broker {
             ? { ok: true, content: config.clean(content) }
             : denied;
         },
-        true,
+        "mcp",
       );
     }
     return denied;

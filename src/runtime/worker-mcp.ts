@@ -76,7 +76,7 @@ export async function attachServers(
               ),
             };
           },
-          true,
+          "mcp",
         );
         return content.content;
       },
