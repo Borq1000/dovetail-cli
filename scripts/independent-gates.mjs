@@ -29,6 +29,8 @@ for (const name of probes) {
 
 const mandatory = {
   G01: [
+    "SDK concurrent first use from six projects",
+    "SDK launches per-project isolated JSONL sessions",
     "F228 /export after restart",
     "F228 a concurrent writer",
     "F228 a same-size modification",
@@ -39,6 +41,14 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "F042 versioned planning",
+    "F042 broker rejects writes",
+    "F042 consent cannot cross attempts",
+    "F052 a stale Git spelling",
+    "F052 distinct Git index entries",
+    "F052 an untracked case rename",
+    "F052 mixed selection preserves",
+    "F052 competing spellings",
     "F007 concurrent build roles",
     "F007 reassignment fences",
     "F007 F014 rejected delivery across a role change",
@@ -58,6 +68,12 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F154 exec verifies an actual file",
+    "F154 a green unrelated test",
+    "F154 journal failure",
+    "F235 F236 CLI crash and resume during rollback",
+    "F235 kill between tool and snapshot",
+    "F237 compare a failure",
     "F235 F236 CLI crash and resume during alternating",
     "F235 F236 CLI crash and resume during failure",
     "F235 F236 CLI crash and resume during fresh",
@@ -83,6 +99,8 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "N02 coordinator allocation blocks one worker before dispatch: tokens",
+    "N02 coordinator allocation blocks one worker before dispatch: money",
     "F012 CLI with restricted read-only hierarchy and local HTTP model: policy",
     "F150 a denied CLI delegation",
     "F150 failed journal insert",
@@ -185,6 +203,10 @@ const mandatory = {
     "G10 ordered patch tracks",
   ],
   G11: [
+    "F106 a second CLI cannot lose",
+    "F106 project config survives process exit",
+    "F117–F119 CLI restores project override",
+    "F118 reconnect during schema transmission",
     "F098 HTTP refusal",
     "F100 resource-only pages",
     "F103 local review receives",
@@ -212,6 +234,10 @@ const mandatory = {
   ],
 };
 const suites = [
+  "sdk",
+  "store-start",
+  "plan44",
+  "completion44",
   "access",
   "dashboard",
   "browser-diagnostics",
@@ -273,6 +299,11 @@ const suites = [
   .concat(
     [
       "identity",
+      "plan44",
+      "completion44",
+      "experiments",
+      "mcp-config",
+      "mcp-scope",
       "f009",
       "provider-switch",
       "agent-cost",
