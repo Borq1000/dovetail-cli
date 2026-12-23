@@ -163,8 +163,21 @@ export class Journal {
   }
   history(): History {
     this.binding.check();
+    return Journal.readHistory(this.manifest);
+  }
+  static hasPending(state: string, workspace: string, session: string) {
+    const manifest = join(
+      state,
+      "patches",
+      sha(workspace),
+      sha(session),
+      "history.json",
+    );
+    return !!Journal.readHistory(manifest).pending;
+  }
+  private static readHistory(manifest: string): History {
     try {
-      return JSON.parse(fs.readFileSync(this.manifest, "utf8"));
+      return JSON.parse(fs.readFileSync(manifest, "utf8"));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return { done: [], redo: [], points: [] };

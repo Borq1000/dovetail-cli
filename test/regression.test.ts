@@ -13,6 +13,8 @@ import { Broker } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import { revision, suite } from "../src/evidence.js";
+import { Terminal } from "../src/tui/index.js";
+import { interactive } from "../src/interactive.js";
 test("A19 no help, empty or collection-only output as verification", () => {
   const node = { executable: "node", argv: ["--test"] };
   assert.equal(suite(node, "# tests 0\n# pass 0", true), false);
@@ -189,6 +191,29 @@ test("A13/A14 broker keeps partially applied patches unknown and blocks subseque
   const reopened = open();
   const [operation] = db.unknown(id);
   assert.equal(operation.args.name, "apply_patch");
+  // Without read permission, /continue must still see the journal marker
+  // and stop before offering to reconcile the operation.
+  c.trust(false);
+  const output: string[] = [];
+  t.mock.method(Terminal.prototype, "write", (line: string) => output.push(line));
+  t.mock.method(
+    Terminal.prototype,
+    "run",
+    async (dispatch: Parameters<Terminal["run"]>[0]) => {
+      await dispatch("/continue", signal);
+    },
+  );
+  await interactive({
+    db,
+    session: db.resume(id),
+    config: c,
+    permission: "ask",
+    plain: true,
+    limits: { maxSteps: 1, maxActions: 1, timeoutMs: 1000 },
+  });
+  assert.match(output.join("\n"), /interrupted patch with \/recover/);
+  assert.equal(db.unknown(id).length, 1);
+  c.trust(true);
   const facts = reopened.files.inspectRecovery()!;
   assert.deepEqual(
     facts.paths.map((p) => p.state),

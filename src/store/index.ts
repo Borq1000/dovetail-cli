@@ -784,6 +784,7 @@ export class Store {
       return false;
     }
     try {
+      this.assertGoalReady(id);
       view.revision = current?.();
     } catch {
       // Incomplete enumeration or unreadable files cannot prove freshness.
@@ -1072,6 +1073,14 @@ export class Store {
         "SELECT session, operationId, started FROM ops JOIN sessions ON sessions.id=ops.session WHERE workspace=? AND finished IS NULL ORDER BY started",
       )
       .all(this.workspace);
+  }
+  assertGoalReady(id: string) {
+    this.assertResolved();
+    if (
+      this.patchHome &&
+      Journal.hasPending(this.patchHome, this.workspace, id)
+    )
+      throw Error("Interrupted patch • inspect /recover before continuing");
   }
   assertResolved() {
     this.display?.fence();

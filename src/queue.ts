@@ -1,7 +1,7 @@
 ﻿import { fireHook } from "./extensions/hooks.js";
 import { randomUUID } from "node:crypto";
 import { revision } from "./evidence.js";
-import { criteria, type Evaluation } from "./obligations.js";
+import { criteria, latestChecks, type Evaluation } from "./obligations.js";
 import type { Check, Goal, Outcome } from "./core/index.js";
 import type { Store } from "./store/index.js";
 
@@ -77,13 +77,18 @@ export class GoalQueue {
         (item) =>
           !current ||
           item.receipt?.evaluation?.revision !== current ||
-          item.receipt.evaluation.policy !== 2,
+          item.receipt.evaluation.policy !== 2 ||
+          // Older receipts could mask a failed suite with a stale marker.
+          !Array.isArray(item.receipt.checks) ||
+          [...latestChecks(item.receipt.checks, current).values()].some(
+            (check) => check.exitCode !== 0,
+          ),
       )
       .map((item) => item.id);
   }
   private current() {
     if (!this.readable()) throw Error("Read access required for verification");
-    this.db.assertResolved();
+    this.db.assertGoalReady(this.session);
     return revision(this.db.root);
   }
   previous(id: string): Goal | undefined {
@@ -138,7 +143,7 @@ export class GoalQueue {
     editable(item);
     if (items.some((t) => t.state === "active" && t.id !== id))
       throw Error("Another task is active");
-    this.db.assertResolved();
+    this.db.assertGoalReady(this.session);
     delete item.receipt;
     item.state = "active";
     return this.persist(item, turn);

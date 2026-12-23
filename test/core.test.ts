@@ -717,6 +717,30 @@ test("F236 low-information loops cannot exhaust a long step budget even with one
   assert.equal(runner.requests.length, 4);
 });
 
+test("G03 an inconclusive rerun cannot erase a failing suite on unchanged bytes", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-rerun-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "ok.txt"), "valid");
+  for (const corrected of [false, true]) {
+    const outcome = await setup(
+      [[call("failed"), call("inconclusive"), call("retry"), done], ready],
+      {
+        task: "Create ok.txt containing the exact text valid",
+        verificationRoot: () => root,
+        currentRevision: () => "v1",
+        async execute(c) {
+          if (c.id === "failed") return checked(1);
+          if (c.id === "inconclusive")
+            return { ok: true, content: "0 tests" };
+          return checked(0, corrected ? "node --test" : "node --test smoke");
+        },
+      },
+    ).run();
+    assert.equal(outcome.status, corrected ? "completed" : "blocked");
+    if (!corrected) assert.match(outcome.next, /Failed check: node --test/);
+  }
+});
+
 test("G03 an edited incidental artifact and unrelated passing smoke cannot prove a compound goal", async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-scope-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));

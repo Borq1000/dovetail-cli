@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import fs, {
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -14,6 +14,7 @@ import { criteria, evaluate } from "../src/obligations.js";
 import { Store } from "../src/store/index.js";
 import { revision } from "../src/evidence.js";
 import { GoalQueue } from "../src/queue.js";
+import { Journal, current, sha } from "../src/tools/files.js";
 
 function fixture(t: test.TestContext) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "proof-")));
@@ -69,7 +70,7 @@ function fixture(t: test.TestContext) {
     });
     return { task, out };
   };
-  return { root, queue, artifact, run, db, id };
+  return { root, home: join(dir, "home"), queue, artifact, run, db, id };
 }
 const objective = "Create report.txt containing the exact text Hello";
 
@@ -120,6 +121,60 @@ test("G03 manual approval is revision and attempt scoped", async (t) => {
   writeFileSync(artifact, "drift");
   assert.throws(() => queue.approve(task.id, attemptId, evaluation.revision));
 });
+test("G03 a reconciled operation cannot hide an interrupted patch from goal approval", async (t) => {
+  const { root, home, run, queue, db, id, artifact } = fixture(t);
+  writeFileSync(artifact, "Hello");
+  const { task, out } = await run(objective, ["human:review"]);
+  const { attemptId, evaluation } = queue.finish(task.id, out).receipt!;
+  const journal = new Journal(root, home, id);
+  const before = current(root, "report.txt").version!;
+  const after = { ...before, hash: sha("new") };
+  const rename = fs.renameSync;
+  const failure = t.mock.method(
+    fs,
+    "renameSync",
+    (...args: Parameters<typeof rename>) => {
+      if (args[1] === artifact) throw Error("ENOSPC");
+      rename(...args);
+    },
+  );
+  db.begin(id, "edit", {});
+  assert.throws(
+    () =>
+      journal.commit(
+        "edit",
+        [{ path: "report.txt", before, after }],
+        new Map([
+          [before.hash, "Hello"],
+          [after.hash, "new"],
+        ]),
+      ),
+    /ENOSPC/,
+  );
+  failure.mock.restore();
+  // A legacy /continue with read permission off could reconcile the operation
+  // while leaving the actual journal pending on disk.
+  db.finish(id, "edit", { reconciled: "manual" });
+  assert.equal(revision(root), evaluation.revision);
+  assert.equal(journal.inspectRecovery()?.paths[0].state, "unchanged");
+  assert.equal(
+    db.refreshEvidence(id, () => revision(root)),
+    true,
+  );
+  assert.equal(queue.list()[0].state, "stale");
+  assert.throws(() => queue.approve(task.id, attemptId, evaluation.revision));
+  assert.throws(() => queue.start(task.id), /recover/);
+  journal.recover(journal.inspectRecovery()!);
+  assert.equal(
+    db.refreshEvidence(id, () => revision(root)),
+    false,
+  );
+  assert.equal(
+    queue.approve(task.id, attemptId, evaluation.revision).state,
+    "completed",
+  );
+});
+
 test("G03 failed check overrides all successful artifact conditions", async (t) => {
   const { run, queue, artifact } = fixture(t);
   writeFileSync(artifact, "Hello");
@@ -191,6 +246,11 @@ test("G03 stale when access revoked or effects unknown, fail closed for legacy c
   db.finish(id, "op", {});
   assert.equal(queue.list()[0].state, "completed");
   const legacy = queue.list()[0];
+  const masked = structuredClone(legacy);
+  masked.receipt!.checks[0].exitCode = 1;
+  masked.receipt!.checks[0].stale = true;
+  db.append(id, "task.queue", masked);
+  assert.equal(queue.list()[0].state, "stale");
   delete legacy.receipt!.evaluation.policy;
   db.append(id, "task.queue", legacy);
   assert.equal(queue.list()[0].state, "stale");

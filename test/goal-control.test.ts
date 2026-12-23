@@ -141,6 +141,8 @@ test("F247 goal stop typed before the last worker returns survives a focus chang
 for (const scenario of [
   "approval",
   "implicit",
+  "handoff",
+  "manual",
   "pause",
   "stop",
   "write",
@@ -312,6 +314,21 @@ for (const scenario of [
               : undefined;
           const pending = this["pending"];
           const signal = this["active"]!.signal;
+          if (scenario === "manual") {
+            release();
+            await io.until(() => !this["active"]);
+            const state = () => q.list().find((x) => x.id === target)?.state;
+            assert.equal(state(), "awaiting_confirmation");
+            io.enter("/goal approve " + target);
+            await io.until(() => !!this["pending"]);
+            const approval = this["active"]!.signal;
+            io.enter("y");
+            io.enter("/stop");
+            assert.equal(approval.reason, "stop");
+            await io.until(() => !this["active"]);
+            assert.equal(state(), "awaiting_confirmation");
+            return;
+          }
           io.enter("/goal stop " + other.id);
           io.enter("/goal pause " + target + " extra");
           assert.equal(this["pending"], pending);
@@ -332,6 +349,23 @@ for (const scenario of [
           if (dialog) assert.equal(await dialog, "AbortError");
           release();
           await io.until(() => !this["active"]);
+          if (scenario === "handoff") {
+            db.append(session.id, "tool.result", {
+              name: "read_file",
+              ok: true,
+              content: "x".repeat(12_000),
+            });
+            db.compact(session.id);
+            io.enter("/model right");
+            await io.until(() => !!this["pending"]);
+            io.enter("summary");
+            await io.until(() => !!this["pending"] || !this["active"]);
+            assert(this["pending"], io.output.slice(-500));
+            io.enter("y");
+            await io.until(() => !this["active"]);
+            assert.equal(db.resume(session.id).profile, "right");
+            assert.equal(db.currentGoal(session.id), undefined);
+          }
         } finally {
           release();
           this.close();
@@ -351,6 +385,17 @@ for (const scenario of [
     db = new Store(root, home);
     db.resume(session.id);
     const restored = new GoalQueue(db, session.id, () => true).list();
+    if (scenario === "handoff") {
+      assert.equal(db.currentGoal(session.id), undefined);
+      return;
+    }
+    if (scenario === "manual") {
+      assert.equal(
+        restored.find((x) => x.id === target)?.state,
+        "awaiting_confirmation",
+      );
+      return;
+    }
     assert.equal(restored.length, 2);
     assert.equal(restored.find((x) => x.id === target)?.state, expected);
     assert.equal(restored.find((x) => x.id === other.id)?.state, "queued");

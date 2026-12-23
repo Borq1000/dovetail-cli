@@ -823,7 +823,14 @@ export async function interactive(o: Options) {
         const summary = db.handoff(s.id) || fail("Use /compact or edit");
         text = summary.text;
         const goal = latest("goal.updated");
-        if (goal) {
+        const queued = goal?.queueId
+          ? new GoalQueue(db, s.id, canRead)
+              .list()
+              .find((item) => item.id === goal.queueId)
+          : undefined;
+        if (queued?.state === "cancelled") {
+          text += "\nThe previous goal was cancelled. Do not resume it.";
+        } else if (goal) {
           const { queueId, verification, attemptId, failures, ...approved } =
             goal;
           carry = { ...approved, doneEvidence: [], artifacts: [] };
@@ -2302,6 +2309,7 @@ export async function interactive(o: Options) {
                   "\nПодтвердить все ручные условия для этой ревизии?",
               )
             ) {
+              signal.throwIfAborted();
               trusted();
               show(
                 queue.approve(
@@ -2391,7 +2399,9 @@ export async function interactive(o: Options) {
         refreshEvidence();
         const goal = latest("goal.updated") as
           (Goal & { queueId?: string }) | undefined;
-        if (canRead() && broker.files.inspectRecovery())
+        // Consult journal metadata even when workspace reads are disabled.
+        // Otherwise a manual reconciliation can strand an unfinished patch.
+        if (broker.files.hasPending())
           fail("Inspect the interrupted patch with /recover first", 3);
         const unresolved = db.unknown(id);
         for (const op of unresolved) {

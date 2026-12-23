@@ -145,6 +145,14 @@ export function criteria(goal: Contract, machineContract = false): Criterion[] {
   return list;
 }
 
+// An inconclusive command can invalidate a pass, but cannot repair a
+// failure on these same bytes. Only a later run of that suite can do so.
+export function latestChecks(checks: Check[], revision: string) {
+  return new Map(
+    checks.filter((c) => c.revision === revision).map((c) => [c.command, c]),
+  );
+}
+
 export function evaluate(
   goal: Contract & { doneEvidence: Check[] },
   revision: string,
@@ -161,11 +169,7 @@ export function evaluate(
     passed: [],
     artifacts: [],
   };
-  const latest = new Map(
-    goal.doneEvidence
-      .filter((c) => !c.stale && c.revision === revision)
-      .map((c) => [c.command, c]),
-  );
+  const latest = latestChecks(goal.doneEvidence, revision);
   for (const c of latest.values())
     if (c.exitCode !== 0 || !c.command || /^(?:human|review):/.test(c.command))
       result.missing.push("Failed check: " + c.command);
@@ -222,6 +226,7 @@ export function evaluate(
       );
       if (
         !check ||
+        check.stale ||
         check.exitCode !== 0 ||
         !check.revision ||
         (c.kind === "output" && !check.summary.includes(c.expected)) ||
