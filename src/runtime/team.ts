@@ -28,6 +28,8 @@ type Member = {
   task: string;
   attempt: string;
   started: number;
+  pausedAt?: number;
+  pausedMs?: number;
   state: string;
   tool?: string;
   size?: number;
@@ -356,17 +358,25 @@ export class Team {
     for (const mail of this.messages.values())
       if (mail.state !== "accepted" && mail.state !== "cancelled")
         pending.set(mail.to, (pending.get(mail.to) ?? 0) + 1);
-    return [...this.members.values()].map((m) => ({
-      ...m,
-      elapsedMs: Math.max(
-        0,
-        (m.ended ?? this.observed.get(m.id) ?? Date.now()) - m.started,
-      ),
-      pending: pending.get(m.id) ?? 0,
-      permissions: this.awaiting()
-        .filter((x) => x.agent === m.id)
-        .map((x) => x.action),
-    }));
+    const now = Date.now();
+    return [...this.members.values()].map((m) => {
+      const end = m.ended ?? this.observed.get(m.id) ?? now;
+      const elapsedMs = Math.max(0, end - m.started);
+      const pausedMs = Math.min(
+        elapsedMs,
+        (m.pausedMs ?? 0) + Math.max(0, end - (m.pausedAt ?? end)),
+      );
+      return {
+        ...m,
+        elapsedMs,
+        pausedMs,
+        activeMs: elapsedMs - pausedMs,
+        pending: pending.get(m.id) ?? 0,
+        permissions: this.awaiting()
+          .filter((x) => x.agent === m.id)
+          .map((x) => x.action),
+      };
+    });
   }
   history(id: string) {
     return this.db
@@ -545,10 +555,17 @@ export class Channel {
   }
   resume() {
     if (!this.hold || !this.live) return;
+    this.endPause(Date.now());
     this.hold.release();
     this.hold = undefined;
     this.member.state = "running";
     this.team.changed(this.member);
+  }
+  private endPause(now: number) {
+    if (this.member.pausedAt === undefined) return;
+    this.member.pausedMs =
+      (this.member.pausedMs ?? 0) + Math.max(0, now - this.member.pausedAt);
+    this.member.pausedAt = undefined;
   }
   stop() {
     this.abort.abort();
@@ -560,7 +577,12 @@ export class Channel {
       : this.signal;
     while (this.hold) {
       signal.throwIfAborted();
-      this.member.state = "paused";
+      // The request can precede this safe point by a long-running operation.
+      if (this.member.pausedAt === undefined) {
+        this.member.state = "paused";
+        this.member.pausedAt = Date.now();
+        this.team.changed(this.member);
+      }
       const hold = this.hold;
       // An individual timeout must not resolve the shared pause latch.
       let wake!: () => void;
@@ -647,6 +669,7 @@ export class Channel {
     for (const child of this.team.active.values())
       if (child.member.parent === this.member.id) child.stop();
     this.member.ended = Date.now();
+    this.endPause(this.member.ended);
     this.member.state = this.signal.aborted ? "cancelled" : state;
     this.member.tool = undefined;
     this.member.summary = summary

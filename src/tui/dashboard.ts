@@ -4,6 +4,7 @@ import { fit, line, sanitize } from "./input.js";
 export type Entry = { seq: number; label: string; body: string; kind: string };
 export type BoardMember = {
   id: string;
+  attempt?: string;
   parent?: string;
   profile: string;
   role: string;
@@ -13,6 +14,8 @@ export type BoardMember = {
   state: string;
   tool?: string;
   elapsedMs: number;
+  activeMs?: number;
+  pausedMs?: number;
   requests: number;
   pending: number;
   permissions?: string[];
@@ -33,21 +36,30 @@ export type Board = {
   target: string;
   decisions?: { agent: string; action: string }[];
 };
-type Cursor = { selected?: number; expanded?: number; offset: number };
+type Cursor = {
+  attempt?: string;
+  selected?: Entry;
+  expanded?: number;
+  offset: number;
+  move: number;
+};
 function time(ms: number) {
   const s = Math.floor(Math.max(0, ms) / 1000);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
-function wrap(text: string, columns: number, max = 2000) {
-  const out: string[] = [];
+function wrap(text: string, columns: number, max = 6001) {
+  const out: { text: string; start: number }[] = [];
+  let start = 0;
   for (let row of sanitize(text).split("\n")) {
     if (out.length >= max) break;
     do {
       const next = fit(row, columns);
-      out.push(next);
+      out.push({ text: next, start });
+      start += next.length;
       if (!next || out.length >= max) break;
       row = row.slice(next.length);
     } while (row);
+    start++;
   }
   return out;
 }
@@ -82,6 +94,11 @@ export class Dashboard {
   private id?: string;
   private panel: "team" | "feed" | "diff" = "team";
   private cursors = new Map<string, Cursor>();
+  private layout?: {
+    entry: Entry;
+    columns: number;
+    rows: ReturnType<typeof wrap>;
+  };
   composing = false;
   private index(s: Board) {
     let index = s.members.findIndex((m) => m.id === (this.id ?? s.target));
@@ -89,21 +106,31 @@ export class Dashboard {
     if (s.members[index]) this.id = s.members[index].id;
     return index;
   }
-  private cursor() {
+  private cursor(member: BoardMember) {
     const key = this.id + "/" + this.panel;
-    if (!this.cursors.has(key)) this.cursors.set(key, { offset: 0 });
-    return this.cursors.get(key)!;
+    let c = this.cursors.get(key);
+    if (!c || c.attempt !== member.attempt)
+      c = { offset: 0, move: 0, attempt: member.attempt };
+    this.cursors.delete(key);
+    this.cursors.set(key, c);
+    if (this.cursors.size > 80)
+      this.cursors.delete(this.cursors.keys().next().value!);
+    return c;
   }
-  private entries(member: BoardMember) {
-    return this.panel === "diff"
-      ? member.events.filter((e) => e.kind === "diff")
-      : member.events;
+  private entries(member: BoardMember, cursor: Cursor) {
+    const entries =
+      this.panel === "diff"
+        ? member.events.filter((e) => e.kind === "diff")
+        : member.events;
+    // Keep exactly one selected entry when the live window advances past it.
+    const pinned = cursor.selected;
+    return pinned && !entries.some((e) => e.seq === pinned.seq)
+      ? [pinned, ...entries]
+      : entries;
   }
   follow() {
-    const c = this.cursor();
-    c.selected = undefined;
-    c.expanded = undefined;
-    c.offset = 0;
+    this.cursors.delete(this.id + "/" + this.panel);
+    this.layout = undefined;
   }
   key(key: string, s: Board) {
     const i = this.index(s),
@@ -152,10 +179,10 @@ export class Dashboard {
         ]?.id;
       return;
     }
-    const c = this.cursor(),
-      events = this.entries(m);
+    const c = this.cursor(m),
+      events = this.entries(m, c);
     if (!events.length) return;
-    const pos = events.findIndex((e) => e.seq === c.selected);
+    const pos = events.findIndex((e) => e.seq === c.selected?.seq);
     const idx =
       pos < 0 ? (c.selected === undefined ? events.length - 1 : 0) : pos;
     if (key === "end") {
@@ -167,17 +194,15 @@ export class Dashboard {
       c.offset = 0;
     }
     if (key === "enter" || key === "right" || key === "left") {
-      c.selected = events[idx].seq;
+      c.selected = events[idx];
       c.offset = 0;
+      c.move = 0;
       c.expanded =
-        key === "left" || (key === "enter" && c.expanded === c.selected)
+        key === "left" || (key === "enter" && c.expanded === c.selected.seq)
           ? undefined
-          : c.selected;
+          : c.selected.seq;
     } else if (c.expanded !== undefined && key !== "home") {
-      c.offset = Math.max(
-        0,
-        c.offset + direction * (key.startsWith("page") ? 6 : 1),
-      );
+      c.move += direction * (key.startsWith("page") ? 6 : 1);
     } else {
       c.selected =
         events[
@@ -187,8 +212,9 @@ export class Dashboard {
                 events.length - 1,
                 Math.max(0, idx + direction * (key.startsWith("page") ? 6 : 1)),
               )
-        ].seq;
+        ];
       c.offset = 0;
+      c.move = 0;
       c.expanded = undefined;
     }
   }
@@ -257,6 +283,14 @@ export class Dashboard {
           m.state +
           " " +
           time(m.elapsedMs),
+        ...(m.pausedMs && m.activeMs !== undefined
+          ? [
+              (en ? "Active " : "Работа ") +
+                time(m.activeMs) +
+                (en ? " · Paused " : " · Пауза ") +
+                time(m.pausedMs),
+            ]
+          : []),
         ...(m.permissions ?? []).map(
           (x) => (en ? "Approval " : "Разрешение ") + x,
         ),
@@ -280,9 +314,9 @@ export class Dashboard {
         const latest = m.events.slice(-Math.max(1, size - detail.length));
         for (const entry of latest) detail.push("· " + entry.label);
       } else {
-        const c = this.cursor(),
-          entries = this.entries(m);
-        const selected = entries.findIndex((e) => e.seq === c.selected);
+        const c = this.cursor(m),
+          entries = this.entries(m, c);
+        const selected = entries.findIndex((e) => e.seq === c.selected?.seq);
         const n =
           selected < 0
             ? c.selected === undefined
@@ -303,14 +337,26 @@ export class Dashboard {
         );
         if (!event) detail.push(en ? "No activity" : "Пока нет событий");
         else if (c.expanded === event.seq) {
-          const rows = wrap(event.body, right);
-          c.offset = Math.min(
-            c.offset,
+          if (this.layout?.entry !== event || this.layout.columns !== right)
+            this.layout = {
+              entry: event,
+              columns: right,
+              rows: wrap(event.body, right),
+            };
+          const rows = this.layout.rows;
+          // Persist a text position, not a row number in one viewport width.
+          const line = rows.findLastIndex((row) => row.start <= c.offset);
+          const top = Math.min(
+            Math.max(0, line + c.move),
             Math.max(0, rows.length - Math.max(1, size - 2)),
           );
+          if (c.move) c.offset = rows[top].start;
+          c.move = 0;
           detail.push(
             "− " + event.label,
-            ...rows.slice(c.offset, c.offset + size - 2),
+            ...rows
+              .slice(top, top + Math.max(0, size - 2))
+              .map((row) => row.text),
           );
         } else {
           const offset = Math.max(0, n - size + 2);
