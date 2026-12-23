@@ -38,6 +38,7 @@ import { memoryRecipient } from "./store/memory.js";
 import { parseCompact } from "./store/focus.js";
 import { knowledgeCommand } from "./store/commands.js";
 import { blockingChecks, criteria } from "./obligations.js";
+import { ReferenceRoots, referenceName } from "./security/references.js";
 import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
@@ -173,6 +174,7 @@ export async function interactive(o: Options) {
     routes = new Map<string, string>();
 
   const registry = new AgentRegistry(c);
+  const references = new ReferenceRoots(c, () => registry.revision());
   const openBoard = () =>
     new Board(db, s.id, (jobs, seq) => team.observeBoard(jobs, seq));
   let board = openBoard();
@@ -961,6 +963,7 @@ export async function interactive(o: Options) {
     budget = nextBudget;
     approvals.clear();
     grants.clear("session");
+    references.clear();
     attached.clear();
     team = openTeam();
     board = openBoard();
@@ -1969,6 +1972,30 @@ export async function interactive(o: Options) {
           await reset(s);
         } else status();
         break;
+      case "roots": {
+        trusted();
+        if (!arg || arg === "list") {
+          show(references.list());
+          break;
+        }
+        writer();
+        if (first === "remove") {
+          show({ removed: references.remove(rest) });
+        } else if (first === "add") {
+          if (!tty || !["ask", "workspace"].includes(broker.permission))
+            fail("Reference access requires interactive ask or workspace permissions");
+          const [alias, tail] = split(rest);
+          const [agent, path] = split(tail);
+          if (agent !== "main" && !registry.list().some(item =>
+            item.name === agent && item.mode === "build" && item.tools?.includes(referenceName)))
+            fail("Select main or a build specialist with read_reference");
+          const added = await references.add(alias, agent, path, approve);
+          show({added, alias, agent});
+        } else fail("Use /roots add ALIAS main|SPECIALIST ABSOLUTE_DIRECTORY, list or remove ALIAS");
+        const reader = references.reader("main");
+        broker.reference = reader ? {reader, approve, verify: trusted} : undefined;
+        break;
+      }
       case "approvals":
         if (first === "match") {
           trusted();
@@ -2042,6 +2069,8 @@ export async function interactive(o: Options) {
             fail("Invalid permissions");
           approvals.clear();
           grants.clear("session");
+          references.clear();
+          broker.reference = undefined;
           await broker.jobs?.close();
           if (!["ask", "workspace"].includes(arg)) {
             await mcp?.close();
@@ -3630,7 +3659,7 @@ export async function interactive(o: Options) {
     function prompts(
       msg: string,
       owner: string,
-      action: WorkerApproval | "File edit" | "Process" | "Git operation" | "Network",
+      action: WorkerApproval | "File edit" | "Process" | "Git operation" | "Network" | "Reference",
       operation?: string,
       denyProject?: () => string,
     ) {
@@ -3638,7 +3667,7 @@ export async function interactive(o: Options) {
         authorize(operation);
         if (
           action === "MCP call" || action === "File edit" ||
-          action === "Process" || action === "Git operation" || action === "Network"
+          action === "Process" || action === "Git operation" || action === "Network" || action === "Reference"
         ) {
           const worker = team.active.get(owner);
           if (!worker || worker.signal.aborted || worker.pending())
@@ -3667,6 +3696,7 @@ export async function interactive(o: Options) {
             : action === "Process" ? "process"
             : action === "Git operation" ? "protected"
             : action === "Network" ? "network"
+            : action === "Reference" ? "read"
             : "external",
           operation,
           request: hash(msg),
@@ -3858,6 +3888,19 @@ export async function interactive(o: Options) {
             worker.onProjectDenial = (receipt) =>
               record("permission.decision", { ...receipt, batch, agent: agentId });
             if (mode === "build" && spec?.mode === "build" && spec.tools) {
+              const reader = spec.tools.includes(referenceName) && !spec.readPaths
+                ? references.reader(spec.name) : undefined;
+              if (reader) worker.reference = {
+                reader,
+                approve: (message, _s, _r, _e, deny) =>
+                  prompts(message, agentId, "Reference", undefined, deny),
+                verify: () => {
+                  verifyWorker();
+                  const active = team.active.get(agentId);
+                  if (!active || active.signal.aborted || active.pending())
+                    fail("Reference read superseded", 3);
+                },
+              };
               const tools = spec.tools.filter(
                 (name) => name === "http_get" || name === "web_search",
               );

@@ -1,4 +1,5 @@
 import { PermissionAttempt, type Relay } from "./security/permission-audit.js";
+import { referenceName, type ReferenceReader } from "./security/references.js";
 import { assessRisk } from "./security/risk.js";
 import { denialKey } from "./security/denials.js";
 import { FileDenied, fileToolAllowed } from "./security/file-rules.js";
@@ -121,7 +122,7 @@ function effectOf(name: string): Effect {
     ].includes(name)
   )
     return "protected";
-  if (name === demoTool.name) return "read";
+  if (name === demoTool.name || name === referenceName) return "read";
   if (name === httpTool.name || name === webSearch.name) return "network";
   if (name === "process_status") return "read";
   if (
@@ -182,6 +183,7 @@ export class Broker {
   extension?: Extension;
   approveExtension?: Approval;
   approveFile?: Approval;
+  reference?: { reader: ReferenceReader; approve: Approval; verify():void };
   approveProcess?: Approval;
   approveGit?: Approval;
   // Only an explicitly scoped build specialist may ask its parent to send
@@ -257,6 +259,8 @@ export class Broker {
       (t) =>
         t.effect === "read" || (write && fileToolAllowed(fileRules, t.name)),
     );
+    if (write && !demo && this.reference && ["ask", "workspace"].includes(this.permission))
+      tools.push(this.reference.reader.tool);
     if (write) {
       const gitPolicy = this.config.gitPolicy();
       if (!demo)
@@ -308,6 +312,7 @@ export class Broker {
       const { name } = tool;
       const effect = effectOf(name);
       const grant = this.config.trustVersion;
+      const reference = this.reference;
       const network = this.network;
       const endpoint = process.env.DOVETAIL_SEARCH_URL;
       // Include startup and cleanup in the outer deadline. The executor also
@@ -324,6 +329,7 @@ export class Broker {
         handle: async (call, signal, waiting) => {
           if (
             call.name !== name ||
+            (name === referenceName && this.reference !== reference) ||
             (effect === "network" && this.network !== network) ||
             (name === webSearch.name && process.env.DOVETAIL_SEARCH_URL !== endpoint) ||
             (effect === "external" && !this.extension?.tools.includes(tool)) ||
@@ -526,6 +532,7 @@ export class Broker {
     const endpoint = process.env.DOVETAIL_SEARCH_URL;
     const outbound = name === webSearch.name || name === httpTool.name;
     if (outbound && !this.networkAvailable(name)) return denied;
+    const reference = name === referenceName ? this.reference : undefined;
     const gitSnapshot =
       gitWrite && JSON.stringify([gitPolicy, config.fileRules]);
     const writing = action?.effect === "write";
@@ -576,6 +583,7 @@ export class Broker {
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
+      (!reference || this.reference === reference) &&
       (!outbound ||
         (this.networkAvailable(name) &&
           (!config.delegated || network === this.network) &&
@@ -601,6 +609,7 @@ export class Broker {
     const guard = () => {
       requireCurrent();
       if (outbound) network?.verify();
+      reference?.verify();
       if (blocked()) fail(denied.content, 3);
     };
     const policy = (effect: Effect, sandbox = false) => ({
@@ -703,7 +712,7 @@ export class Broker {
         ? undefined
         : { revised: !!attempt };
       const approval =
-        gitWrite && this.approveGit
+        reference ? reference.approve : gitWrite && this.approveGit
           ? this.approveGit
           : effect === "external" && this.approveExtension
             ? this.approveExtension
@@ -858,6 +867,16 @@ export class Broker {
             : this.jobs.list(true);
       guard();
       return { ok: true, content: config.clean(JSON.stringify(result)) };
+    }
+    if (name === referenceName) {
+      if (!reference || mode !== "build" || !["ask", "workspace"].includes(permission)) return denied;
+      validateAmendedCall(reference.reader.tool, call);
+      const file = reference.reader.prepare(String(a.root), String(a.path));
+      if (!(await check("read", file.detail, false, "", undefined, true))) return denied;
+      guard();
+      const content = file.read(guard);
+      guard();
+      return {ok:true, content};
     }
     if (action?.effect === "read" || name === "demo_test") {
       if (!(await check("read"))) return denied;

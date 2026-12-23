@@ -16,6 +16,7 @@
 `/profile [favorite on\|off]` | Параметры модели | Show model settings | —
 `/permissions [read-only\|ask\|accept-edits\|auto\|workspace\|custom]` | Изменить политику | Set permission policy | —
 `/approvals [list\|history [before-sequence]\|match test COMMAND\|revoke ID\|all\|unblock ID]` | Просмотр и отзыв правил | Manage grants and project denials | —
+`/roots [list\|add ALIAS AGENT ABSOLUTE_DIRECTORY\|remove ALIAS]` | Внешние каталоги для чтения | Manage read-only reference directories | —
 `/trust [on\|off]` | Доверие к папке | Manage directory trust | —
 `/sandbox` | Границы изоляции | Show isolation limits | —
 `/ask [question]` | Консультация | Ask a question | →

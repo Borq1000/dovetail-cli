@@ -46,6 +46,7 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Просмотр и отзыв правил",
     "Manage grants and project denials",
   ],
+  ["roots", "[list|add ALIAS AGENT ABSOLUTE_DIRECTORY|remove ALIAS]", "Внешние каталоги для чтения", "Manage read-only reference directories"],
   ["trust", "[on|off]", "Доверие к папке", "Manage directory trust"],
   ["sandbox", "", "Границы изоляции", "Show isolation limits"],
   ["ask", "[question]", "Консультация", "Ask a question", true],

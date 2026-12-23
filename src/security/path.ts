@@ -62,7 +62,7 @@ function within(root: string, path: string) {
   return rel;
 }
 const win = process.platform === "win32";
-function checkFormat(p: string) {
+export function checkFormat(p: string) {
   if (
     /^[\\/]{2}|[\x00-\x1f]|^[A-Za-z]:(?![\\/])/.test(p) ||
     p.replace(win ? /^[a-z]:/i : /^$/, "").includes(":")
