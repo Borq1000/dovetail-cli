@@ -351,6 +351,10 @@ const isolation = [
   "--pids-limit=64",
   "--tmpfs",
   "/tmp:rw,size=128m",
+  // UID 65534 defaults to /nonexistent on Debian. Give tools such as pwsh
+  // a per-container home without relaxing the read-only root or host mount.
+  "--env",
+  "HOME=/tmp",
   "--no-healthcheck",
   "--entrypoint",
   "/bin/sh",
@@ -555,7 +559,6 @@ export function runtimeOptions(root: string, runtime?: string): string[] {
       ",target=/opt/toolchain,readonly,bind-recursive=disabled",
     ...[
       "PATH=/opt/toolchain/bin:/opt/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin",
-      "HOME=/tmp",
       "GOCACHE=/tmp/gocache",
       "GOPATH=/tmp/gopath",
       "GOTOOLCHAIN=local",

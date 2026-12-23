@@ -41,3 +41,20 @@ $env:DOVETAIL_WORKER_TEST_IMAGE = "node:24-bookworm"
 Для Bash и PowerShell Core сценарии сверяют признаки интерпретатора, рабочий каталог, значение `CI` и два буквальных аргумента. Сценарий проверяет отсутствие `.env` и записывает временный файл, который должен остаться внутри контейнера. Изменение сценария во время повторного согласования прерывает запуск. В отдельной серии с образом без `powershell.exe` и `cmd.exe` ожидается код 127 от каждого вызова и идентификатор контейнера в журнале.
 
 Встроенная изоляция поддерживает Linux. Успешный запуск Windows PowerShell и CMD в изолированной среде Windows остаётся непроверенным.
+
+## Воспроизведение с PowerShell Core
+
+Стенд Linux amd64 использует имеющийся локально Node 24 Bookworm и [пакет Microsoft для Debian 12](https://packages.microsoft.com/debian/12/prod/pool/main/p/powershell/). При первой подготовке нужен доступ к репозиторию Microsoft. SHA-256 пакета версии 7.6.9 сверяется с [индексом Microsoft](https://packages.microsoft.com/debian/12/prod/dists/bookworm/main/binary-amd64/Packages) и закреплён в [рецепте образа](../scripts/pwsh56.Dockerfile). Содержимое устанавливается только в образ. [Обзор PowerShell в Docker](https://learn.microsoft.com/en-us/powershell/scripting/install/powershell-in-docker).
+
+~~~powershell
+$dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+Invoke-WebRequest -UseBasicParsing -Uri https://packages.microsoft.com/debian/12/prod/pool/main/p/powershell/powershell_7.6.9-1.deb_amd64.deb -OutFile (Join-Path $dir.FullName powershell.deb)
+docker build --network none --pull=false -t dovetail-pwsh:7.6.9-node24 -f scripts/pwsh56.Dockerfile $dir.FullName
+if ($LASTEXITCODE) { throw 'Docker build failed' }
+$env:DOVETAIL_WORKER_TEST_IMAGE = "node:24-bookworm"
+$env:DOVETAIL_PWSH_TEST_IMAGE = "dovetail-pwsh:7.6.9-node24"
+npm.cmd run build
+node --test dist/test/shell50.test.js
+~~~
+
+На исходном запуске без подключаемого SDK оба экземпляра `pwsh` завершались с кодом 139 при инициализации конфигурации в `/nonexistent`. Теперь `HOME=/tmp` задаётся в отдельном tmpfs каждого контейнера, в том числе при отсутствии SDK. Проверены пустой начальный каталог по контрольному имени, локальная запись внутри контейнера, буквальные аргументы, ограничение окружения и отказ при изменении сценария перед исполнением. Эта проверка не покрывает нативные `powershell.exe` и `cmd.exe` в Windows-контейнере.

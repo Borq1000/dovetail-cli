@@ -143,6 +143,8 @@ const probes = [
     interpreter: /^Core$/,
     script: [
       "if (Test-Path -LiteralPath '../.env') { exit 29 }",
+      "if ($env:HOME -cne '/tmp' -or (Test-Path -LiteralPath '/tmp/dovetail-pwsh-home')) { exit 30 }",
+      "Set-Content -LiteralPath /tmp/dovetail-pwsh-home -Value disposable -ErrorAction Stop",
       "$PSVersionTable.PSEdition",
       "$PWD.Path",
       "$env:CI",
