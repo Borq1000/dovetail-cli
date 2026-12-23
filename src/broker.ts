@@ -1,3 +1,4 @@
+import { assessRisk } from "./security/risk.js";
 import { webSearch, searchRequest, parseSearch } from "./security/search.js";
 import { JobSupervisor, jobTools } from "./security/jobs.js";
 import { canVarySource, type GrantRequest } from "./security/approvals.js";
@@ -26,16 +27,53 @@ import {
   type Result,
   type Tool,
   type Mode,
+  revisedArguments,
+  validateAmendedCall,
   demoTest,
   demoTool,
 } from "./core/index.js";
 import { type Call } from "./providers/index.js";
 import { Store } from "./store/index.js";
 import { Config, fail, hash } from "./config.js";
+export type ActionEdit = { revised: boolean; update?: string };
+class Revision {
+  constructor(
+    readonly next: Call,
+    readonly sandbox: boolean,
+    readonly recheck: () => void,
+  ) {}
+}
+function amended(call: Call, update: string, tool: Tool, config: Config): Call {
+  if (Buffer.byteLength(update) > 65536 || config.clean(update) !== update)
+    fail("Edited fields exceed 64 KiB or include redacted values", 3);
+  let changes: unknown;
+  try {
+    changes = JSON.parse(update);
+  } catch {
+    fail("Provide a JSON object of replacement fields", 3);
+  }
+  if (
+    !changes ||
+    typeof changes !== "object" ||
+    Array.isArray(changes) ||
+    !Object.keys(changes).length ||
+    Object.keys(changes).some((key) =>
+      ["__proto__", "constructor", "prototype"].includes(key),
+    )
+  )
+    fail("Invalid argument fields", 3);
+  const next = { ...call, arguments: { ...call.arguments, ...changes } };
+  const json = JSON.stringify(next.arguments);
+  if (json === JSON.stringify(call.arguments) || config.clean(json) !== json)
+    fail("Unchanged or redacted action", 3);
+  validateAmendedCall(tool, next);
+  return next;
+}
 export type Approval = (
   detail: string,
   scope?: string,
   request?: GrantRequest,
+  edit?: ActionEdit,
 ) => Promise<boolean>;
 export type Registration = {
   tool: Tool;
@@ -226,16 +264,28 @@ export class Broker {
     const start = performance.now();
     let status = "error";
     try {
-      const result = await this.executeChecked(
-        call,
-        mode,
-        signal,
-        waiting,
-        requireIsolation,
-        stillRequested,
-      );
-      status = result.ok ? "ok" : result.denied ? "denied" : "failed";
-      return result;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result = await this.executeChecked(
+            call,
+            mode,
+            signal,
+            waiting,
+            requireIsolation,
+            stillRequested,
+            attempt,
+          );
+          status = result.ok ? "ok" : result.denied ? "denied" : "failed";
+          if (attempt && !result.denied)
+            result[revisedArguments] = call.arguments;
+          return result;
+        } catch (error) {
+          if (!(error instanceof Revision)) throw error;
+          error.recheck();
+          call = error.next;
+          requireIsolation ||= error.sandbox;
+        }
+      }
     } finally {
       fireHook(this.db, this.id, "PostToolUse", {
         ...info,
@@ -250,7 +300,8 @@ export class Broker {
     signal: AbortSignal,
     waiting: () => void,
     requireIsolation: boolean,
-    stillRequested?: () => boolean,
+    stillRequested: (() => boolean) | undefined,
+    attempt: number,
   ): Promise<Result> {
     // Do not let an async consent callback substitute different arguments.
     call = structuredClone(call);
@@ -293,18 +344,36 @@ export class Broker {
       inputs?: SandboxInputs,
     ) => {
       const rule = authorize(policy(effect, sandbox));
-      if (rule !== "ask" && !(name === "start_pty" && rule === "allow"))
+      const risk =
+        permission === "auto" ? assessRisk(call, effect, sandbox) : undefined;
+      if (
+        rule === "deny" ||
+        (rule === "allow" && name !== "start_pty" && !attempt)
+      ) {
+        if (risk)
+          this.db.append(this.id, "permission.decision", {
+            name,
+            effect,
+            decision: rule,
+            approved: rule === "allow",
+            risk,
+            attempt,
+            request: hash(JSON.stringify([name, a])),
+          });
         return rule === "allow";
+      }
       waiting();
       const preview =
         config.root + "\n" + name + " " + JSON.stringify(a) + "\n" + detail;
       const scoped =
-        (effect === "process" &&
+        !attempt &&
+        risk?.level !== "high" &&
+        ((effect === "process" &&
           sandbox &&
           name !== "start_pty" &&
           !!inputs &&
           !process.env.DOVETAIL_SANDBOX_RUNTIME) ||
-        effect === "write";
+          effect === "write");
       const action = hash(
         JSON.stringify([
           preview,
@@ -327,13 +396,21 @@ export class Broker {
           }
         : undefined;
       const recommendation =
-        permission === "auto"
-          ? (effect === "write"
-              ? "Auto • inspect single-file changes before approval"
-              : effect === "process" && sandbox
-                ? "Auto • isolated process, inspect inputs and arguments"
-                : "Auto • sensitive effect, manual decision required") + "\n"
-          : "";
+        (attempt
+          ? "Revised action • explicit one-time approval required\n"
+          : "") +
+        (risk
+          ? "Auto • " + risk.level + " • " + risk.reasons.join(", ") + "\n"
+          : "");
+      // Internal replays and delegated extension calls never get an editor.
+      const fixed =
+        effect === "read" ||
+        requireIsolation ||
+        !!this.approveExtension ||
+        attempt >= 3;
+      const edit: ActionEdit | undefined = fixed
+        ? undefined
+        : { revised: !!attempt };
       const approval =
         effect === "external" && this.approveExtension
           ? this.approveExtension
@@ -342,13 +419,33 @@ export class Broker {
         recommendation + preview,
         scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
         request,
+        edit,
       );
+      const update = edit?.update;
+      const eligible = current() && !signal.aborted;
       this.db.append(this.id, "permission.decision", {
         effect,
         name,
-        approved,
+        attempt,
+        risk,
+        approved: approved && eligible && update === undefined,
+        decision: !eligible
+          ? "revoked"
+          : update !== undefined
+            ? "revise"
+            : approved
+              ? "approved"
+              : "refused",
         request: hash(preview),
       });
+      if (update !== undefined) {
+        guard();
+        if (approved)
+          fail("An edit cannot also approve the original action", 3);
+        const tool = this.tools(mode, false).find((t) => t.name === name);
+        if (!tool) fail("Tool no longer available", 3);
+        throw new Revision(amended(call, update, tool, config), sandbox, guard);
+      }
       signal.throwIfAborted();
       if (approved && stillRequested && !stillRequested())
         fail(
@@ -359,7 +456,19 @@ export class Broker {
     };
     signal.throwIfAborted();
     const effect = effectOf(name);
-    if (authorize(policy(effect, true)) === "deny") return denied;
+    if (authorize(policy(effect, true)) === "deny") {
+      if (permission === "auto")
+        this.db.append(this.id, "permission.decision", {
+          name,
+          effect,
+          decision: "deny",
+          approved: false,
+          attempt,
+          request: hash(JSON.stringify([name, a])),
+          risk: assessRisk(call, effect, false),
+        });
+      return denied;
+    }
     // Preparation (including fingerprints, diffs and revision hashes) itself
     // consumes workspace inputs. Get explicit permission before reading any.
     if (

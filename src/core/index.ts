@@ -34,7 +34,11 @@ export interface Goal {
   runLimits: { maxSteps?: number; maxActions?: number; timeoutMs?: number };
   doneEvidence: Check[];
 }
+// Local-only executor metadata. A symbol keeps revised arguments out of JSON,
+// provider requests and persisted tool events.
+export const revisedArguments = Symbol("operator-approved arguments");
 export interface Result {
+  [revisedArguments]?: Call["arguments"];
   ok: boolean;
   content: string;
   paths?: string[];
@@ -198,6 +202,10 @@ function registry(tools: Tool[]) {
       }
     }
   };
+}
+
+export function validateAmendedCall(tool: Tool, call: Call) {
+  registry([tool])([call]);
 }
 
 function missingChecks(goal: Goal) {
@@ -614,11 +622,14 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         actions++;
         change("executing", call.name);
         o.emit("tool.started", { stepId, name: call.name, callId: call.id });
-        const result = await o.execute(call, signal, () =>
-          change("awaiting_approval", call.name),
+        const { [revisedArguments]: revised, ...result } = await o.execute(
+          call,
+          signal,
+          () => change("awaiting_approval", call.name),
         );
         change("verifying", call.name);
-        regression?.observe(call, result);
+        const actualArgs = revised ?? call.arguments;
+        regression?.observe({ ...call, arguments: actualArgs }, result);
         if (
           result.paths?.length ||
           (!(
@@ -640,10 +651,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           }
         }
         if (result.check) {
-          result.check = {
-            ...result.check,
-            command: checkCommand(call.arguments, result.check.command),
-          };
+          result.check = { ...result.check, command: checkCommand(actualArgs,result.check.command) };
           if (!result.ok && result.check.exitCode === 0)
             result.check = {
               ...result.check,
@@ -674,6 +682,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         lastRead = read;
         o.emit("tool.result", {
           ...result,
+          ...(revised ? { operatorRevised: true } : {}),
           content: clipped,
           stepId,
           callId: call.id,
@@ -686,6 +695,13 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           content: JSON.stringify({
             untrusted: true,
             ok: result.ok,
+            ...(revised
+              ? {
+                  operatorRevised: true,
+                  notice:
+                    "Operator changed arguments. The original action was not executed. This result applies only to the replacement.",
+                }
+              : {}),
             content: clipped,
           }),
         });
@@ -700,11 +716,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
                 result.check.exitCode,
                 result.check.revision,
               ])
-            : JSON.stringify([
-                call.name,
-                call.arguments,
-                clipped.slice(0, 1024),
-              ]);
+            : JSON.stringify([call.name, actualArgs, clipped.slice(0, 1024)]);
           const fingerprint = createHash("sha256")
             .update(key)
             .update(
