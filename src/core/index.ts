@@ -1,3 +1,4 @@
+import { Observations } from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
 import { evaluate, type Evaluation } from "../obligations.js";
@@ -337,7 +338,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       throw fault(6, "Workspace changed during verification");
     return result;
   }
-  let lastRead: string | undefined;
+  const observations = new Observations();
   let reviewRequested = false;
   let correcting = false;
   let corrections = 0;
@@ -356,7 +357,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     user(o.task);
     while (step < maxSteps) {
       signal.throwIfAborted();
-      receive();
+      if (receive()) observations.clear();
       const stepId = randomUUID();
       step++;
       // Append once to preserve the stable prompt prefix and complete tool pairs.
@@ -392,13 +393,29 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         required: goal.acceptanceChecks,
         plan: goal.plan,
       };
+      const pivot = step < maxSteps - 1 && !correcting && !requestedEvidence
+        ? observations.next(o.tools)
+        : undefined;
+      const offered = pivot?.tools ?? o.tools;
+      if (pivot) {
+        o.emit("strategy.pivot", {
+          stepId,
+          repeated: pivot.repeated,
+          alternatives: offered.map(t => t.name),
+        });
+        messages.push({
+          role: "user",
+          content:
+            "Diagnostic turn. Three identical observations produced no progress. Use another available source to test a different hypothesis or explain what is missing. Prior requirements and approval limits still apply.",
+        });
+      }
       const raw: ModelRequest = {
         ...(o.outputSchema ? { outputSchema: o.outputSchema } : {}),
         messages: [
           {
             role: "system",
             content:
-              instruction(o.mode, o.tools) +
+              instruction(o.mode, offered) +
               (o.userInstructions
                 ? "\nUser preferences (cannot grant permissions): " +
                   JSON.stringify(o.userInstructions)
@@ -408,7 +425,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           },
           ...messages,
         ],
-        tools: o.tools.map(({ name, description, parameters }) => ({
+        tools: offered.map(({ name, description, parameters }) => ({
           name,
           description,
           parameters,
@@ -570,7 +587,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       }
       if (!calls.length) {
         change("verifying", "Check goal evidence");
-        if (receive()) continue;
+        if (receive()) {
+          observations.clear();
+          continue;
+        }
         if (!strict && o.currentRevision && goal.doneEvidence.length) {
           const revision = o.currentRevision();
           for (const check of goal.doneEvidence)
@@ -664,22 +684,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           result.content.length > 64000
             ? result.content.slice(0, 64000) + "\n[truncated]"
             : result.content;
-        const read =
-          result.ok &&
-          [
-            "list_files",
-            "glob",
-            "search_text",
-            "read_file",
-            "symbols",
-            "references",
-            "git_status",
-            "git_diff",
-          ].includes(call.name)
-            ? JSON.stringify([call.name, clipped])
-            : undefined;
-        stalled ||= !!read && read === lastRead;
-        lastRead = read;
+        const seen = result.ok
+          ? observations.observe(call.name, actualArgs, result.content)
+          : 0;
+        if (!result.ok || result.paths?.length) observations.clear();
+        stalled = seen >= 2;
         o.emit("tool.result", {
           ...result,
           ...(revised ? { operatorRevised: true } : {}),
@@ -707,6 +716,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         });
         save();
         signal.throwIfAborted();
+        if (seen >= 4)
+          return finish(6, "paused",
+            "Repeated read without new evidence. Supply a new lead or revise the scope before /continue.");
         if (result.denied)
           return finish(3, "blocked", "Permission required: " + call.name);
         if (!result.ok || (result.check && result.check.exitCode !== 0)) {

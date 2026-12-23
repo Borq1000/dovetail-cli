@@ -594,3 +594,95 @@ test("peer observations cannot amend a goal or impersonate durable user turns", 
   assert.doesNotMatch(JSON.stringify(result.goal.constraints), /UNTRUSTED_304/);
   assert.ok(result.goal.constraints.includes("only read files"));
 });
+
+test("F236 repeated searches pivot to an alternative observation, then restore the original tools", async () => {
+  const turns = [
+    "references",
+    "symbols",
+    "references",
+    "symbols",
+    "references",
+    "read_file",
+    "references",
+  ];
+  const runner = setup(
+    [...turns.map((name, i) => [call(String(i), name), done]), ready],
+    {
+      mode: "plan",
+      tools: ["references", "symbols", "read_file", "edit"].map((name) => ({
+        ...demoTool,
+        name,
+      })),
+      execute: async () => ({ ok: true, content: "same source location" }),
+    },
+  );
+  assert.equal((await runner.run()).code, 0);
+  assert.deepEqual(
+    runner.requests[5].tools?.map((t) => t.name),
+    ["symbols", "read_file"],
+  );
+  assert.deepEqual(
+    runner.requests[6].tools?.map((t) => t.name),
+    ["references", "symbols", "read_file", "edit"],
+  );
+  assert.equal(
+    runner.events.filter((e) => e.type === "strategy.pivot").length,
+    1,
+  );
+});
+
+test("F236 new arguments, new content and user corrections reset repeated-read detection", async () => {
+  for (const reason of ["args", "content", "user"]) {
+    let count = 0,
+      delivered = false;
+    const runner = setup(
+      [
+        ...[0, 1, 2].map((n) => [
+          call(String(n), "read_file", {
+            path: reason === "args" ? String(n) : "a",
+          }),
+          done,
+        ]),
+        ready,
+      ],
+      {
+        mode: "plan",
+        tools: [...fileTools],
+        execute: async () => {
+          count++;
+          return {
+            ok: true,
+            content: reason === "content" ? String(count) : "empty",
+          };
+        },
+        steer: () => {
+          if (reason !== "user" || delivered || count !== 2) return;
+          delivered = true;
+          return "Recheck the file now";
+        },
+      },
+    );
+    assert.equal((await runner.run()).code, 0, reason);
+    assert.equal(
+      runner.events.some((e) => e.type === "strategy.pivot"),
+      false,
+      reason,
+    );
+  }
+});
+
+test("F236 low-information loops cannot exhaust a long step budget even with one tool", async () => {
+  const runner = setup(
+    Array.from({ length: 20 }, (_, i) => [call(String(i), "references"), done]),
+    {
+      mode: "plan",
+      goal: { runLimits: { maxSteps: 40 } },
+      tools: [{ ...demoTool, name: "references" }],
+      execute: async () => ({ ok: true, content: "no results" }),
+    },
+  );
+  const result = await runner.run();
+  assert.equal(result.status, "paused");
+  assert.match(result.next, /Repeated read/);
+  assert.equal(runner.requests.length, 4);
+});
