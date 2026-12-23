@@ -14,11 +14,11 @@
     "Нет устанавливаемого стороннего адаптера CLI"
   ],
   "F077": [
-    "Частично",
-    "providers/index.list, interactive.catalog и switchProfile",
-    "provider-contracts.test G07, handoff.e2e",
-    "Обнаружена модель fixture, смена профиля проходит отдельно",
-    "Для ID из каталога требуется профиль"
+    "Полностью",
+    "providers/index.list, interactive.catalog и switchProfile, src/providers/catalog.ts",
+    "provider-contracts.test G07, handoff.e2e, test/catalog52.test.ts, test/catalog52.e2e.ts, docs/catalog52.md",
+    "С двух локальных каталогов выбран точный ID. Проверены адрес, предел 87 токенов, сброс выдачи после смены учётных данных, истечение срока и отказ при передаче контекста.",
+    "Выбор создаёт отдельный профиль. Доступность внешних каталогов оценивается отдельно."
   ],
   "F078": [
     "Полностью",
@@ -183,9 +183,9 @@
   ],
   "F183": [
     "Частично",
-    "SnapshotServer и lookup, локальные сообщения JSON-RPC",
-    "intelligence.test F183",
-    "Найдены определение и ссылки с координатами UTF-16, второй одноимённый метод исключён",
+    "SnapshotServer и lookup, локальные сообщения JSON-RPC, src/intelligence/language.ts",
+    "intelligence.test F183, test/lsp52.test.ts, docs/lsp52.md",
+    "Найдены определение и ссылки с координатами UTF-16, второй одноимённый метод исключён. Проверены отсев неоднозначных документов и предел 1500 файлов.",
     "Нет внешнего транспорта LSP и обработки несохранённых редакторских буферов"
   ],
   "F184": [
@@ -399,10 +399,10 @@
     "Остальные измерения требуют сквозного теста на реальной долгой задаче"
   ],
   "F274": [
-    "Частично",
-    "interactive.catalog, providers/index.list, /models favorites",
-    "provider-contracts.test G07, provider-contracts.e2e",
-    "Получен каталог loopback, избранное читается без дополнительного обращения",
-    "Актуальность платных каталогов не проверена"
+    "Полностью",
+    "interactive.catalog, providers/index.list, /models favorites, src/providers/catalog.ts",
+    "provider-contracts.test G07, provider-contracts.e2e, test/catalog52.e2e.ts, test/catalog52.test.ts, docs/catalog52.md",
+    "При обновлении и смене профиля сверены источник, время, лимиты, политика и точный ID запроса. Устаревший каталог отмечен. Цены не наследуются от другой модели.",
+    "Внешние цены и ID не подтверждены. Используются настроенные оператором тарифы, иначе стоимость неизвестна."
   ]
 }

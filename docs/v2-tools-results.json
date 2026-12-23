@@ -105,11 +105,11 @@
     "Покрытие грамматик зависит от языка"
   ],
   "F171": [
-    "Частично",
-    "FileTools.search · references, queryProject",
-    "intelligence.test F182 F183, tools.test search/create/rename/delete",
-    "Разрешение импорта проверяется по UTF-16 координатам, отдельный поиск возможен по имени",
-    "Поиск по имени сам по себе не доказывает тождество символов"
+    "Полностью",
+    "FileTools.search · references, queryProject, src/intelligence/language.ts, src/intelligence/search.ts",
+    "intelligence.test F182 F183, tools.test search/create/rename/delete, test/lsp52.test.ts, docs/lsp52.md",
+    "Разрешение импорта проверяется по UTF-16 координатам, отдельный поиск возможен по имени. На TS и JS проверены семь точных позиций через цепочку импорта и переэкспорта с двух концов, включая затенение и координаты UTF-16. Проверены CLI и пометка неполного снимка.",
+    "Позиционный запрос к поддержанным TS и JS в сохранённом снимке. Текстовый поиск по имени не гарантирует идентичность."
   ],
   "F172": [
     "Полностью",
