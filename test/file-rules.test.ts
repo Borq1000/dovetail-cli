@@ -116,6 +116,51 @@ function fixture(t: TestContext, delegated: boolean, fileRules?: FileRule[]) {
 for (const delegated of [false, true]) {
   const role = delegated ? "worker" : "main";
   test(
+    role + " F072 a restored policy cannot revive pending file consent",
+    async (t) => {
+      const f = fixture(t, delegated, [
+        rule("create_file", "locked", "deny"),
+        rule("create_file", "*", "ask"),
+        rule("create_file", "**"),
+      ]);
+      const create = (path: string) =>
+        f.run("create_file", { path, content: "ok" });
+      assert((await create("locked")).denied);
+      assert.equal(f.prompts.length, 0);
+      assert((await create("approved")).ok);
+      assert.equal(f.read("approved"), "ok");
+      assert.equal(f.prompts.length, 1);
+      const original = readFileSync(f.settings);
+      f.respond(() => {
+        renameSync(f.settings, f.settings + ".previous");
+        writeFileSync(f.settings, '{"fileRules":[]}');
+        writeFileSync(f.settings, original);
+        return true;
+      });
+      assert((await create("pending")).denied);
+      assert.equal(f.prompts.length, 2);
+      assert(!f.exists("pending"));
+      assert((await create("retry")).denied);
+      assert.equal(f.prompts.length, 2);
+      assert(!f.exists("retry"));
+      assert.deepEqual(f.broker.db.unknown(f.broker.id), []);
+    },
+  );
+
+  test(
+    role + " F072 mutable runtime settings cannot broaden issuer file rules",
+    async (t) => {
+      const f = fixture(t, delegated, [rule("create_file", "only")]);
+      f.issuer.settings.fileRules = undefined;
+      assert(
+        (await f.run("create_file", { path: "unapproved", content: "x" }))
+          .denied,
+      );
+      assert(!f.exists("unapproved"));
+      assert.equal(f.prompts.length, 0);
+    },
+  );
+  test(
     role +
       " F049–F050 create-only directory, visible edits and denied alternatives",
     async (t) => {
@@ -580,7 +625,8 @@ test("F052 worker case change preserves Git index, approval boundaries, verifica
     assert.equal(realpathSync.native(join(dir, name)), join(dir, name));
     assert.equal(readFileSync(join(dir, name), "utf8"), bytes);
   };
-  const files = f.broker.files;
+  let issuer = f.issuer;
+  const files = new FileTools(root, home, f.broker.id, () => issuer.fileRules);
   let verified = 0;
   async function integrate(revoke: boolean) {
     return compare({
@@ -594,7 +640,7 @@ test("F052 worker case change preserves Git index, approval boundaries, verifica
           tree,
           state,
           "worker",
-          () => f.issuer.fileRules,
+          () => issuer.fileRules,
         );
         child.read("read_file", { path: source });
         const op = child.prepare("move_file", { path: source, to: target });
@@ -639,6 +685,8 @@ test("F052 worker case change preserves Git index, approval boundaries, verifica
   exact(root, source);
   assert.equal(git("ls-files", "--stage"), index);
   writeFileSync(f.settings, JSON.stringify({ fileRules: rules }));
+  assert.deepEqual(issuer.fileRules, []);
+  issuer = new Config(home, root);
   assert.equal(await integrate(false), "verified");
   assert.equal(verified, 2);
   exact(root, target);

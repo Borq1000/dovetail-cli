@@ -30,18 +30,32 @@ function fixture(t: test.TestContext) {
   config.trust(true);
   return { home, root, worker, config, external };
 }
-test("G01 revoke + regrant cannot resurrect a worker lease", (t) => {
+test("G01 F072 revoke + regrant cannot resurrect worker or nested leases", (t) => {
   const { home, worker, config, external } = fixture(t);
   const child = new Config(home, worker);
   assert.equal(child.trusted, false);
   config.bindChild(child);
+  const nestedRoot = join(worker, "nested");
+  mkdirSync(nestedRoot);
+  const nested = new Config(home, nestedRoot);
+  nested.inheritConfiguration(child);
   const initial = config.trustVersion;
   assert.ok(initial && child.trusted);
+  assert.equal(nested.trustVersion, initial);
+  assert.equal(nested.delegated, true);
+  assert.throws(() => nested.trust(true), /Cannot extend delegated trust/);
   external.trust(false);
   assert.equal(child.trusted, false);
+  assert.equal(nested.trusted, false);
   external.trust(true);
   assert.notEqual(config.trustVersion, initial);
   assert.equal(child.trusted, false);
+  assert.equal(nested.trusted, false);
+  const replacement = new Config(home, worker);
+  assert.throws(() => nested.bindChild(replacement), /revoked/);
+  config.bindChild(replacement);
+  assert.equal(replacement.trustVersion, config.trustVersion);
+  assert.equal(nested.trusted, false);
 });
 test("G05 unknown effect survives clear, fork, deletion and restart, scoped to project", (t) => {
   const { home, root, worker } = fixture(t);

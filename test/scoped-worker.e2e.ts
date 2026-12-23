@@ -122,6 +122,7 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     [paths.bravo]: contents.bravo,
     "left/report.txt.bak": "SCOPE_SIBLING_048",
     "rightside/outside.txt": "SCOPE_PREFIX_048",
+    "unrelated.bin": "SCOPE_SIBLING_048\0",
     "AGENTS.md": "SCOPE_RULE_048",
     ".agents/skills/trace/SKILL.md": "SCOPE_SKILL_142",
   })) {
@@ -155,15 +156,24 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
       function: { name, arguments: JSON.stringify(args) },
     });
     const first = !packet.messages.some((m) => m.role === "tool");
-    const calls = [
-      call("own", "read_file", { path: paths[role] }),
-      call("listing", "list_files", {}),
-      call("search", "search_text", { query: "SCOPE_" }),
-      ...(tools(packet).includes("git_show")
-        ? [call("head", "git_show", { commit: "HEAD" })]
-        : []),
-      call("peer", "read_file", { path: paths[other(role)] }),
-    ];
+    const calls = packet.messages.some(
+      (m) => m.role === "user" && m.content.includes("CHECK_PROCESS_POLICY"),
+    )
+      ? [
+          call("process", "run_process", {
+            executable: "scoped-fixture-noop",
+            argv: [],
+          }),
+        ]
+      : [
+          call("own", "read_file", { path: paths[role] }),
+          call("listing", "list_files", {}),
+          call("search", "search_text", { query: "SCOPE_" }),
+          ...(tools(packet).includes("git_show")
+            ? [call("head", "git_show", { commit: "HEAD" })]
+            : []),
+          call("peer", "read_file", { path: paths[other(role)] }),
+        ];
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
       JSON.stringify({
@@ -260,11 +270,18 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     tty,
     `
     import {Terminal} from "${new URL("../src/tui/index.js", import.meta.url).href}";
+    import {Config} from "${new URL("../src/config.js", import.meta.url).href}";
     for (const s of [process.stdin,process.stdout])
       Object.defineProperty(s,"isTTY",{value:true});
     Terminal.prototype.run=async function(dispatch){
       this.ask=async()=>{
         console.log("DECISION",JSON.stringify(this.options.dashboard().decisions));
+        if (process.env.DT_ANSWER === "regrant") {
+          const issuer = new Config(process.env.DOVETAIL_HOME, process.cwd());
+          issuer.trust(false);
+          issuer.trust(true);
+          return "yes";
+        }
         return process.env.DT_ANSWER;
       };
       for(const line of JSON.parse(process.env.DT_LINES))
@@ -272,7 +289,10 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     };
   `,
   );
-  async function visit(lines: string[], answer: "yes" | "no" = "yes") {
+  async function visit(
+    lines: string[],
+    answer: "yes" | "no" | "regrant" = "yes",
+  ) {
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
@@ -302,7 +322,10 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     "/board run",
   ]);
   assert.match(start, /SCOPE_SKILL_142/);
-  assert.match(start, /path-restricted specialist cannot receive workspace skills/);
+  assert.match(
+    start,
+    /path-restricted specialist cannot receive workspace skills/,
+  );
   assert.match(start, /DECISION .*delegation/);
   assert.match(start, /"readPaths"/);
   assert.equal(packets.length, 4, start);
@@ -353,4 +376,36 @@ test("F048 CLI restricts independent reviewer snapshots, refuses unapproved hand
     JSON.stringify(packets.slice(6)),
     /REPORT_alpha|Read the current version/,
   );
+
+  // An unadvertised process call from the model must fail even when the
+  // operator agreed to the delegation and the worker has a new attempt.
+  const unavailable = await visit([open, "CHECK_PROCESS_POLICY"]);
+  assert.match(unavailable, /"exitCode":5,"checks":\[\]/);
+  assert.equal(packets.length, 9, unavailable);
+  assert.equal(packets[8].model, "alpha");
+  assert.doesNotMatch(JSON.stringify(packets[8]), /SCOPE_|run_process/);
+  const audit = new Store(root, home);
+  try {
+    assert.ok(
+      !audit
+        .events(id)
+        .some(
+          (event) =>
+            event.type === "operation.process" ||
+            (event.type === "permission.decision" &&
+              event.data.name === "run_process"),
+        ),
+    );
+  } finally {
+    audit.close();
+  }
+
+  const version = config.trustVersion;
+  const stale = await visit([open, "STALE_APPROVAL"], "regrant");
+  assert.match(stale, /DECISION .*agent follow-up/);
+  assert.match(stale, /Trust changed during confirmation/);
+  assert.ok(config.trusted && config.trustVersion !== version);
+  const reentry = await visit([open, "DO_NOT_FORWARD_TO_MAIN"]);
+  assert.match(reentry, /changed|revoked/);
+  assert.equal(packets.length, 9, reentry);
 });

@@ -25,6 +25,8 @@ export interface Comparison {
   profiles: string[];
   /** One entry per profile. Undefined inherits the permitted snapshot. [] grants no paths. */
   readPaths?: (string[] | undefined)[];
+  /** No candidate patches. Only capture working bytes needed by this batch. */
+  readOnly?: boolean;
   /** Git writers cannot share refs, objects or metadata with siblings. */
   independentGit?: boolean;
   signal: AbortSignal;
@@ -176,6 +178,7 @@ function snapshot(
   root: string,
   signal: AbortSignal,
   git: ReturnType<typeof gitRunner>,
+  include?: (path: string) => boolean,
 ) {
   const paths = git(
     root,
@@ -197,6 +200,12 @@ function snapshot(
   let size = 0,
     omitted = 0;
   const capture = (path: string) => {
+    // Both ordinary paths and case-only aliases arrive here after checking
+    // the actual on-disk spelling. Never open an unrelated working file.
+    if (include && !include(path)) {
+      omitted++;
+      return;
+    }
     const { version, text } = current(root, path);
     if (!version) return;
     size += Buffer.byteLength(text);
@@ -286,6 +295,13 @@ export async function compare(o: Comparison): Promise<string> {
     throw Error("Select one to three workers");
   const profiles = [...o.profiles];
   const scopes = readScopes(o.readPaths, profiles.length);
+  const readOnly = o.readOnly === true;
+  // Integration needs a complete witness. A roster of read-only workers
+  // with explicit scopes needs only the union of their grants.
+  const include =
+    readOnly && scopes?.every((allows) => allows !== undefined)
+      ? (path: string) => scopes.some((allows) => allows(path))
+      : undefined;
   const guard = (operation?: string) => {
     o.signal.throwIfAborted();
     o.authorize?.(operation);
@@ -305,7 +321,7 @@ export async function compare(o: Comparison): Promise<string> {
       "HEAD",
     ) || "unborn:" + git(o.root, "branch", "--show-current");
   const startHead = head();
-  const { base, omitted } = snapshot(o.root, o.signal, git);
+  const { base, omitted } = snapshot(o.root, o.signal, git, include);
   // Avoid introducing case or normalization aliases even on hosts where the
   // filesystem would treat them as new paths. Never use these keys to grant.
   const alias = (path: string) => path.normalize("NFC").toLowerCase();
@@ -390,6 +406,8 @@ export async function compare(o: Comparison): Promise<string> {
         const changes: Change[] = [];
         const allows = scopes?.[i];
         const touched = new Set(result.paths);
+        if (readOnly && touched.size)
+          throw Error("Read-only workers cannot propose patches");
         for (const path of touched) {
           // Check before looking up the original or producing even a draft.
           // An ignored existing file is not an authorized new path.

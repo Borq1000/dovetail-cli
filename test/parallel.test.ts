@@ -332,6 +332,69 @@ function scopedRepo(t: test.TestContext) {
   };
 }
 
+test("F048 scoped read-only batches skip unrelated bytes and refuse candidate previews", async (t) => {
+  const { settings, file, other, git } = scopedRepo(t);
+  const binary = join(settings.root, other);
+  writeFileSync(binary, Buffer.from([0, 1, 2]));
+  const seen: string[] = [];
+  const options = {
+    ...settings,
+    profiles: ["left", "right", "empty"],
+    readOnly: true,
+    readPaths: [[file], ["README"], []],
+    async run(tree: string, profile: string) {
+      seen.push(profile);
+      assert.equal(
+        git(tree, "ls-files"),
+        profile === "left" ? file : profile === "right" ? "README" : "",
+      );
+      if (profile === "left") {
+        writeFileSync(join(tree, file), "READ_ONLY_EDIT");
+        return {
+          code: 0,
+          answer: "READ_ONLY_CLAIM",
+          checks: [],
+          paths: [file],
+        };
+      }
+      return { code: 0, answer: profile, checks: [], paths: [] };
+    },
+    async choose(
+      output: string,
+      drafts: (string | null)[],
+      available: number[],
+    ) {
+      assert.deepEqual(seen.sort(), ["empty", "left", "right"]);
+      assert.match(output, /Unavailable: Error: .*read-only/i);
+      assert.equal(output.match(/Unavailable:/g)?.length, 1, output);
+      assert.doesNotMatch(output, /READ_ONLY_|permitted dirty file/);
+      assert.deepEqual(drafts, [null, null, null]);
+      assert.deepEqual(available, []);
+      return 0;
+    },
+    async verify(): Promise<never> {
+      throw Error("unexpected verification");
+    },
+    async apply() {
+      throw Error("unexpected integration");
+    },
+  };
+  await assert.rejects(compare(options), /Unavailable selection/);
+  assert.equal(
+    readFileSync(join(settings.root, file), "utf8"),
+    "permitted dirty file",
+  );
+  // An authorized binary remains unsupported. A mixed roster containing a
+  // full reader or a patch workflow still needs a complete snapshot.
+  for (const extra of [
+    { readPaths: [[other], [], []] },
+    { readPaths: [[file], undefined, []] },
+    { readOnly: false },
+  ])
+    await assert.rejects(compare({ ...options, ...extra }), /Binary/);
+  assert.equal(seen.length, 3);
+});
+
 test("F048 each restricted worker has only its permitted files, Git objects and metadata, integration sees the full snapshot", async (t) => {
   const { settings, git, file, other, hidden, staged, denied } = scopedRepo(t);
   const { root } = settings;

@@ -3837,6 +3837,7 @@ export async function interactive(o: Options) {
         profiles,
         independentGit: mode === "build" && !!c.gitPolicy(true),
         readPaths,
+        readOnly: mode !== "build",
         root,
         home,
         signal,

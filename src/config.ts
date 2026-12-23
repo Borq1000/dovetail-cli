@@ -19,7 +19,7 @@ import { redact } from "./security/index.js";
 import type { ProcessRules } from "./security/process-rules.js";
 // Bind grants to one edition of the settings file. Replacing it with
 // identical rules must not resurrect approvals from the previous edition.
-function processPolicyVersion(home: string, settings: unknown) {
+function settingsVersion(home: string, settings: unknown) {
   const file = fs.statSync(join(home, "settings.json"), {
     bigint: true,
     throwIfNoEntry: false,
@@ -147,7 +147,7 @@ export class Config {
         "Invalid settings.json at " +
           (validateSettings.errors?.[0]?.instancePath || "/"),
       );
-    this.initialProcessPolicy = processPolicyVersion(this.home, this.settings);
+    this.initialSettingsVersion = settingsVersion(this.home, this.settings);
     this.initialFilePolicy = JSON.stringify([
       this.settings.fileRules,
       this.settings.custom,
@@ -196,7 +196,7 @@ export class Config {
         {},
       );
       if (
-        processPolicyVersion(this.home, disk) !== this.initialProcessPolicy ||
+        settingsVersion(this.home, disk) !== this.initialSettingsVersion ||
         JSON.stringify(disk.gitOperations) !== this.initialGitPolicy ||
         JSON.stringify(policy) !== this.initialGitPolicy ||
         JSON.stringify([this.settings.fileRules, this.settings.custom]) !==
@@ -214,11 +214,11 @@ export class Config {
   get delegated() {
     return !!this.lease;
   }
-  private readonly initialProcessPolicy: string;
+  private readonly initialSettingsVersion: string;
   private processRevoked = false;
   get processVersion(): string {
     const issuer = this.lease?.issuer ?? this.parent;
-    return issuer ? issuer.processVersion : this.initialProcessPolicy;
+    return issuer ? issuer.processVersion : this.initialSettingsVersion;
   }
   get directGitReserved(): boolean {
     const issuer = this.lease?.issuer ?? this.parent;
@@ -238,7 +238,7 @@ export class Config {
         {},
       );
       if (
-        processPolicyVersion(this.home, disk) === this.initialProcessPolicy &&
+        settingsVersion(this.home, disk) === this.initialSettingsVersion &&
         JSON.stringify(this.settings.processRules) ===
           JSON.stringify(disk.processRules)
       )
@@ -249,25 +249,29 @@ export class Config {
     this.processRevoked = true;
     return [];
   }
+  private fileRevoked = false;
   // A changed settings file invalidates writes until the user reloads it.
   // A delegated checkout must never select policy from its private home.
   get fileRules(): FileRules {
     const issuer = this.lease?.issuer ?? this.parent;
     if (issuer) return issuer.fileRules;
+    if (this.fileRevoked) return [];
     try {
-      const disk = read<{ fileRules?: unknown; custom?: unknown }>(
+      const disk = read<Config["settings"]>(
         join(this.home, "settings.json"),
         {},
       );
       if (
-        !validateSettings(disk) ||
-        JSON.stringify([disk.fileRules, disk.custom]) !== this.initialFilePolicy
+        validateSettings(disk) &&
+        settingsVersion(this.home, disk) === this.initialSettingsVersion &&
+        isDeepStrictEqual(this.settings.fileRules, disk.fileRules)
       )
-        return [];
-      return this.settings.fileRules;
+        return disk.fileRules;
     } catch {
-      return [];
+      // An unreadable policy must never become an unrestricted grant.
     }
+    this.fileRevoked = true;
+    return [];
   }
   inheritConfiguration(parent: Config) {
     // A private copy of a worker must keep its role and the original
