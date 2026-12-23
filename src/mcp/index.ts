@@ -51,6 +51,18 @@ type Server = (Endpoint | {
   allowArguments?: Record<string, Record<string, unknown>[]>;
   agents?: string[];
 };
+type Configuration = {
+  version: 1;
+  servers: Record<string, Server>;
+  // An absent registration also has a revision. Keep only a digest of its
+  // ID and a nonce, never the removed endpoint or its arguments.
+  removedRevisions?: Record<string, string>;
+};
+function registration(config: Configuration, id: string) {
+  return Object.hasOwn(config.servers, id)
+    ? JSON.stringify(config.servers[id])
+    : config.removedRevisions?.[hash(id)];
+}
 type Remote = {
   client: Client;
   modern?: {
@@ -700,10 +712,7 @@ export class Mcp implements Extension {
       project ? "mcp-" + hash(this.projectKey!) + ".json" : "mcp.json",
     );
   }
-  private configuration(project: boolean): {
-    version: 1;
-    servers: Record<string, Server>;
-  } {
+  private configuration(project: boolean): Configuration {
     const path = this.path(project);
     if (!existsSync(path)) return { version: 1, servers: {} };
     const data = parseConfig(
@@ -719,6 +728,16 @@ export class Mcp implements Extension {
     for (const [id, s] of Object.entries<Server>(data.servers)) {
       assert(/^[a-zA-Z0-9-]{1,20}$/.test(id));
       validate(s);
+    }
+    const removed = data.removedRevisions;
+    if (removed !== undefined) {
+      assert(removed && typeof removed === "object" && !Array.isArray(removed));
+      for (const [key, revision] of Object.entries(removed))
+        assert(
+          /^[0-9a-f]{64}$/.test(key) &&
+            typeof revision === "string" &&
+            /^[0-9a-f-]{36}$/.test(revision),
+        );
     }
     return data;
   }
@@ -749,19 +768,33 @@ export class Mcp implements Extension {
       const current = this.configuration(project);
       // Merge only this ID into the latest validated document. Never
       // transfer an edit or removal to a superseding registration.
-      assert(
-        JSON.stringify(current.servers[id]) === original,
-        "Config changed, retry",
-      );
-      if (next) current.servers[id] = next;
-      else delete current.servers[id];
+      assert(registration(current, id) === original, "Config changed, retry");
+      if (next) {
+        current.servers[id] = next;
+        delete current.removedRevisions?.[hash(id)];
+      } else {
+        delete current.servers[id];
+        (current.removedRevisions ??= {})[hash(id)] = randomUUID();
+      }
       atomic(path, current);
     } finally {
       lock.close();
     }
   }
   private servers() {
-    return { ...this.load(), ...(this.scope.project ? this.load(true) : {}) };
+    const global = this.load();
+    if (!this.scope.project) return global;
+    const project = this.configuration(true);
+    // In-memory only. Bind inherited approvals to the absence of an override,
+    // even if another CLI added and removed it between consecutive checks.
+    // The prefix also distinguishes identical legacy entries in both scopes.
+    for (const [id, server] of Object.entries(global)) {
+      if (Object.hasOwn(project.servers, id)) continue;
+      const removed = project.removedRevisions?.[hash(id)];
+      server.revision =
+        "global:" + (server.revision ?? "") + ":" + (removed ?? "");
+    }
+    return { ...global, ...project.servers };
   }
   private check(id: string, source: string, signal?: AbortSignal) {
     this.scope.guard?.();
@@ -917,8 +950,9 @@ export class Mcp implements Extension {
     signal.throwIfAborted();
     if (["add", "edit", "enable", "disable", "remove"].includes(action)) {
       assert(/^[a-zA-Z0-9-]{1,20}$/.test(id ?? ""), "Invalid MCP server ID");
-      const map = this.load(project);
-      const original = JSON.stringify(map[id]);
+      const config = this.configuration(project);
+      const map = config.servers;
+      const original = registration(config, id);
       assert(
         action === "add" ? !Object.hasOwn(map, id) : Object.hasOwn(map, id),
         "MCP registration conflict or unknown ID",

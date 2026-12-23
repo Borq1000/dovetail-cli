@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Broker } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Mcp } from "../src/mcp/index.js";
+import { attachServers } from "../src/runtime/worker-mcp.js";
 import { Store } from "../src/store/index.js";
 
 // Each descendant has independent stdio and can survive the server losing stdin.
@@ -244,6 +245,74 @@ test("F107 idle stdio tree stops on external disable without another command", a
   await stopped(first);
   assert.equal(await cmd("tools lab"), "[]");
   assert.deepEqual(JSON.parse(await invoke("lab-2")), ["lab-2"]);
+});
+
+test("F119 idle delegated stdio stops after a temporary project override", async (t) => {
+  const { home, tree } = fixture(t);
+  const config = new Config(home, home);
+  config.trust(true);
+  const broker = (name: string) => {
+    const db = new Store(home, ":memory:");
+    t.after(() => db.close());
+    return new Broker(
+      config,
+      db,
+      db.create(name).id,
+      async () => false,
+      "workspace",
+    );
+  };
+  const parent = broker("lead");
+  const child = broker("author");
+  const approvals: string[] = [];
+  const close = await attachServers(
+    parent,
+    child,
+    {
+      name: "author",
+      role: "author",
+      description: "author",
+      mode: "build",
+      instructions: "edit",
+      mcp: ["lab"],
+      tools: ["mcp_lab__echo"],
+    },
+    "worker",
+    signal(),
+    async (_, action) => {
+      approvals.push(action);
+      return true;
+    },
+    () => assert.ok(config.trusted),
+  );
+  try {
+    const first = await tree("lab");
+    const old = child
+      .registry("build", false)
+      .find(({ tool }) => tool.name === "mcp_lab__echo");
+    assert.ok(old);
+    const editor = new Mcp(home, async () => false, { project: home });
+    await editor.command(
+      '--project add lab {"disabled":true,"url":"http://127.0.0.1:1"}',
+      signal(),
+    );
+    await editor.command("--project remove lab", signal());
+    // The idle monitor must observe revocation even without a tool lookup.
+    await stopped(first);
+    assert.deepEqual(child.extension!.tools, []);
+    await assert.rejects(
+      old.handle(
+        { id: "c", name: old.tool.name, arguments: {} },
+        signal(),
+        () => {},
+      ),
+      /registration changed/,
+    );
+    assert.deepEqual(approvals, ["MCP setup", "MCP setup"]);
+    assert.deepEqual(parent.db.outstanding(), []);
+  } finally {
+    await close();
+  }
 });
 
 test("F109 invalid stdio frame closes a still-running server and its descendants", async (t) => {

@@ -203,3 +203,17 @@ test("F106 project config survives process exit on either side of atomic rename"
   assert.match(restarted, /MCP remove lab.*project/);
   assert.match(run(["list"]), /^\[\]$/m);
 });
+
+test("F106 stale add conflicts after a second CLI has added and removed the same ID", (t) => {
+  const { run, file, peer } = fixture(t);
+  writeFileSync(file, JSON.stringify({ version: 1, servers: {} }));
+  const stale = run([add], "read", add + "\n/mcp remove lab");
+  assert.match(peer(), /MCP add lab/);
+  assert.match(peer(), /MCP remove lab/);
+  assert.match(stale, /Config changed, retry/);
+  const after = readFileSync(file, "utf8");
+  assert.deepEqual(JSON.parse(after).servers, {});
+  assert.doesNotMatch(after, /127\.0\.0\.1|echo|lab/);
+  assert.match(run([add]), /MCP add lab/);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).removedRevisions, {});
+});

@@ -562,6 +562,111 @@ test("modern SSE and indirect protected arguments", async (t) => {
   assert.match(await f.invoke({ text: "hello" }), /structuredContent/);
   assert.equal(f.count(), 1);
 });
+test("F117 removing a legacy override requires fresh consent even for identical global settings", async (t) => {
+  const f = await fixture(t);
+  const project = "legacy";
+  const key = createHash("sha256").update(project).digest("hex");
+  writeFileSync(
+    join(f.home, "mcp-" + key + ".json"),
+    JSON.stringify({ version: 1, servers: { lab: { url: f.url } } }),
+  );
+  const client = new Mcp(f.home, async () => true, { project });
+  const editor = new Mcp(f.home, async () => false, { project });
+  t.after(async () => {
+    await Promise.all([client.close(), editor.close()]);
+  });
+  await client.command("--project connect lab", signal());
+  assert.equal(client.tools.length, 1);
+  await editor.command("--project remove lab", signal());
+  assert.deepEqual(client.tools, []);
+  const status = JSON.parse(await client.command("status lab", signal()));
+  assert.equal(status[0].scope, "global");
+  assert.equal(status[0].status, "reconnect required");
+  await client.command("connect lab", signal());
+  assert.equal(client.tools.length, 1);
+});
+
+for (const stage of ["dispatch", "release"]) {
+  test(
+    "F117–F119 transient project override revokes inherited approval at " +
+      stage,
+    async (t) => {
+      const f = await fixture(t);
+      const approve = async () => true;
+      const project = "project-a";
+      const editor = new Mcp(f.home, approve, { project });
+      const change = async (id: string) => {
+        await editor.command(
+          "--project add " +
+            id +
+            " " +
+            JSON.stringify({ url: f.url, agents: [] }),
+          signal(),
+        );
+        await editor.command("--project remove " + id, signal());
+      };
+      const scope = {
+        project,
+        agent: "qa",
+        servers: ["lab"],
+        reviewResults: true,
+      };
+      let revoked = false;
+      const agent = new Mcp(
+        f.home,
+        async (msg) => {
+          if (
+            !revoked &&
+            stage === "release" &&
+            msg.startsWith("Release untrusted")
+          ) {
+            await change("lab");
+            revoked = true;
+          }
+          return true;
+        },
+        scope,
+      );
+      const sibling = new Mcp(f.home, approve, {
+        ...scope,
+        project: "project-b",
+      });
+      t.after(async () => {
+        await Promise.all([agent.close(), sibling.close(), editor.close()]);
+      });
+      f.configure({ agents: ["qa"] });
+      const request = {
+        id: "c",
+        name: "mcp_lab__observe",
+        arguments: { text: "hello" },
+      };
+      const connect = (client: Mcp) => client.command("connect lab", signal());
+      await connect(agent);
+      await connect(sibling);
+      const original = agent.tools[0];
+      assert.equal(original.name, request.name);
+      await change("other");
+      assert.equal(agent.tools[0], original);
+      // Both writes finish between authorization checks. The effective URL,
+      // schema, role and global registration are identical to the originals.
+      if (stage === "dispatch") await change("lab");
+      const before = f.methods.length;
+      await assert.rejects(agent.call(request, signal()), /MCP changed/);
+      assert.equal(revoked, stage === "release");
+      assert.deepEqual(
+        f.methods.slice(before),
+        stage === "release" ? ["tools/list", "tools/call"] : [],
+      );
+      assert.deepEqual(agent.tools, []);
+      assert.match(await sibling.call(request, signal()), /structuredContent/);
+      await connect(agent);
+      assert.notEqual(agent.tools[0], original);
+      assert.match(await agent.call(request, signal()), /structuredContent/);
+      assert.equal(f.count(), stage === "release" ? 3 : 2);
+    },
+  );
+}
+
 test("MCP project override, agent allowlist, explicit tool scope, consent to release", async (t) => {
   const f = await fixture(t);
   const scope = {
