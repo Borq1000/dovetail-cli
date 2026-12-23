@@ -2575,6 +2575,9 @@ export async function interactive(o: Options) {
       writer();
       if (!granted || c.trustVersion !== granted)
         fail("Worker permission revoked", 3);
+      if (kind === "board" && team.active.has("main") &&
+        team.inbox("main").some(m => m.from === "user"))
+        fail("Delegation superseded by newer user instruction. Review /mail.", 3);
       if (
         profiles.some(
           (id, i) =>

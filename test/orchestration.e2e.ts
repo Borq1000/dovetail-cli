@@ -17,7 +17,14 @@ import { interactive } from "../src/interactive.js";
 import { registerAdapter } from "../src/providers/index.js";
 import { strategies } from "../src/runtime/metrics.js";
 import { Board } from "../src/runtime/board.js";
-test("N02 coordinator delegates two distinct tasks concurrently and receives scoped reports", async (t) => {
+for (const interrupt of [false, true])
+  test(
+    interrupt
+      ? "G04 superseding a coordinator during delegation consent stops the whole stale launch"
+      : "N02 coordinator delegates two distinct tasks concurrently and receives scoped reports",
+    (t) => runCoordinator(t, interrupt),
+  );
+async function runCoordinator(t: test.TestContext, interrupt: boolean) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-board-")));
   const home = join(temp, "private"),
     root = join(temp, "project");
@@ -41,7 +48,10 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
     overlap = 0;
   const children: string[] = [],
     last: string[] = [];
-  registerAdapter("coordinator-fixture", (p) => ({
+  const protocol = interrupt
+    ? "coordinator-fence-fixture"
+    : "coordinator-fixture";
+  registerAdapter(protocol, (p) => ({
     async listModels() {
       throw Error("unexpected lookup");
     },
@@ -114,7 +124,7 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
   for (const model of ["lead", "left", "right", "review"])
     config.save(model, {
       provider: "custom",
-      protocol: "coordinator-fixture",
+      protocol,
       model,
       baseURL: "http://127.0.0.1:1",
       capabilities: {
@@ -127,7 +137,10 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
     });
   for (const stream of [process.stdin, process.stdout]) {
     const desc = Object.getOwnPropertyDescriptor(stream, "isTTY");
-    Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(stream, "isTTY", {
+      value: true,
+      configurable: true,
+    });
     t.after(() => {
       if (desc) Object.defineProperty(stream, "isTTY", desc);
       else Reflect.deleteProperty(stream, "isTTY");
@@ -141,7 +154,18 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
     Terminal.prototype,
     "run",
     async function (this: Terminal, dispatch: Parameters<Terminal["run"]>[0]) {
-      this.ask = async () => "yes";
+      let queued = false;
+      this.ask = async () => {
+        if (interrupt && !queued && lead === 2) {
+          queued = true;
+          assert(
+            this["options"].control?.(
+              "/tell main Do not delegate. Wait for revision.",
+            ),
+          );
+        }
+        return "yes";
+      };
       for (const line of [
         "/team team",
         "Assess both modules. COORDINATOR_ONLY_902",
@@ -159,6 +183,13 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
   });
   const reports = new Board(db, session.id).list();
   assert.equal(reports.length, 3, shown.join("\n").slice(-1800));
+  if (interrupt) {
+    assert.equal(children.length, 0);
+    assert.equal(overlap, 0);
+    assert.match(last[0], /Do not delegate/);
+    assert.ok(reports.every((j) => j.state !== "reported"));
+    return;
+  }
   assert.ok(
     reports.every((x) => x.state === "reported"),
     JSON.stringify(reports),
@@ -177,4 +208,4 @@ test("N02 coordinator delegates two distinct tasks concurrently and receives sco
   assert.equal(stats.verifiedPerAttempt, null);
   assert.equal(stats.tokens, 540);
   assert.equal(stats.coordinatorTokens, 270);
-});
+}
