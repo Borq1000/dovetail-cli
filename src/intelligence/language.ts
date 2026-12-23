@@ -3,6 +3,16 @@ import { createRequire } from "node:module";
 import type { Source, Hit } from "./search.js";
 import type { Work } from "./index.js";
 const compiler = /\.[cm]?[jt]sx?$/i;
+const settings: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ESNext,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  allowJs: true,
+  jsx: ts.JsxEmit.Preserve,
+  noLib: true,
+  types: [],
+  allowImportingTsExtensions: true,
+};
 type Point = { line: number; character: number };
 type Position = { textDocument: { uri: string }; position: Point };
 const prefix = "/workspace/";
@@ -20,9 +30,53 @@ function location(file: ts.SourceFile, span: ts.TextSpan) {
     },
   };
 }
+function targetAt(file: ts.SourceFile, pos: Point, expected?: string) {
+  const starts = file.getLineStarts();
+  if (
+    !Number.isSafeInteger(pos?.line) ||
+    !Number.isSafeInteger(pos?.character) ||
+    pos.line < 0 ||
+    pos.line >= starts.length ||
+    pos.character < 0
+  )
+    throw Error("Invalid LSP position");
+  const start = starts[pos.line],
+    offset = start + pos.character;
+  if (offset > file.getLineEndOfPosition(start))
+    throw Error("Invalid LSP position");
+  // The compiler also accepts the space just after a name and can search
+  // arbitrary string literals. Require a cursor inside an actual token.
+  let node: ts.Node = file;
+  while (true) {
+    const child: ts.Node | undefined = ts.forEachChild(node, (n) =>
+      n.pos <= offset && offset < n.end ? n : undefined,
+    );
+    if (!child) break;
+    node = child;
+  }
+  const valid =
+    (ts.isIdentifier(node) ||
+      ts.isPrivateIdentifier(node) ||
+      node.kind === ts.SyntaxKind.ThisKeyword ||
+      node.kind === ts.SyntaxKind.SuperKeyword) &&
+    node.getStart(file) <= offset;
+  if (
+    expected &&
+    (!valid ||
+      offset !== node.getStart(file) ||
+      expected !== node.getText(file))
+  )
+    throw Error("Stale location");
+  return valid ? node : undefined;
+}
+
+function spanKey({ fileName, textSpan }: ts.DocumentSpan) {
+  return fileName + ":" + textSpan.start + ":" + textSpan.length;
+}
 // Closed virtual workspace. Never instantiate ts.sys, discover tsconfig plugins,
 // read node_modules, or follow references outside the inspected snapshot.
 export class SnapshotServer {
+  partial = false;
   private service: ts.LanguageService;
   private documents = new Map<string, Source>();
   private ready = false;
@@ -31,16 +85,7 @@ export class SnapshotServer {
       if (compiler.test(file.path))
         this.documents.set(prefix + file.path, file);
     const host: ts.LanguageServiceHost = {
-      getCompilationSettings: () => ({
-        target: ts.ScriptTarget.ESNext,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        allowJs: true,
-        jsx: ts.JsxEmit.Preserve,
-        noLib: true,
-        types: [],
-        allowImportingTsExtensions: true,
-      }),
+      getCompilationSettings: () => settings,
       getCurrentDirectory: () => prefix,
       getDefaultLibFileName: () => "",
       getScriptFileNames: () => [...this.documents.keys()],
@@ -84,6 +129,14 @@ export class SnapshotServer {
       });
     }
     if (!this.ready) throw Error("LSP not initialized");
+    const doc =
+      method === "workspace/symbol"
+        ? undefined
+        : [...this.documents.keys()].find(
+            (f) => uri(f.slice(prefix.length)) === p?.textDocument?.uri,
+          );
+    if (method !== "workspace/symbol" && !doc)
+      throw Error("Unknown LSP document");
     const program = this.service.getProgram();
     if (!program) return success([]);
     if (
@@ -93,11 +146,7 @@ export class SnapshotServer {
       const symbols: unknown[] = [];
       for (const file of program.getSourceFiles()) {
         if (!this.documents.has(file.fileName)) continue;
-        if (
-          method === "textDocument/documentSymbol" &&
-          uri(file.fileName.slice(prefix.length)) !== p.textDocument.uri
-        )
-          continue;
+        if (doc && doc !== file.fileName) continue;
         function visit(node: ts.Node) {
           if (symbols.length > 100) return;
           if (
@@ -143,39 +192,85 @@ export class SnapshotServer {
       }
       return success(symbols);
     }
-    const doc = [...this.documents.keys()].find(
-      (f) => uri(f.slice(prefix.length)) === p.textDocument.uri,
-    );
-    if (!doc) throw Error("Unknown LSP document");
-    const file = program.getSourceFile(doc)!;
-    const offset = file.getPositionOfLineAndCharacter(
-      p.position.line,
-      p.position.character,
-    );
-    const check = file.getLineAndCharacterOfPosition(offset);
     if (
-      check.line !== p.position.line ||
-      check.character !== p.position.character
+      method !== "textDocument/references" &&
+      method !== "textDocument/definition"
     )
-      throw Error("Invalid LSP position");
-    const refs =
-      method === "textDocument/references"
-        ? this.service.getReferencesAtPosition(doc, offset)
-        : method === "textDocument/definition"
-          ? this.service.getDefinitionAtPosition(doc, offset)
+      throw Error("Unknown LSP method");
+    const file = doc && program.getSourceFile(doc);
+    if (!file) throw Error("Unknown LSP document");
+    const target = targetAt(file, p.position, p.query);
+    if (!target) return success([]);
+    const checker = program.getTypeChecker();
+    const symbol = checker.getSymbolAtLocation(target);
+    if (!symbol) this.partial = true;
+    const origin =
+      symbol && symbol.flags & ts.SymbolFlags.Alias
+        ? checker.getAliasedSymbol(symbol)
+        : symbol;
+    if (origin !== symbol && !origin?.declarations?.length) {
+      // The service can fall back to an import statement for a missing module.
+      this.partial = true;
+      if (method === "textDocument/definition") return success([]);
+    }
+    const locations: Loc[] = [];
+    const seen = new Set<string>();
+    const add = (r: ts.DocumentSpan) => {
+      const source =
+        this.documents.has(r.fileName) && program.getSourceFile(r.fileName);
+      if (!source) return;
+      const key = spanKey(r);
+      if (!seen.has(key)) {
+        seen.add(key);
+        locations.push(location(source, r.textSpan));
+      }
+    };
+    if (method === "textDocument/definition") {
+      for (const def of this.service.getDefinitionAtPosition(
+        file.fileName,
+        target.getStart(),
+      ) ?? []) {
+        if (!def.unverified) add(def);
+        if (locations.length > 100) break;
+      }
+    } else {
+      // Querying an alias directly can return only its local uses.
+      const originalName =
+        origin !== symbol
+          ? ts.getNameOfDeclaration(origin?.declarations?.[0])
           : undefined;
-    if (!refs) return success([]);
-    return success(
-      refs
-        .filter(
-          (r) =>
-            this.documents.has(r.fileName) &&
-            (p.context?.includeDeclaration !== false ||
-              !("isDefinition" in r && r.isDefinition)),
-        )
-        .slice(0, 101)
-        .map((r) => location(program.getSourceFile(r.fileName)!, r.textSpan)),
-    );
+      const at =
+        originalName && ts.isIdentifier(originalName) ? originalName : target;
+      const groups =
+        this.service.findReferences(
+          at.getSourceFile().fileName,
+          at.getStart(),
+        ) ?? [];
+      const usagesOnly = p.context?.includeDeclaration === false;
+      if (usagesOnly) {
+        // isDefinition is optional at a use site, and group.definition only
+        // identifies the first signature of an overloaded function.
+        for (const group of groups) seen.add(spanKey(group.definition));
+        for (const decl of origin?.declarations ?? []) {
+          const name = ts.getNameOfDeclaration(decl);
+          if (name)
+            seen.add(
+              spanKey({
+                fileName: name.getSourceFile().fileName,
+                textSpan: { start: name.getStart(), length: name.getWidth() },
+              }),
+            );
+        }
+      }
+      for (const group of groups) {
+        for (const ref of group.references) {
+          if (usagesOnly && ref.isDefinition) continue;
+          add(ref);
+          if (locations.length > 100) return success(locations);
+        }
+      }
+    }
+    return success(locations);
   }
 }
 interface Loc {
@@ -259,31 +354,101 @@ async function syntax(files: Source[], query: string, refs: boolean) {
   }
   return { hits, partial };
 }
+const maxDocuments = 1500;
+
+// For a capped project, prefer the requested document, its dependencies and
+// their consumers (including renamed exports). Only resolve inside this map.
+function selectDocuments(req: Work, docs: Source[]) {
+  if (docs.length <= maxDocuments) return docs;
+  const selected = new Set<Source>();
+  if (req.line) {
+    const files = new Map(docs.map((f) => [prefix + f.path, f]));
+    const root = files.get(prefix + req.path);
+    if (!root) throw Error("Unknown LSP document");
+    selected.add(root);
+    const host: ts.ModuleResolutionHost = {
+      fileExists: (name) => files.has(name),
+      readFile: () => undefined,
+    };
+    const neighbors = new Map<Source, Source[]>();
+    function connect(a: Source, b: Source) {
+      const links = neighbors.get(a);
+      if (links) links.push(b);
+      else neighbors.set(a, [b]);
+    }
+    let remaining = 16384;
+    for (const file of selectedFirst(root, docs)) {
+      if (!/\b(import|export|require)\b/.test(file.text)) continue;
+      const imports = ts.preProcessFile(file.text, true, true).importedFiles;
+      for (const { fileName } of imports) {
+        if (!fileName.startsWith(".") || fileName.length > 2048) continue;
+        const path = ts.resolveModuleName(
+          fileName,
+          prefix + file.path,
+          settings,
+          host,
+        ).resolvedModule?.resolvedFileName;
+        const dep = path && files.get(path);
+        if (dep) {
+          connect(file, dep);
+          connect(dep, file);
+        }
+        if (--remaining === 0) break;
+      }
+      if (!remaining) break;
+    }
+    for (const file of selected) {
+      for (const neighbor of neighbors.get(file) ?? []) {
+        selected.add(neighbor);
+        if (selected.size === maxDocuments) return [...selected];
+      }
+    }
+  }
+  const query = req.query.toLowerCase();
+  for (const file of docs) {
+    if (!query || file.text.toLowerCase().includes(query)) selected.add(file);
+    if (selected.size === maxDocuments) return [...selected];
+  }
+  for (const file of docs) {
+    selected.add(file);
+    if (selected.size === maxDocuments) break;
+  }
+  return [...selected];
+}
+function* selectedFirst(root: Source, docs: Source[]) {
+  yield root;
+  for (const doc of docs) if (doc !== root) yield doc;
+}
+
 export async function lookup(req: Work, snapshot: Source[]) {
-  const docs = snapshot.filter(
-    (f) => compiler.test(f.path) || /\.(go|py)$/.test(f.path),
-  );
-  const files = docs.slice(0, 1500);
+  const positioned = req.line !== undefined || req.column !== undefined;
+  if (
+    positioned &&
+    (!(req.line && req.column) ||
+      (req.kind !== "definition" && req.kind !== "references") ||
+      !compiler.test(req.path))
+  )
+    throw Error("Position requires JS or TS, line and column");
+  if (!positioned && req.kind === "definition")
+    throw Error("Definition requires a position");
+  const docs = snapshot
+    .filter(
+      (f) =>
+        !f.unsupportedPositions &&
+        (compiler.test(f.path) || (!positioned && /\.(go|py)$/.test(f.path))),
+    )
+    .map((f) => (f.code === undefined ? f : { ...f, text: f.code }));
+  const files = selectDocuments(req, docs);
   let hits: Hit[] = [],
     partial =
       docs.length > files.length ||
-      snapshot.some((f) =>
-        /\.(?:rs|java|cpp|c|h|rb|kt|php|swift|cs|scala|sh|vue|svelte)$/.test(
-          f.path,
-        ),
+      snapshot.some(
+        (f) =>
+          f.unsupportedPositions ||
+          /\.(?:rs|java|cpp|c|h|rb|kt|php|swift|cs|scala|sh|vue|svelte)$/.test(
+            f.path,
+          ),
       );
-  if (req.line && req.column) {
-    const file = files.find((f) => f.path === req.path);
-    if (!file || !compiler.test(file.path))
-      throw Error("Position requires JS or TS");
-    const line = file.text.split(/\r?\n/)[req.line - 1];
-    if (
-      !line ||
-      req.column > line.length ||
-      (req.query && !line.startsWith(req.query, req.column - 1))
-    )
-      throw Error("Stale location");
-  }
   const server = new SnapshotServer(files);
   try {
     let id = 0;
@@ -300,10 +465,12 @@ export async function lookup(req: Work, snapshot: Source[]) {
         {
           textDocument: { uri: uri(req.path) },
           position: { line: req.line - 1, character: req.column - 1 },
+          query: req.query,
           context: { includeDeclaration: true },
         },
       ) as Loc[];
       hits = result.map((l) => hit(l, "TS language service"));
+      partial ||= server.partial;
     } else if (req.kind === "symbol") {
       const result = request("workspace/symbol", { query: req.query }) as {
         location: Loc;
@@ -333,7 +500,7 @@ export async function lookup(req: Work, snapshot: Source[]) {
   } finally {
     server.dispose();
   }
-  if (!req.line && hits.length < 100)
+  if (!req.line && hits.length <= 100)
     try {
       const result = await syntax(
         files.filter((f) => /\.(go|py)$/.test(f.path)),
@@ -345,5 +512,5 @@ export async function lookup(req: Work, snapshot: Source[]) {
     } catch {
       partial = true;
     }
-  return { hits, partial };
+  return { hits, partial: partial || hits.length > 100 };
 }

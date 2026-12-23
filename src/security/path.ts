@@ -19,6 +19,21 @@ export function sensitive(path: string): boolean {
 }
 
 export function redact(text: string): string {
+  return maskSecrets(text, () => "[redacted]");
+}
+
+// For code navigation, preserve UTF-16 offsets when that produces the same
+// public text. Ambiguous changes (controls, nested matches, etc.) fail closed.
+export function maskedSource(text: string) {
+  const clean = redact(text);
+  if (text === clean) return { text: clean };
+  const masked = maskSecrets(text, (s) => s.replace(/[^\n]/g, "*"));
+  if (masked.length === text.length && redact(masked) === clean)
+    return { text: clean, code: masked };
+  return { text: clean, unsupportedPositions: true };
+}
+
+function maskSecrets(text: string, mask: (value: string) => string): string {
   let clean = text.replace(
     /\x1b\[[\d;?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     "",
@@ -29,27 +44,37 @@ export function redact(text: string): string {
       value.length >= 6 &&
       /key|token|password|secret|credential|auth|connection_string/i.test(key)
     )
-      clean = clean.replaceAll(value, "[redacted]");
+      clean = clean.replaceAll(value, mask);
   }
   return clean
     .replace(
       /-----BEGIN [^\n-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n-]*PRIVATE KEY-----|$)/gi,
-      "[redacted]",
+      mask,
     )
     .replace(
       /\b(?:sk-[\w-]{10,}|gh[pousr]_[\w-]{10,}|github_pat_[\w-]+|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[\w-]+)/g,
-      "[redacted]",
+      mask,
     )
-    .replace(/(\b(?:bearer|basic)\s+)[^\s,;"']+/gi, "$1[redacted]")
+    .replace(
+      /(\b(?:bearer|basic)\s+)[^\s,;"']+/gi,
+      (match, key) => key + mask(match.slice(key.length)),
+    )
     .replace(
       /((?<![\w-])[\w-]{0,80}(?:api[_-]?key|token|secret|authorization|password|passwd|credential)["']?\s*[:=]\s*)(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*')/gi,
-      (match, key) => key + match.at(-1) + "[redacted]" + match.at(-1),
+      (match, key) =>
+        key +
+        match.at(-1) +
+        mask(match.slice(key.length + 1, -1)) +
+        match.at(-1),
     )
     .replace(
       /((?<![\w-])[\w-]{0,80}(?:api[_-]?key|token|secret|authorization|password|passwd|credential)["']?\s*[:=]\s*["']?)(?!(?:bearer|basic)\s|\[redacted\])[^"'\s,;}\]]+/gi,
-      "$1[redacted]",
+      (match, key) => key + mask(match.slice(key.length)),
     )
-    .replace(/(\b\w{1,32}:\/\/)[^/\s@]+@/g, "$1[redacted]@");
+    .replace(
+      /(\b\w{1,32}:\/\/)[^/\s@]+@/g,
+      (match, key) => key + mask(match.slice(key.length, -1)) + "@",
+    );
 }
 
 const forbidden = () =>

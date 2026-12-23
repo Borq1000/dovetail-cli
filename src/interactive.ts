@@ -2460,7 +2460,7 @@ export async function interactive(o: Options) {
         if (
           name === "document" ||
           name === "definition" ||
-          (name === "references" && /:\d+:\d+(?:\s|$)/.test(arg))
+          (name === "references" && /:\d+:\d+["']?(?:\s|$)/.test(arg))
         ) {
           const [target, ...parts] = parseCommand(arg);
           if (name === "document") {

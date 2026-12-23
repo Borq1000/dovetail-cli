@@ -5,12 +5,19 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync, lstatSync, watch, type FSWatcher } from "node:fs";
-import { safePath, redact, readChecked } from "../security/path.js";
+import {
+  safePath,
+  redact,
+  readChecked,
+  maskedSource,
+} from "../security/path.js";
 import { textFile, sha, MAX } from "../tools/files.js";
 import type { Work } from "./index.js";
 export interface Source {
   path: string;
   text: string;
+  code?: string;
+  unsupportedPositions?: boolean;
   hash: string;
   stamp: string;
   row: number;
@@ -58,9 +65,26 @@ function fetchText(
   root: string,
   path: string,
   resolved = safePath(root, path),
-) {
+): Pick<Source, "text" | "hash" | "code" | "unsupportedPositions"> {
   const text = textFile(readChecked(resolved, MAX));
+  if (/\.(?:[cm]?[jt]sx?|py|go)$/i.test(path)) {
+    // Keep coordinates consistent with read_file, including its BOM removal.
+    const source = text.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+    if (/[\r\u2028\u2029]/.test(source))
+      return {
+        text: redact(source),
+        hash: sha(text),
+        unsupportedPositions: true,
+      };
+    return { ...maskedSource(source), hash: sha(text) };
+  }
   return { text: redact(text), hash: sha(text) };
+}
+function sourceBytes(file: Pick<Source, "text" | "code">) {
+  return (
+    Buffer.byteLength(file.text) +
+    (file.code ? Buffer.byteLength(file.code) : 0)
+  );
 }
 const watchers = new Map<string, FSWatcher>();
 const pending: string[] = [];
@@ -180,7 +204,7 @@ function refresh(
     const prev = cache.get(p);
     if (prev) {
       remove.run(prev.row);
-      bytes -= Buffer.byteLength(prev.text);
+      bytes -= sourceBytes(prev);
       cache.delete(p);
       changes++;
     }
@@ -215,12 +239,17 @@ function refresh(
       const prev = cache.get(p);
       if (!changed && prev?.stamp === stamp) return;
       const fresh = fetchText(root, p, resolved);
-      if (prev && prev.hash === fresh.hash && prev.text === fresh.text) {
+      if (
+        prev &&
+        prev.hash === fresh.hash &&
+        prev.text === fresh.text &&
+        prev.code === fresh.code
+      ) {
         prev.stamp = stamp;
         return;
       }
       evict(p);
-      const size = Buffer.byteLength(fresh.text);
+      const size = sourceBytes(fresh);
       if (bytes + size > 12 * 1024 * 1024 || cache.size >= maxEntries)
         throw Error();
       const tokens = words(p + " " + fresh.text).join(" ");
@@ -307,6 +336,28 @@ function search(req: Work) {
   }
   return { hits, partial: candidates.length >= 256 };
 }
+function excerpt(line: string, column = 1, code?: string) {
+  if (line.length <= 500) return line;
+  // Use only the fully redacted text for output, even when truncating it.
+  const offset = code ? redact(code.slice(0, column - 1)).length : column - 1;
+  let start = Math.min(line.length - 499, Math.max(0, offset - 120));
+  if (/[\uDC00-\uDFFF]/.test(line.charAt(start))) start--;
+  let end = start + (start ? 499 : 500);
+  if (/[\uD800-\uDBFF]/.test(line.charAt(end - 1))) end--;
+  return (start ? "…" : "") + line.slice(start, end);
+}
+function verifiedText(root: string, path: string) {
+  const fresh = fetchText(root, path);
+  const indexed = cache.get(path);
+  if (
+    !indexed ||
+    fresh.hash !== indexed.hash ||
+    fresh.text !== indexed.text ||
+    fresh.code !== indexed.code
+  )
+    throw Error("Stale location");
+  return fresh;
+}
 export async function scanProject(req: Work): Promise<string> {
   const byPosition = req.line !== undefined && req.column !== undefined;
   const text = req.kind === "semantic" || req.kind === "search";
@@ -332,20 +383,18 @@ export async function scanProject(req: Work): Promise<string> {
     : await (await import("./language.js")).lookup(req, [...cache.values()]);
   const locations: {path:string;line:number;hash:string}[] = [];
   const checked = new Map<string, string[]>();
+  const masked = new Map<string, string[]>();
   const result: string[] = [];
   let stale = 0;
   for (const h of hits.slice(0, 100)) {
     if (!checked.has(h.path)) {
       try {
-        const fresh = fetchText(req.root, h.path);
-        if (
-          fresh.hash !== cache.get(h.path)?.hash ||
-          fresh.text !== cache.get(h.path)?.text
-        )
-          throw Error();
+        const fresh = verifiedText(req.root, h.path);
         checked.set(h.path, fresh.text.split(/\r?\n/));
+        if (!text && fresh.code) masked.set(h.path, fresh.code.split("\n"));
       } catch {
         requestChange(h.path);
+        if (byPosition && h.path === req.path) throw Error("Stale location");
         stale++;
         continue;
       }
@@ -365,10 +414,12 @@ export async function scanProject(req: Work): Promise<string> {
           h.line +
           (h.column ? ":" + h.column : "") +
           ": " +
-          line.slice(0, 500) +
+          excerpt(line, h.column, masked.get(h.path)?.[h.line - 1]) +
           (h.tag ? " [" + h.tag + "]" : ""),
       );
   }
+  // Go-to-definition need not include the document under the cursor.
+  if (byPosition && !checked.has(req.path)) verifiedText(req.root, req.path);
   if (cached && stale) return scanProject(req);
   if (req.locations) return JSON.stringify(locations.slice(0, 40));
   if (
