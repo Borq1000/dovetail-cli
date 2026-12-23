@@ -170,6 +170,7 @@ try {
         "PATH=/usr/local/bin:/usr/bin:/bin",
         "LANG=C.UTF-8",
         "HOME=/tmp/user",
+        "OFFLINE_CLI_ONLY=" + (process.argv.includes("--offline-cli-only") ? "1" : "0"),
         "/bin/sh",
         "-eu",
         "-c",

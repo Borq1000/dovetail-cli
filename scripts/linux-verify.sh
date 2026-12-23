@@ -58,6 +58,8 @@ done
 test -f /tmp/ready
 npm ci --ignore-scripts
 npm run build
+node test/offline-cli.mjs
+if [[ "${OFFLINE_CLI_ONLY:-}" == 1 ]]; then exit 0; fi
 npm run check:licenses
 node scripts/package-test.mjs
 # Keep the package-consumer workdir outside the source material. No import may
