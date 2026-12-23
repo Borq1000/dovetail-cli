@@ -75,7 +75,7 @@ export const projectQueries = {
 export const fileTools: FileTool[] = [
   read(
     "read_file",
-    "Read UTF-8 lines (1-based inclusive) before editing. Files over 1 MiB need start and end, read-only up to 16 MiB.",
+    "Read UTF-8 lines (1-based inclusive) before editing. Content uses LF, with bom and lineEndings metadata for BOM, CRLF or mixed files. Files over 1 MiB need start and end, read-only up to 16 MiB.",
     { path, start, end: start },
     ["path"],
   ),
@@ -215,7 +215,7 @@ export const fileTools: FileTool[] = [
   ]),
   write(
     "copy_file",
-    "Copy a fully read file to an unused path",
+    "Copy unredacted UTF-8 locally to an unused path without returning the content. No read_file needed. A previous read or supplied hash must still match.",
     { path, to: path, hash },
     ["path", "to"],
   ),

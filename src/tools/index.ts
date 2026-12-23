@@ -146,6 +146,80 @@ type ModelRead = {
   untrustedRules?: string;
 };
 
+// Do not split oversized inputs into millions of line strings. A final LF
+// terminates the last physical line, it does not introduce another line.
+function lineWindow(text: string, start: number, end: number) {
+  if (end < start) throw Error("Invalid range");
+  let from = 0;
+  for (let line = 1; line < start; line++) {
+    const lf = text.indexOf("\n", from);
+    if (lf < 0 || lf + 1 === text.length) throw Error("Invalid range");
+    from = lf + 1;
+  }
+  let cursor = from;
+  for (let line = start; ; line++) {
+    const lf = text.indexOf("\n", cursor);
+    const last = lf < 0 || lf + 1 === text.length;
+    if (last || line === end)
+      return {
+        content: text.slice(from, last ? text.length : lf),
+        end: line,
+        full: start === 1 && last,
+      };
+    cursor = lf + 1;
+  }
+}
+
+function newlineCount(text: string) {
+  let count = 0;
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1))
+    count++;
+  return count;
+}
+
+// read_file normalizes its content, while write_file accepts exact text.
+// Preserve the formatting information needed to reconstruct a UTF-8 file.
+function sourceFormat(text: string) {
+  return {
+    bom: text.startsWith("\uFEFF") || undefined,
+    lineEndings: text.includes("\r\n")
+      ? /(?<!\r)\n/.test(text) ? "mixed" : "crlf"
+      : undefined,
+  };
+}
+
+function readWindow(
+  input: string,
+  start: number,
+  end: number,
+  filter: (s: string) => string,
+) {
+  const source = input.replace(/^\uFEFF/, "");
+  const text = source.replace(/\r\n/g, "\n");
+  const window = lineWindow(text, start, end);
+  // Filtering just the slice could expose a private-key body, or a value
+  // whose assignment is on the previous line. Mask before choosing lines.
+  const filtered =
+    source === text
+      ? filter(text)
+      : filter(filter(source).replace(/\r\n/g, "\n"));
+  const clean =
+    filtered === text
+      ? window.content
+      : window.full
+        ? filtered
+        : newlineCount(filtered) === newlineCount(text) &&
+            filtered.endsWith("\n") === text.endsWith("\n")
+          ? lineWindow(filtered, start, end).content
+          : "[redacted]";
+  return {
+    end: window.end,
+    clean,
+    full: window.full && clean === window.content,
+    truncated: window.content.length > limit || clean.length > limit,
+  };
+}
+
 export class FileTools {
   private journal: Journal;
   private spans = new Map<
@@ -156,6 +230,7 @@ export class FileTools {
       callId: string;
       digest: string;
       identity?: string;
+      full: boolean;
       visible: boolean;
     }
   >();
@@ -165,7 +240,10 @@ export class FileTools {
     string,
     { hash: string; ranges: Range[]; full: boolean }
   >();
-  private versions = new Map<string, Version>();
+  private versions = new Map<
+    string,
+    (NonNullable<Version> & { identity?: string }) | null
+  >();
   constructor(
     readonly root: string,
     stateDir: string,
@@ -183,6 +261,9 @@ export class FileTools {
     if (name === "read_file") {
       const absolute = safePath(this.root, path);
       const size = fs.lstatSync(absolute, { throwIfNoEntry: false })?.size;
+      const filter = model?.clean ?? redact;
+      const start = Number(args.start ?? 1);
+      const requestedEnd = Number(args.end ?? Infinity);
       if (
         size &&
         size > MAX &&
@@ -190,70 +271,66 @@ export class FileTools {
         args.end !== undefined
       ) {
         // Large inputs are read-only and never issue an edit witness.
-        const start = Number(args.start),
-          end = Number(args.end);
-        if (end < start || end - start > 2000)
+        this.versions.delete(key(path));
+        this.local.delete(key(path));
+        this.spans.delete(key(path));
+        if (requestedEnd < start || requestedEnd - start > 2000)
           throw Error("Read up to 2001 consecutive lines");
         const buffer = readChecked(absolute, 16 * MAX);
         if (buffer.includes(0)) throw Error("Binary file");
-        const text = new TextDecoder("utf8", { fatal: true }).decode(buffer);
-        let cursor = 0;
-        for (let i = 1; i < start; i++) {
-          const lf = text.indexOf("\n", cursor);
-          if (lf < 0) throw Error("Invalid range");
-          cursor = lf + 1;
-        }
-        let stop = cursor;
-        let last = start;
-        for (last = start; last <= end; last++) {
-          const lf = text.indexOf("\n", stop);
-          stop = lf < 0 ? text.length : lf + 1;
-          if (lf < 0 || stop - cursor > limit || stop === text.length) break;
-        }
-        const filter = model?.clean ?? redact;
-        const content = filter(text.slice(cursor, stop));
+        const text = new TextDecoder("utf8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(buffer);
+        const { end, clean, truncated } = readWindow(
+          text,
+          start,
+          requestedEnd,
+          filter,
+        );
         return filter(
           JSON.stringify({
-            path,
+            path: filter(path),
+            hash: sha(buffer),
+            ...sourceFormat(text),
             start,
-            end: Math.min(last, end),
-            content: cap(content),
-            truncated: content.length > limit || stop - cursor > limit,
+            end,
+            content: cap(clean),
+            truncated,
             readOnly: true,
             bytes: buffer.length,
+            untrustedRules: model?.untrustedRules || undefined,
           }),
         );
       }
+      const identity = objectIdentity(this.root, path);
       const { text, version } = current(this.root, path);
       if (!version) throw Error("File not found");
-      this.versions.set(key(path), version);
-      const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
-      const terminalNewline = lines.length > 1 && lines.at(-1) === "";
-      if (terminalNewline) lines.pop();
-      const start = Number(args.start ?? 1),
-        end = Math.min(Number(args.end ?? lines.length), lines.length);
-      if (start > end) throw Error("Invalid range");
-      const content =
-        lines.slice(start - 1, end).join("\n") +
-        (terminalNewline && end === lines.length ? "\n" : "");
-      // Mask profile credentials before JSON escaping can change their spelling.
-      const clean = model ? model.clean(content) : redact(content);
-      const truncated = content.length > limit || clean.length > limit;
+      if (!identity || identity !== objectIdentity(this.root, path))
+        throw Error("Conflict: file changed during read");
+      const { end, clean, full, truncated } = readWindow(
+        text,
+        start,
+        requestedEnd,
+        filter,
+      );
       const result = JSON.stringify({
-        path: redact(path),
+        path: filter(path),
         hash: version.hash,
+        ...sourceFormat(text),
         start,
         end,
         content: cap(clean),
         truncated,
         untrustedRules: model?.untrustedRules || undefined,
       });
+      this.versions.set(key(path), { ...version, identity });
       if (!model) {
         if (!truncated)
           this.local.set(key(path), {
             hash: version.hash,
             ranges: visibleRanges(text, clean, start, end),
-            full: clean === content && start === 1 && end === lines.length,
+            full,
           });
         else this.local.delete(key(path));
         return result;
@@ -264,7 +341,8 @@ export class FileTools {
       if (!truncated && filtered === result) {
         this.spans.set(key(path), {
           hash: version.hash,
-          identity: objectIdentity(this.root, path),
+          identity,
+          full,
           ranges: visibleRanges(text, clean, start, end),
           callId: model.callId,
           digest: sha(result),
@@ -392,8 +470,60 @@ export class FileTools {
       throw error;
     }
   }
-  prepare(name: string, args: Args, forModel = false): Prepared {
+  // The source is checked locally. Only the destination is a mutation in the
+  // journal, so undo cannot touch a later change to the original.
+  private prepareCopy(
+    args: Args,
+    forModel: boolean,
+    clean: (s: string) => string,
+  ) {
+    const path = normalize(this.root, String(args.path));
+    const to = normalize(this.root, String(args.to), true);
+    if (key(to) === key(path) || current(this.root, to).version)
+      throw Error("Destination exists");
+    const observed = this.versions.get(key(path));
+    const identity = targetIdentity(this.root, path);
+    const { text, version } = current(this.root, path);
+    if (
+      !version ||
+      (args.hash !== undefined && args.hash !== version.hash) ||
+      (observed &&
+        (observed.hash !== version.hash ||
+          observed.mode !== version.mode ||
+          (observed.identity &&
+            observed.identity !== objectIdentity(this.root, path))))
+    )
+      throw Error("Conflict: copy source changed");
+    const normalized = text.replace(/\r\n/g, "\n");
+    const redacted = () =>
+      clean(normalized) !== normalized ||
+      (normalized !== text && clean(text).replace(/\r\n/g, "\n") !== normalized);
+    if (redacted()) throw Error("Cannot copy redacted text");
+    return this.prepared(
+      "copy_file",
+      new Map([[key(to), { path: to, before: null, after: version }]]),
+      new Map([[version.hash, text]]),
+      !forModel,
+      () => {
+        const now = current(this.root, path).version;
+        if (
+          now?.hash !== version.hash ||
+          now.mode !== version.mode ||
+          identity !== targetIdentity(this.root, path) ||
+          redacted()
+        )
+          throw Error("Conflict: copy source changed");
+      },
+    );
+  }
+  prepare(
+    name: string,
+    args: Args,
+    forModel = false,
+    clean: (s: string) => string = redact,
+  ): Prepared {
     check(name, args, "write");
+    if (name === "copy_file") return this.prepareCopy(args, forModel, clean);
     const blobs = new Map<string, string>();
     const changes = new Map<string, Change>();
     const allowed = new Map<string, Range[]>();
@@ -408,7 +538,6 @@ export class FileTools {
       blobs.set(hash, text);
       return { hash, mode };
     };
-    let source: { path: string; version: Version } | undefined;
     const edits = requestedEdits(name, args);
     if (!edits.length || edits.length > 50) throw Error("Expected 1–50 edits");
     for (const arg of edits) {
@@ -450,16 +579,18 @@ export class FileTools {
         });
         continue;
       }
+      const observed = this.versions.get(id);
       if (
         !version ||
-        version.hash !== (arg.hash ?? this.versions.get(id)?.hash) ||
-        (fileDiff && version.mode !== this.versions.get(id)?.mode)
+        version.hash !== (arg.hash ?? observed?.hash) ||
+        (observed && version.mode !== observed.mode)
       )
         throw Error("Conflict: read_file required on current version");
       const local =
         !forModel && name !== "replace_lines" ? this.local.get(id) : undefined;
       const span = this.spans.get(id);
-      if (forModel && span && span.identity !== objectIdentity(this.root, path))
+      const identity = forModel && span ? span.identity : observed?.identity;
+      if (identity && identity !== objectIdentity(this.root, path))
         throw Error("Conflict: observed file replaced");
       let ranges = allowed.get(id);
       if (!ranges) {
@@ -480,7 +611,6 @@ export class FileTools {
       if (
         [
           "move_file",
-          "copy_file",
           "delete_file",
           "write_file",
           "apply_unified_diff",
@@ -488,17 +618,10 @@ export class FileTools {
         ].includes(name)
       )
         requireVisible(
-          ranges.some((r) => r.first === 1 && r.to === text.length),
+          !!(local ?? span)?.full &&
+            ranges.some((r) => r.first === 1 && r.to === text.length),
         );
       blobs.set(version.hash, text);
-      if (name === "copy_file") {
-        const to = normalize(this.root, String(arg.to), true);
-        if (key(to) === id || current(this.root, to).version)
-          throw Error("Destination exists");
-        source = { path, version };
-        changes.set(key(to), { path: to, before: null, after: version });
-        continue;
-      }
       if (name === "move_file") {
         const to = normalize(this.root, String(arg.to), true);
         if (process.platform === "win32" && to === path) {
@@ -643,7 +766,7 @@ export class FileTools {
         }
       }
     }
-    const planned = this.prepared(
+    return this.prepared(
       name,
       changes,
       blobs,
@@ -655,20 +778,6 @@ export class FileTools {
               this.local.get(key(c.path))?.hash === c.before.hash),
         ),
     );
-    if (!source) return planned;
-    const checked = source;
-    return {
-      ...planned,
-      apply: () => {
-        const now = current(this.root, checked.path).version;
-        if (
-          now?.hash !== checked.version?.hash ||
-          now?.mode !== checked.version?.mode
-        )
-          throw Error("Conflict: copy source changed");
-        return planned.apply();
-      },
-    };
   }
   gitSummary() {
     return git(this.root, "summary", {}, this.gitBoundaries());
@@ -740,6 +849,7 @@ export class FileTools {
     changes: Map<string, Change>,
     blobs: Map<string, string>,
     local = false,
+    verifySource?: () => void,
   ): Prepared {
     const patch = [...changes.values()].filter(
       (c) => c.rename || c.before?.hash !== c.after?.hash,
@@ -768,6 +878,19 @@ export class FileTools {
     if (name === "apply_file_diff")
       diff = patch.map(describeFileChange).join("\n") + "\n" + diff;
     if (diff.length > 120000) throw Error("Split oversized diff for review");
+    const verify = () => {
+      const active = this.fileRules();
+      if (
+        JSON.stringify(rules) !== JSON.stringify(active) ||
+        askOnce !== checkChanges(this.root, active, patch, move)
+      )
+        throw new FileDenied();
+      if (
+        patch.some((c, i) => identities[i] !== targetIdentity(this.root, c.path))
+      )
+        throw Error("Conflict: object changed after preview");
+      verifySource?.();
+    };
     return {
       diff,
       askOnce,
@@ -783,24 +906,13 @@ export class FileTools {
         patch.length > 1 ||
         diff.split("\n").length > 250,
       apply: () => {
-        const active = this.fileRules();
-        if (
-          JSON.stringify(rules) !== JSON.stringify(active) ||
-          askOnce !== checkChanges(this.root, active, patch, move)
-        )
-          throw new FileDenied();
-        if (
-          patch.some(
-            (c, i) => identities[i] !== targetIdentity(this.root, c.path),
-          )
-        )
-          throw Error("Conflict: object changed after preview");
         const result = this.journal.commit(
           "edit",
           patch,
           blobs,
           undefined,
           move,
+          verify,
         );
         for (const c of patch) {
           const id = key(c.path);

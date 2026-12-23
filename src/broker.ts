@@ -1075,7 +1075,7 @@ export class Broker {
     if (writing) {
       let patch;
       try {
-        patch = files.prepare(name, a, true);
+        patch = files.prepare(name, a, true, (text) => config.clean(text));
       } catch (error) {
         if (!(error instanceof FileDenied)) throw error;
         audit.decision({
