@@ -68,6 +68,8 @@ async function fixture(t: TestContext, kind = "normal") {
       });
     if (method === "tools/call") {
       calls++;
+      if (kind === "lost") return res.destroy();
+      if (kind === "failed") return respond({ isError: true, content: [] });
       return respond({
         content: [
           { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
@@ -168,6 +170,61 @@ test("G04 G11 superseded approval during MCP rediscovery must prevent tools/call
   assert.equal(f.count(), 0);
   assert(!outcome?.ok);
 });
+for (const kind of ["normal", "review", "lost", "failed", "revoked"]) {
+  test(`G01 superseded MCP result (${kind}) closes only confirmed effects`, async (t) => {
+    const f = await fixture(t, kind);
+    const config = new Config(f.home, f.home);
+    config.trust(true);
+    const db = new Store(f.home, ":memory:");
+    t.after(() => db.close());
+    const b = new Broker(
+      config,
+      db,
+      db.create("lead").id,
+      async () => true,
+      "workspace",
+    );
+    let reviewing = false;
+    const client = new Mcp(
+      f.home,
+      async (msg) => {
+        if (msg.includes("Release untrusted")) {
+          reviewing = true;
+          if (kind === "revoked") config.trust(false);
+        }
+        return true;
+      },
+      { reviewResults: true },
+    );
+    t.after(() => client.close());
+    await client.command("connect lab", signal());
+    b.extension = client;
+    const call = b.execute(
+      { id: "c", name: "mcp_lab__observe", arguments: { text: "test" } },
+      "build",
+      signal(),
+      undefined,
+      false,
+      () => (kind === "review" || kind === "revoked" ? !reviewing : !f.count()),
+    );
+    if (kind === "normal" || kind === "review") {
+      const result = await call;
+      assert.equal(result.ok, true);
+      assert.match(result.content, /withheld due to newer instructions/);
+      assert.deepEqual(db.unknown(b.id), []);
+    } else {
+      await assert.rejects(call, /Reconcile/);
+      assert.equal(db.unknown(b.id).length, 1);
+    }
+    assert.equal(f.count(), 1);
+    assert.equal(reviewing, kind === "review" || kind === "revoked");
+    assert.doesNotMatch(
+      JSON.stringify(db.events(b.id)),
+      /structuredContent|binaryWithheld/,
+    );
+  });
+}
+
 test("G11 MCP typed results, local validation and secret boundary", async (t) => {
   const f = await fixture(t);
   await f.cmd("connect lab");

@@ -15,6 +15,7 @@ import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import { Broker } from "../src/broker.js";
 import { Mcp } from "../src/mcp/index.js";
+import { OAuthSession } from "../src/mcp/oauth.js";
 
 for (const protocol of ["2026-07-28", undefined]) {
   test(`N09 ${protocol ?? "SDK"} resource-only MCP, schema drift, rejected refresh, reauthorization and ambiguous effect`, async (t) => {
@@ -36,6 +37,8 @@ for (const protocol of ["2026-07-28", undefined]) {
       access = "",
       generation = 1,
       expireOnList = false,
+      supersedeOnRefresh = false,
+      requested = true,
       commits = 0;
     const server = createServer(async (req, res) => {
       const url = new URL(req.url!, issuer);
@@ -64,12 +67,17 @@ for (const protocol of ["2026-07-28", undefined]) {
         grants.push(grant);
         if (grant === "refresh_token") {
           assert.equal(form.get("refresh_token"), "N09_PRIVATE_REFRESH");
-          return json(
-            { error: "invalid_grant", error_description: "N09_PRIVATE_DETAIL" },
-            400,
-          );
-        }
-        assert.equal(form.get("code"), "N09_PRIVATE_CODE");
+          if (!supersedeOnRefresh)
+            return json(
+              {
+                error: "invalid_grant",
+                error_description: "N09_PRIVATE_DETAIL",
+              },
+              400,
+            );
+          // A new instruction arrives while the valid token is in flight.
+          requested = false;
+        } else assert.equal(form.get("code"), "N09_PRIVATE_CODE");
         access = "N09_PRIVATE_ACCESS_" + grants.length;
         return json({
           access_token: access,
@@ -253,6 +261,57 @@ for (const protocol of ["2026-07-28", undefined]) {
     assert.match(await cmd("doctor lab"), /No OAuth grant.*\/mcp auth lab/);
     await rejects(cmd("connect lab"), /auth/);
     assert.equal(await cmd("auth lab"), call.name);
+    expireOnList = supersedeOnRefresh = true;
+    await rejects(
+      broker().execute(
+        call,
+        "build",
+        signal(),
+        undefined,
+        false,
+        () => requested,
+      ),
+      /refresh failed|before tools\/call/i,
+    );
+    assert.equal(requested, false);
+    assert.equal(commits, 0);
+    assert.deepEqual(db.unknown(session), []);
+    requested = true;
+    supersedeOnRefresh = false;
+    assert.equal(await cmd("auth lab"), call.name);
+    // Supersede just after authorization resolves, at the SDK/modern HTTP
+    // handoff. The final transport guard must still prevent the request.
+    const authorize = OAuthSession.prototype.authorization;
+    let tokens = 0;
+    const mock = t.mock.method(
+      OAuthSession.prototype,
+      "authorization",
+      async function (
+        this: OAuthSession,
+        ...args: Parameters<typeof authorize>
+      ) {
+        const token = await authorize.apply(this, args);
+        if (++tokens === 2) requested = false; // first token was for discovery
+        return token;
+      },
+    );
+    await rejects(
+      broker().execute(
+        call,
+        "build",
+        signal(),
+        undefined,
+        false,
+        () => requested,
+      ),
+      /before tools\/call/i,
+    );
+    mock.mock.restore();
+    assert.equal(tokens, 2);
+    assert.equal(commits, 0);
+    assert.deepEqual(db.unknown(session), []);
+    requested = true;
+    await cmd("reconnect lab");
     assert.match(await cmd("read lab local://status"), /current \[secret\]/);
     await rejects(invoke(), /Reconcile/);
     assert.equal(commits, 1);
@@ -267,6 +326,8 @@ for (const protocol of ["2026-07-28", undefined]) {
     await rejects(invoke(), /effect is unknown/);
     assert.equal(commits, 1);
     assert.deepEqual(grants, [
+      "authorization_code",
+      "refresh_token",
       "authorization_code",
       "refresh_token",
       "authorization_code",

@@ -16,7 +16,13 @@ import {
 } from "./browser.js";
 import { BrowserProfile, profileTool } from "./browser-profile.js";
 import { modernRequest } from "./http.js";
-import { McpNotDispatched, OAuthRequired } from "./errors.js";
+import {
+  McpNotDispatched,
+  McpSuperseded,
+  OAuthRequired,
+  supersededResult,
+} from "./errors.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -41,6 +47,10 @@ type Remote = {
   };
   check: () => void;
 };
+const activeRpc = new AsyncLocalStorage<{
+  remote: Remote;
+  check: () => void;
+}>();
 type Link = {
   generation?: string;
   remote?: Remote;
@@ -299,7 +309,7 @@ async function rpc<T>(
       limit(signal),
     )) as T;
   } catch (e) {
-    if (e instanceof OAuthRequired) throw e;
+    if (e instanceof OAuthRequired || e instanceof McpSuperseded) throw e;
     throw Error(
       "MCP RPC failed. Check /mcp doctor and /mcp auth. Reconcile any pending effects.",
     );
@@ -421,11 +431,9 @@ function toolResult(
   result: {
     content: unknown[];
     structuredContent?: unknown;
-    isError?: boolean;
   },
   secrets: string[],
 ) {
-  assert(!result.isError, "MCP invocation failed");
   const blocks = result.content.map((v: any) => {
     if (v.type === "text") return v.text;
     if (v.type === "image" || v.type === "audio") {
@@ -1097,6 +1105,8 @@ export class Mcp implements Extension {
           JSON.stringify(secretsFor(server)) === envSecrets,
           "MCP credential changed",
         );
+        const operation = activeRpc.getStore();
+        if (operation?.remote === remote) operation.check();
       };
       this.links.set(id, { generation, remote, tools, source, secrets });
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
@@ -1135,12 +1145,24 @@ export class Mcp implements Extension {
       : "effect";
     try {
       const guard = () => {
-        current?.();
         assert(this.live(id) === link, "MCP disconnected");
         this.check(id, link.source, signal);
+        current?.();
       };
       const release = async (text: string) => {
-        guard();
+        // Only a validated, successful response reaches this point. Mail can
+        // supersede the result before or during review. Never turn a lost
+        // response, a failed approval journal or a revoked grant into success.
+        const fresh = () => {
+          try {
+            guard();
+            return true;
+          } catch (e) {
+            if (e instanceof McpSuperseded) return false;
+            throw e;
+          }
+        };
+        if (!fresh()) return supersededResult;
         if (
           this.scope.reviewResults &&
           !(await this.approve(
@@ -1148,8 +1170,7 @@ export class Mcp implements Extension {
           ))
         )
           return "MCP effect performed. Result withheld by user. Do not retry.";
-        guard();
-        return text;
+        return fresh() ? text : supersededResult;
       };
       guard();
       if (link.profile) {
@@ -1166,33 +1187,38 @@ export class Mcp implements Extension {
         );
         return await release(response);
       }
-      // Bind rediscovery and the subsequent RPC (including token refresh)
-      // to this operation, without changing a shared connection's checks.
-      const remote = {
-        ...link.remote!,
+      // SDK fetch and OAuth capture the original connection at setup. Carry
+      // this call's guard through their awaits without mutating shared state.
+      const remote = link.remote!;
+      const server: Server = JSON.parse(link.source);
+      const operation = {
+        remote,
         check: () => {
+          signal.throwIfAborted();
           current?.();
-          link.remote!.check();
         },
       };
-      const server: Server = JSON.parse(link.source);
+      const catalogue = await activeRpc.run(operation, () =>
+        discover(id, remote, signal, server),
+      );
       assert(
-        JSON.stringify(await discover(id, remote, signal, server)) ===
-          JSON.stringify(link.tools),
+        JSON.stringify(catalogue) === JSON.stringify(link.tools),
         "MCP changed, reconnect to review capabilities",
       );
       const api = await import("@modelcontextprotocol/sdk/types.js");
       guard();
       phase = "request";
-      const result = await rpc(
-        remote,
-        "tools/call",
-        { name: call.name.slice(id.length + 6), arguments: call.arguments },
-        api.CallToolResultSchema,
-        signal,
+      const result = await activeRpc.run(operation, () =>
+        rpc(
+          remote,
+          "tools/call",
+          { name: call.name.slice(id.length + 6), arguments: call.arguments },
+          api.CallToolResultSchema,
+          signal,
+        ),
       );
       phase = "effect";
-      guard();
+      assert(!result.isError, "MCP invocation failed");
       const text = isolatedChrome(server)
         ? JSON.stringify([
             JSON.stringify(result.content).includes("about:blank")
@@ -1205,11 +1231,12 @@ export class Mcp implements Extension {
       if (link.profile) await link.profile.close();
       else if (this.links.get(id) === link) await this.disconnect(id);
       // SDK HTTP obtains its token inside client.request. Only a local
-      // authorization failure here proves that no tool body was sent.
+      // pre-send refusal here proves that no tool body was sent.
       // HTTP 401 and other remote errors still have an unknown outcome.
       if (
         phase === "discovery" ||
-        (phase === "request" && e instanceof OAuthRequired)
+        (phase === "request" &&
+          (e instanceof OAuthRequired || e instanceof McpSuperseded))
       ) {
         if (e instanceof OAuthRequired)
           throw new McpNotDispatched(e.message + " " + id);

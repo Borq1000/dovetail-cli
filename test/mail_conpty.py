@@ -19,6 +19,7 @@ node = repo / "node_modules/node/bin/node.exe"
 cli = repo / "dist/src/cli.js"
 names = ("alpha", "bravo", "charlie")
 marker = "STEER_CHARLIE_901"
+new_instruction = "STEER_BRAVO_902"
 tool = "mcp_lab__observe"
 release = {name: threading.Event() for name in names}
 started = {name: threading.Event() for name in names}
@@ -169,15 +170,20 @@ def visit(root, env, session):
         proc.close(force=True)
 
 
-def check(home, board, recovered, both):
+def check(home, board, recovered, both, supersede):
     with closing(sqlite3.connect(f"file:{home.as_posix()}/history.sqlite?mode=ro", uri=True)) as db:
         events = [(kind, json.loads(data)) for kind, data in
                   db.execute("SELECT type,data FROM events ORDER BY seq")]
         mail = [m for kind, data in events if kind == "runtime.mail" for m in data["items"]]
-        assert len(mail) == 1 and mail[0]["to"] == board + "-charlie" and mail[0]["text"] == marker, mail
+        assert len(mail) == 1 + supersede and mail[0]["to"] == board + "-charlie" and mail[0]["text"] == marker, mail
         expected = ["delivered", "dispatched"] + (["delivered", "dispatched", "accepted"] if recovered else [])
-        assert [data for kind, data in events if kind == "runtime.receipt"] == [
-            {"state": state, "ids": [mail[0]["id"]]} for state in expected]
+        receipts = [data for kind, data in events if kind == "runtime.receipt"]
+        assert [data["state"] for data in receipts if data["ids"] == [mail[0]["id"]]] == expected
+        if supersede:
+            assert mail[1]["to"] == board + "-bravo" and mail[1]["text"] == new_instruction
+            assert [data["state"] for data in receipts if data["ids"] == [mail[1]["id"]]] == [
+                "delivered", "dispatched", "accepted"]
+        assert len(receipts) == len(expected) + 3 * supersede
         effects = {data["operationId"]: data["args"]["agent"] for kind, data in events
                    if kind == "operation.approved"}
         approved = names[:2] if both else names[:1]
@@ -189,7 +195,7 @@ def check(home, board, recovered, both):
         assert [(d["agent"], d["approved"]) for d in decisions if d["name"] == "MCP call"] == [
             (board + "-alpha", True), (board + "-bravo", both)]
         assert [(d["agent"], d["approved"]) for d in decisions if d["name"] == "MCP result"] == [
-            (agent, agent.endswith("-alpha")) for agent in effects.values()]
+            (agent, supersede or agent.endswith("-alpha")) for agent in effects.values()]
         for decision in decisions:
             if decision["name"] == "MCP result":
                 assert effects[decision["operation"]] == decision["agent"]
@@ -203,7 +209,11 @@ def check(home, board, recovered, both):
     assert "RELEASE_alpha" in str(sent["alpha"][-1])
     assert "RELEASE_alpha" not in str(sent["bravo"] + sent["charlie"])
     assert "RELEASE_bravo" not in str(sent)
-    if both:
+    if supersede:
+        assert "Result withheld due to newer instructions" in str(sent["bravo"])
+        assert new_instruction in str(sent["bravo"][1])
+        assert new_instruction not in str(sent["alpha"] + sent["charlie"] + calls)
+    elif both:
         assert "Result withheld by user" in str(sent["bravo"])
     assert "STALE_READ" not in str(sent)
     assert marker not in str(sent["alpha"] + sent["bravo"] + calls)
@@ -217,7 +227,7 @@ def check(home, board, recovered, both):
                       "receipts": expected, "recovered": recovered}))
 
 
-def exercise(temp, port, both):
+def exercise(temp, port, both, supersede):
     root, home = temp / "project", temp / "state"
     root.mkdir()
     home.mkdir()
@@ -260,12 +270,19 @@ def exercise(temp, port, both):
             wait(board + "-bravo (bravo)")
             wait("RELEASE_bravo")
             wait("y/N")
-            enter("\x1b")
+            if supersede:
+                # The server has replied. A stale yes cannot release that
+                # response or turn the completed effect into an unknown one.
+                enter("/tell " + board + "-bravo " + new_instruction)
+                wait('"queued"')
+                enter("y")
+            else:
+                enter("\x1b")
         wait("Номера совместимых")
         enter("")
         wait("No patch applied")
         wait("неподтверждённые инструкции")
-    check(home, board, False, both)
+    check(home, board, False, both, supersede)
     with visit(root, env, session) as (enter, wait, boot):
         assert '"unconfirmed"' in boot and board + "-charlie" in boot
         enter("/approvals history")
@@ -279,17 +296,18 @@ def exercise(temp, port, both):
         wait("Номера совместимых")
         enter("")
         wait("No patch applied")
-    check(home, board, True, both)
+    check(home, board, True, both, supersede)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--both", action="store_true", help="approve both calls but withhold the second result")
+    parser.add_argument("--supersede", action="store_true", help="steer Bravo during its own MCP result review")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            exercise(Path(temp), server.server_port, args.both)
+            exercise(Path(temp), server.server_port, args.both or args.supersede, args.supersede)
         finally:
             for event in release.values():
                 event.set()

@@ -2,6 +2,12 @@
 // server error, abandoned response or timeout cannot prove non-execution.
 export class McpNotDispatched extends Error {}
 
+// Only raised by the local broker when the caller has new instructions.
+// A confirmed result is safe to withhold, but must never trigger a retry.
+export class McpSuperseded extends Error {}
+export const supersededResult =
+  "MCP effect performed. Result withheld due to newer instructions. Do not retry.";
+
 export class OAuthRequired extends Error {
   constructor(readonly refreshFailed = false) {
     super(

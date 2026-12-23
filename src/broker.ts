@@ -1,5 +1,9 @@
 import { assessRisk } from "./security/risk.js";
-import { McpNotDispatched } from "./mcp/errors.js";
+import {
+  McpNotDispatched,
+  McpSuperseded,
+  supersededResult,
+} from "./mcp/errors.js";
 import { webSearch, searchRequest, parseSearch } from "./security/search.js";
 import { JobSupervisor, jobTools } from "./security/jobs.js";
 import { canVarySource, type GrantRequest } from "./security/approvals.js";
@@ -324,13 +328,13 @@ export class Broker {
     const grant = config.trustVersion;
     const custom = JSON.stringify(config.settings.custom);
     const extension = this.extension;
-    const current = () =>
+    const authorized = () =>
       !!grant &&
-      (!stillRequested || stillRequested()) &&
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
       extension === this.extension;
+    const current = () => (!stillRequested || stillRequested()) && authorized();
     const guard = () => {
       signal.throwIfAborted();
       if (!current()) fail("Permission changed or trust revoked", 3);
@@ -720,10 +724,22 @@ export class Broker {
         { name, args: a },
         async () => {
           guard();
-          const content = await extension!.call(call, signal, guard);
-          return current()
-            ? { ok: true, content: config.clean(content) }
-            : denied;
+          const content = await extension!.call(call, signal, () => {
+            signal.throwIfAborted();
+            if (!authorized()) fail("Permission changed or trust revoked", 3);
+            if (stillRequested && !stillRequested())
+              throw new McpSuperseded("MCP request superseded");
+          });
+          if (!authorized() || signal.aborted) return denied;
+          // A confirmed effect must be journalled even when its output is
+          // stale. Leave the channel live to consume the new instruction.
+          return {
+            ok: true,
+            content:
+              stillRequested && !stillRequested()
+                ? supersededResult
+                : config.clean(content),
+          };
         },
         "mcp",
       );
