@@ -39,6 +39,7 @@
 `/recover` | Проверить незавершённый патч и согласовать восстановление | Inspect and approve interrupted patch recovery | —
 `/undo` | Отменить правку агента | Undo agent edit | —
 `/redo` | Повторить правку | Redo agent edit | —
+`/deps test` | Зависимости npm из кэша и тест в Docker | Offline npm install and test in Docker | —
 `/test [command]` | Запустить проверку | Run a check | —
 `/run command` | Подтвердить и выполнить | Approve and execute | —
 `/review [path]` | Проверить изменения без записи | Review changes read-only | →
@@ -76,7 +77,7 @@
 `/workflow [start\|status\|next] [id]` | Рабочие процессы | Reviewed workflows | →
 `/commands [name] [args]` | Шаблоны команд | Browse command templates | →
 `/mcp [action] [server]` | Серверы и инструменты MCP | Manage MCP servers | →
-`/agent ID [pause\|resume\|stop\|log]` | Адресат и управление | Select and control agent | —
+`/agent ID [open\|pause\|resume\|stop\|log]` | Адресат и управление | Select and control agent | —
 `/mail [ID message]` | Доставка инструкций | Send or inspect queued instructions | —
 `/jobs [list\|lost\|log ID\|stop ID\|input ID]` | Управление процессами | Inspect or stop background processes | —
 `/background [command args...]` | Активные задачи и запуск в Docker | Active tasks or isolated command | —
