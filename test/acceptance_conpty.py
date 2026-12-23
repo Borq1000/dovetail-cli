@@ -38,7 +38,7 @@ def snapshot(root):
 
 
 @contextmanager
-def project(steps):
+def project(steps, *, before_step=None):
     with tempfile.TemporaryDirectory() as temp:
         root, home = Path(temp) / "Проект QA", Path(temp) / "state"
         root.mkdir()
@@ -75,6 +75,8 @@ def project(steps):
                     snapshots.append(snapshot(root))
                     message = {"role": "assistant", "content": "Done"}
                     if i < len(steps):
+                        if before_step is not None:
+                            before_step(i)
                         name, arguments = steps[i]
                         message.update(content=None, tool_calls=[{
                             "type": "function", "id": f"action_{i}",

@@ -49,6 +49,50 @@ const create = (b: Broker, path = "blocked.txt", reverse = false) =>
     AbortSignal.timeout(5000),
   );
 
+for (const delegated of [false, true]) {
+  test(`F065 trust rotation after operation start blocks the approved ${delegated ? "worker" : "parent"} write`, async (t) => {
+    const { config, root, home, dir, open } = fixture(t);
+    const owner = new Config(home, root);
+    const generation = owner.trustVersion;
+    const target = delegated
+      ? new Config(dir("workerHome"), dir("worker"))
+      : config;
+    if (delegated) config.bindChild(target);
+    let answers = 0;
+    const accept = async () => {
+      answers++;
+      return true;
+    };
+    const broker = open(
+      target,
+      delegated ? async () => assert.fail("wrong approval channel") : accept,
+    );
+    if (delegated) broker.approveFile = accept;
+    // Place the race deterministically after consent and the journal commit.
+    // Restoring trust must not revive the generation bound to this call.
+    const begin = broker.db.begin.bind(broker.db);
+    broker.db.begin = (...args) => {
+      begin(...args);
+      owner.trust(false);
+      owner.trust(true);
+    };
+    await assert.rejects(create(broker), /Permission changed or trust revoked/);
+    assert.equal(answers, 1);
+    assert(owner.trusted && generation !== owner.trustVersion);
+    assert.equal(target.trusted, !delegated);
+    assert(!existsSync(join(target.root, "blocked.txt")));
+    assert(!existsSync(join(root, "blocked.txt")));
+    const events = broker.db.events(broker.id);
+    const started = events.filter((e) => e.type === "operation.started");
+    const finished = events.filter((e) => e.type === "operation.finished");
+    assert.equal(started.length, 1);
+    assert.equal(finished.length, 1);
+    assert.equal(started[0].data.operationId, finished[0].data.operationId);
+    assert.match(finished[0].data.result.error, /trust revoked/);
+    assert.deepEqual(broker.db.outstanding(), []);
+  });
+}
+
 test("F070 exact denial survives reopening, trust rotation and grant clearing across private checkouts", async (t) => {
   const { dir, root, home, config, open } = fixture(t);
   const once = open(config, async () => false);
