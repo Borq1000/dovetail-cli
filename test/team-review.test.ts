@@ -265,6 +265,26 @@ test("finishing an attempt releases a paused wait, independent deadlines do not 
   assert.equal(a.member.state, "failed");
   assert.equal(a.member.summary, "connection failed");
 });
+test("F014 late reports cannot complete a same-role retry or release dependencies", (t) => {
+  const { board, store, id } = fixture(t);
+  board.plan([entry("left"), entry("right"), entry("publish", ["right"])]);
+  const [left, stale] = board.claim(2);
+  board.report(left, done);
+  const resumed = new Board(store, id);
+  assert.equal(resumed.list()[1].state, "interrupted");
+  resumed.retry("right", stale.agent, "check again");
+  const [current] = resumed.claim(2);
+  assert.notEqual(current.attempt, stale.attempt);
+  const late = { ...done, summary: "late reply" };
+  assert.throws(() => resumed.report(stale, late), /Stale attempt/);
+  assert.throws(() => board.report(stale, late), /Stale task board/);
+  const frozen = new Board(store, id);
+  assert.equal(frozen.list()[1].attempt, current.attempt);
+  assert.equal(frozen.list()[1].report, undefined);
+  assert.deepEqual(frozen.claim(2), []);
+  resumed.report(current, done);
+  assert.equal(resumed.claim(2)[0].key, "publish");
+});
 test("stale board writes cannot replace a retry, old attempt limits do not block healthy siblings", (t) => {
   const { board, store, id } = fixture(t);
   board.plan([entry("a"), entry("b")]);
