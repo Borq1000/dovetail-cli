@@ -64,7 +64,7 @@
 `/limits [steps actions minutes]` | Пределы запуска | Set run limits | —
 `/goals` | Все цели | List goals | —
 `/todo [add task]` | Открытые задания | Open tasks | →
-`/goal [status\|edit\|pause\|resume\|stop\|approve] [ID] \| -- task` | Долгая задача и критерии | Set goal and criteria | →
+`/goal [status\|edit\|pause\|resume\|stop\|approve\|compare] [ID] \| experiment ID hypothesis \| -- task` | Цель, критерии и эксперименты | Set goal and criteria, compare experiments | →
 `/tasks [add\|priority\|check\|constraint\|pause\|cancel\|start\|next\|done] [ID] [value]` | Цели и доказательства | Inspect goals and evidence | →
 `/pause` | Приостановить задачу | Pause task | —
 `/continue` | Возобновить работу | Continue task | →
