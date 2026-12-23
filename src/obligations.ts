@@ -28,6 +28,17 @@ export type Evaluation = {
 
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
+/** Evidence may only refer to readable files included in the revision. */
+export function readArtifact(root: () => string, path: string) {
+  if (path.split(/[\\/]/).includes("..")) throw Error("Invalid artifact path");
+  const base = root();
+  const absolute = safePath(base, path);
+  if (relative(base, absolute).split(sep).some(excludedFromRevision))
+    throw Error("Artifact excluded from revision");
+  const data = readChecked(absolute, 4 * 1024 * 1024);
+  return { data, digest: sha(data) };
+}
+
 function criterion(input: string): Criterion {
   const value = input.trim();
   const field = value.indexOf(":");
@@ -269,13 +280,7 @@ export function evaluate(
   for (const [index, c] of criteriaList.entries()) {
     if ("path" in c) {
       try {
-        if (c.path.split(/[\\/]/).includes("..")) throw Error();
-        const base = root();
-        const absolute = safePath(base, c.path);
-        if (relative(base, absolute).split(sep).some(excludedFromRevision))
-          throw Error();
-        const data = readChecked(absolute, 4 * 1024 * 1024);
-        const digest = sha(data);
+        const { data, digest } = readArtifact(root, c.path);
         if (c.kind === "append") {
           const [count, hash] = c.expected.split(":");
           if (

@@ -1,3 +1,6 @@
+import { posix } from "node:path";
+import { readArtifact } from "../obligations.js";
+import { patchVersions } from "./observations.js";
 import type { Call } from "../providers/index.js";
 import type { Result } from "./index.js";
 
@@ -40,31 +43,52 @@ function code(text: string) {
     .join("\n");
 }
 
-// Require observations of actual successful edits. Merely mentioning a test
-// in the model answer, an old artifact or a command is not evidence.
+export type TestEdit = { path: string; sha256: string };
+
+// Only the patch journal's post-write hash can survive a restart. Never
+// infer an edit from an existing file, a model answer or a command result.
 export class TestChanges {
   private readonly paths = new Set<string>();
+  private readonly edits = new Map<string, string>();
+  constructor(previous: TestEdit[] = []) {
+    for (const { path, sha256 } of previous) this.edits.set(path, sha256);
+  }
+  snapshot(): TestEdit[] {
+    return [...this.edits].map(([path, sha256]) => ({ path, sha256 }));
+  }
+  // Recheck inside the same read grant and revision boundary as the other
+  // criteria. A restored edit never restores a command's success.
+  verify(root: () => string) {
+    this.paths.clear();
+    for (const [path, digest] of this.edits) {
+      try {
+        if (readArtifact(root, path).digest === digest) this.paths.add(path);
+      } catch {
+        // Missing, excluded or inaccessible files cannot witness an edit.
+      }
+    }
+  }
   observe(call: Call, result: Result) {
     if (!result.ok || !result.paths) return;
+    const removing = call.name === "delete_file" || call.name === "move_file";
+    if (
+      !removing &&
+      !["replace_text", "replace_lines", "create_file", "apply_patch"].includes(
+        call.name,
+      )
+    )
+      return;
     const args = call.arguments;
+    const hashes = removing ? undefined : patchVersions(result.content);
     for (const original of result.paths) {
       const path = original.replaceAll("\\", "/");
-      if (call.name === "delete_file" || call.name === "move_file") {
-        this.paths.delete(path);
-        continue;
-      }
-      if (
-        ![
-          "replace_text",
-          "replace_lines",
-          "create_file",
-          "apply_patch",
-        ].includes(call.name)
-      )
-        continue;
+      this.paths.delete(path);
+      this.edits.delete(path);
+      if (!hashes) continue;
       const changes = Array.isArray(args.changes) ? args.changes : [args];
       for (const change of changes) {
-        if (String(change.path).replaceAll("\\", "/") !== path) continue;
+        if (posix.normalize(String(change.path).replaceAll("\\", "/")) !== path)
+          continue;
         const inserted = String(change.new ?? change.content ?? "");
         if (
           !code(inserted) ||
@@ -74,8 +98,11 @@ export class TestChanges {
         if (
           conventional.test(path) ||
           (/\.rs$/u.test(path) && /#\[test\]\s*fn\s/u.test(inserted))
-        )
+        ) {
           this.paths.add(path);
+          const hash = hashes.get(path);
+          if (hash && hash !== "deleted") this.edits.set(path, hash);
+        }
       }
     }
   }

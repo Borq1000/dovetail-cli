@@ -16,7 +16,11 @@ import {
 } from "../obligations.js";
 import { Ajv } from "ajv";
 import { compactTurn, revisedObservation } from "./context.js";
-import { requestsRegressionTest, TestChanges } from "./regression.js";
+import {
+  requestsRegressionTest,
+  TestChanges,
+  type TestEdit,
+} from "./regression.js";
 import type {
   Call,
   Message,
@@ -42,6 +46,7 @@ export interface Goal {
   verification?: Evaluation;
   failures?: Record<string, number>;
   readProgress?: ReadProgress;
+  testEdits?: TestEdit[];
   mode?: Mode;
   objective: string;
   constraints: string[];
@@ -458,7 +463,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       )
     )
       result.missing.push("Worker changes require a current successful test");
-    if (result.artifacts.length && o.currentRevision() !== revision)
+    regression?.verify(o.verificationRoot);
+    if (
+      (result.artifacts.length || goal.testEdits?.length) &&
+      o.currentRevision() !== revision
+    )
       throw fault(6, "Workspace changed during verification");
     return result;
   }
@@ -480,7 +489,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     (o.verifyObjective || strict) &&
     o.mode === "build" &&
     requestsRegressionTest(goal.objective)
-      ? new TestChanges()
+      ? new TestChanges(strict ? goal.testEdits : undefined)
       : undefined;
   const regressionReason =
     "No observed edit to a regression test. Add the requested behavioral test and rerun the suite";
@@ -858,7 +867,12 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         const { [revisedArguments]: revised, ...result } = response;
         change("verifying", call.name);
         const actualArgs = revised ?? call.arguments;
-        regression?.observe({ ...call, arguments: actualArgs }, result);
+        if (regression && result.paths?.length) {
+          regression.observe({ ...call, arguments: actualArgs }, result);
+          const edits = regression.snapshot();
+          if (edits.length) goal.testEdits = edits;
+          else delete goal.testEdits;
+        }
         if (
           result.paths?.length ||
           (!(

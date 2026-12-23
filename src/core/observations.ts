@@ -23,6 +23,29 @@ export interface ReadProgress {
   pivot?: string;
 }
 
+// Patch journals return the versions actually committed to disk. Share the
+// parser between recovery of test edits and the compacted file history.
+export function patchVersions(content: string) {
+  const known = new Map<string, string>();
+  try {
+    const { changes } = JSON.parse(content);
+    if (Array.isArray(changes)) {
+      for (const change of changes) {
+        if (typeof change?.path !== "string") continue;
+        if (change.hash === null) known.set(change.path, "deleted");
+        else if (
+          typeof change.hash === "string" &&
+          /^[a-f0-9]{64}$/.test(change.hash)
+        )
+          known.set(change.path, change.hash);
+      }
+    }
+  } catch {
+    // Older and truncated observations do not necessarily contain JSON.
+  }
+  return known;
+}
+
 // Named arguments have no order. Keep array values (such as argv) intact.
 export function orderedArguments(args: Record<string, unknown>) {
   return Object.fromEntries(

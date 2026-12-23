@@ -1,5 +1,6 @@
 import type { FocusNote } from "./focus.js";
 import { revisedObservation } from "../core/context.js";
+import { patchVersions } from "../core/observations.js";
 
 export interface Event {
   seq: number;
@@ -168,31 +169,14 @@ export function updateSummary(summary: Summary, view?: EvidenceView) {
     JSON.stringify(body);
 }
 
-function patchVersions(data: Event["data"]) {
-  const known = new Map<string, string>();
-  try {
-    const { changes } = JSON.parse(data.content);
-    if (Array.isArray(changes)) {
-      for (const change of changes) {
-        if (typeof change?.path !== "string") continue;
-        if (change.hash === null) known.set(change.path, "deleted");
-        else if (
-          typeof change.hash === "string" &&
-          /^[a-f0-9]{64}$/.test(change.hash)
-        )
-          known.set(change.path, change.hash);
-      }
-    }
-  } catch {
-    // Older and truncated observations do not necessarily contain JSON.
-  }
-  return known;
-}
-// Recovery counters belong to the controller. Never spend the context
+// Recovery metadata belongs to the controller. Never spend the context
 // window on fingerprint tables, including after a compact or restart.
 function contextGoal(data: unknown) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return data;
-  const { readProgress, failures, ...goal } = data as Record<string, unknown>;
+  const { readProgress, failures, testEdits, ...goal } = data as Record<
+    string,
+    unknown
+  >;
   return goal;
 }
 export function line(e: Event) {
@@ -368,7 +352,7 @@ export function summarize(
       case "tool.result":
         if (d.denied) (summary.denials ??= {})[seq] = String(d.name ?? "tool");
         if (d.paths?.length) {
-          const versions = patchVersions(d);
+          const versions = patchVersions(d.content);
           for (const path of d.paths)
             summary.paths[path] = String(
               versions.get(path) ?? d.revision ?? d.hash ?? "verify on disk",
