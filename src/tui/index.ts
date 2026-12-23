@@ -1,7 +1,15 @@
 ﻿import { Painter } from "./painter.js";
 import { createInterface } from "node:readline";
 import width from "string-width";
-import { BufferLine, Decoder, fit, line, sanitize, type Key } from "./input.js";
+import {
+  BufferLine,
+  Decoder,
+  fit,
+  line,
+  resolveBindings,
+  sanitize,
+  type Key,
+} from "./input.js";
 import { menu, statusLine, type Widget } from "./menu.js";
 import { approvalRows, Dashboard, type Board } from "./dashboard.js";
 export type Theme = "plain" | "dark" | "light";
@@ -66,12 +74,13 @@ export class Terminal {
   private raw = false;
   private closed = false;
   private decoder = new Decoder();
+  private readonly shortcuts: ReturnType<typeof resolveBindings>;
   private timer?: NodeJS.Timeout;
   private buffer = new BufferLine();
   private frame: string[] = [];
   private below = 0;
   private lastColumn = 0;
-  private history: string[] = [];
+  private history: BufferLine[] = [];
   private log: string[] = [];
   private saved?: BufferLine;
   private position = 0;
@@ -88,8 +97,15 @@ export class Terminal {
   private plainApprovals = "";
   private dashboard?: Dashboard;
   private clock?: NodeJS.Timeout;
-  private drafts = new Map<string, BufferLine>();
-  private recall = new Map<string, string[]>();
+  private drafts = new Map<
+    string,
+    {
+      buffer: BufferLine;
+      saved?: BufferLine;
+      history: BufferLine[];
+      position: number;
+    }
+  >();
   private target = "main";
   private lines: string[] = [];
   private flushTimer?: NodeJS.Timeout;
@@ -151,14 +167,21 @@ export class Terminal {
     const target = this.options.target?.() ?? "main";
     if (target === this.target) return;
     this.restorePalette();
-    if (this.buffer.text) this.drafts.set(this.target, this.buffer);
-    else this.drafts.delete(this.target);
-    if (this.history.length) this.recall.set(this.target, this.history);
+    this.decoder.discardPaste();
+    if (this.buffer.text || this.saved || this.history.length)
+      this.drafts.set(this.target, {
+        buffer: this.buffer,
+        saved: this.saved,
+        history: this.history,
+        position: this.position,
+      });
     this.target = target;
-    this.history = this.recall.get(target) ?? [];
-    this.buffer = this.drafts.get(target) ?? new BufferLine();
-    this.saved = undefined;
-    this.position = this.history.length;
+    const draft = this.drafts.get(target);
+    this.drafts.delete(target);
+    this.history = draft?.history ?? [];
+    this.buffer = draft?.buffer ?? new BufferLine();
+    this.saved = draft?.saved;
+    this.position = draft?.position ?? this.history.length;
     this.hideMenu();
   }
   private togglePanel() {
@@ -201,6 +224,7 @@ export class Terminal {
     );
   }
   constructor(private options: Options) {
+    this.shortcuts = resolveBindings(options.bindings);
     this.input = options.input ?? process.stdin;
     this.output = options.output ?? process.stdout;
     this.interactive = !!(this.input.isTTY && this.output.isTTY);
@@ -228,6 +252,16 @@ export class Terminal {
       .on("SIGINT", this.interrupt)
       .on("SIGTERM", this.end);
     if (!this.plain) this.output.write(pasteOn);
+    const { conflicts, unknown } = this.shortcuts;
+    for (const [keys, message] of [
+      [conflicts, this.tr("Конфликт клавиш", "Key conflict")],
+      [unknown, this.tr("Неизвестная привязка", "Unknown binding")],
+    ] as const) {
+      if (keys.size) {
+        const report = message + " · " + [...keys].join(", ");
+        this.output.write(line(this.options.clean?.(report) ?? report) + "\n");
+      }
+    }
   }
   private restore = () => {
     if (!this.started) return;
@@ -264,7 +298,7 @@ export class Terminal {
     clearTimeout(this.noticeTimer);
     this.noticeTimer = undefined;
     this.drafts.clear();
-    this.recall.clear();
+    this.decoder.discardPaste();
     this.target = "main";
     this.dashboard = undefined;
     clearInterval(this.clock);
@@ -353,6 +387,7 @@ export class Terminal {
     this.active?.signal.throwIfAborted();
     this.start();
     this.hideMenu();
+    this.decoder.discardPaste();
     return new Promise<string>((resolve, reject) => {
       this.pending = {
         label: line(label),
@@ -509,6 +544,19 @@ export class Terminal {
     this.send(this.styled(text) + "\n");
     this.refresh();
   }
+  private collapsed() {
+    if (this.pending || this.buffer.expanded) return;
+    const summary = this.buffer.summary(this.options.lang);
+    const key = this.shortcuts.reviewKey;
+    if (summary) return key ? summary + " · " + key : summary;
+  }
+  private reviewing() {
+    return (
+      !this.pending &&
+      this.buffer.expanded &&
+      !!this.buffer.summary(this.options.lang)
+    );
+  }
   refresh() {
     if (!this.started || this.closed || this.blocked) return;
     this.syncTarget();
@@ -547,7 +595,7 @@ export class Terminal {
             ? ""
             : statusLine(state, columns, this.options.widgets?.()) + "\n") +
             prefix +
-            (p?.secret ? "" : sanitize(this.buffer.text)),
+            (p?.secret ? "" : (this.collapsed() ?? sanitize(this.buffer.text))),
         );
       }
       return;
@@ -583,23 +631,34 @@ export class Terminal {
           ? fit(p.label, columns)
           : statusLine(state, columns, this.options.widgets?.()),
       );
-    const editor = p?.editor ? this.buffer.row() : undefined;
+    const editor =
+      p?.editor || this.reviewing() ? this.buffer.row() : undefined;
     if (editor && editor.start > 0) {
-      const prev = this.buffer.text.slice(0, editor.start - 1).split("\n");
-      for (const row of prev.slice(
-        Math.max(0, prev.length - Math.floor(menuSize / 2)),
-      ))
-        frame.push(fit("  " + row, columns));
+      const count = Math.min(rows - frame.length - 1, Math.floor(menuSize / 2));
+      const prev: string[] = [];
+      let end = editor.start - 1;
+      while (end >= 0 && prev.length < count) {
+        const start =
+          end === 0 ? 0 : this.buffer.text.lastIndexOf("\n", end - 1) + 1;
+        prev.unshift(fit("  " + this.buffer.text.slice(start, end), columns));
+        end = start - 1;
+      }
+      frame.push(...prev);
     }
+    const summary = this.collapsed();
     const display = p?.secret
       ? { text: "", cursor: 0 }
-      : (editor?.row ?? this.buffer).view(Math.max(1, columns - width(prefix)));
+      : summary
+        ? { text: summary, cursor: width(summary) }
+        : (editor?.row ?? this.buffer).view(
+            Math.max(1, columns - width(prefix)),
+          );
     frame.push(fit(prefix + display.text, columns));
     const inputRow = frame.length;
     if (editor && editor.end >= 0) {
       const following = this.buffer.text
         .slice(editor.end + 1)
-        .split("\n", Math.min(rows - frame.length, 6));
+        .split("\n", Math.max(0, Math.min(rows - frame.length, 6)));
       for (const row of following) frame.push(fit("  " + row, columns));
     }
     // Diff from the last row, then put the cursor back on the active line.
@@ -695,20 +754,45 @@ export class Terminal {
   };
   private data = (chunk: string) => {
     clearTimeout(this.timer);
+    const pasting = this.decoder.pasting;
     const keys = this.decoder.feed(chunk);
+    if (pasting && chunk === "\x03") {
+      this.write(this.tr("Вставка отменена", "Paste cancelled"));
+      return;
+    }
     for (const key of keys) {
       if (this.closed) break;
       this.key(key);
     }
     this.timer = setTimeout(() => {
+      const owner = this.buffer;
       for (const k of this.decoder.flush()) this.key(k);
+      if (this.buffer !== owner) this.decoder.discardPaste();
     }, 70);
     this.timer.unref();
   };
   private key(k: Key) {
+    if (k.name === "paste-discarded") {
+      this.write(
+        this.tr(
+          "Поле ввода сменилось · вставка отменена",
+          "Input changed · paste cancelled",
+        ),
+      );
+      return;
+    }
+    if (k.name === "paste-overflow") {
+      this.write(
+        this.tr(
+          "Вставка отклонена · лимит 1 MiB · Ctrl+C отменяет незакрытую вставку",
+          "Paste rejected · 1 MiB limit · Ctrl+C cancels unfinished paste",
+        ),
+      );
+      return;
+    }
     const name =
       k.text === undefined
-        ? (this.options.bindings?.[k.name] ?? k.name)
+        ? (this.shortcuts.bindings.get(k.name) ?? k.name)
         : k.name;
     if (name === "ctrl+c" || name === "ctrl+d") {
       this.interrupt();
@@ -816,7 +900,17 @@ export class Terminal {
       b.text += rest;
       this.hideMenu();
     } else if (
-      this.pending?.editor &&
+      name === "ctrl+o" &&
+      !this.pending &&
+      this.buffer.summary(this.options.lang)
+    ) {
+      this.buffer.expanded = !this.buffer.expanded;
+      if (this.plain)
+        this.output.write(
+          "\n" + (this.collapsed() ?? sanitize(this.buffer.text)),
+        );
+    } else if (
+      (this.pending?.editor || this.reviewing()) &&
       ["up", "down", "home", "end"].includes(name)
     ) {
       this.buffer.move(name);
@@ -835,8 +929,11 @@ export class Terminal {
         this.buffer =
           this.position === this.history.length
             ? this.saved
-            : new BufferLine(this.history[this.position]);
-        if (this.plain) this.output.write("\n" + sanitize(this.buffer.text));
+            : this.history[this.position].copy();
+        if (this.plain)
+          this.output.write(
+            "\n" + (this.collapsed() ?? sanitize(this.buffer.text)),
+          );
       }
     } else {
       const insert = ["alt+enter", "ctrl+j", "enter"].includes(name)
@@ -845,7 +942,7 @@ export class Terminal {
       if (insert !== undefined) {
         this.buffer.insert(insert, k.name === "paste");
         if (this.plain && !this.pending?.secret)
-          this.output.write(sanitize(insert));
+          this.output.write(this.collapsed() ?? sanitize(insert));
       } else {
         if (this.pending?.editor && name === "tab") {
           this.buffer.insert("\t");
@@ -858,7 +955,8 @@ export class Terminal {
     this.refresh();
   }
   private submit() {
-    const text = this.buffer.value();
+    const draft = this.buffer;
+    const text = draft.value();
     // The last worker may return between typing and Enter. Goal controls
     // address the current run independently of the selected mail recipient.
     if (
@@ -884,6 +982,7 @@ export class Terminal {
     if (fromPalette) this.restorePalette();
     else this.buffer = new BufferLine();
     this.saved = undefined;
+    this.position = this.history.length;
     if (!text.trim()) return;
     if (text.trim() === "/dashboard" && this.options.dashboard) {
       this.togglePanel();
@@ -906,11 +1005,16 @@ export class Terminal {
       return;
     }
     if (
-      !/^\s*\/(?:connect|mcp\s+(?:--project\s+)?(?:add|edit|auth))\b/.test(text)
+      !/^\s*\/(?:connect|mcp\s+(?:--project\s+)?(?:add|edit|auth))\b/.test(
+        draft.text,
+      )
     ) {
-      this.history.push(this.options.clean?.(text) ?? text);
+      this.history.push(
+        draft.copy(this.options.clean?.(draft.text) ?? draft.text),
+      );
       if (this.history.length > 100) this.history.shift();
-      if (!this.plain) this.write("› " + text);
+      if (!this.plain)
+        this.write("› " + (draft.summary(this.options.lang) ?? text));
     }
     this.position = this.history.length;
     if (text.trim() === "/log") {
@@ -922,16 +1026,16 @@ export class Terminal {
       try {
         if (this.interruptRun(text.trim()) !== undefined) return;
         if (this.options.steer && !/^\s*\/(?!\/)/.test(text))
-          this.options.steer(text);
+          this.options.steer(draft.text);
         else if (this.options.control?.(text.trim())) return;
         else {
-          if (!fromPalette) this.buffer = new BufferLine(text);
+          if (!fromPalette) this.buffer = draft;
           this.write(
             this.tr("Занят · /log /pause /stop", "Busy · /log /pause /stop"),
           );
         }
       } catch (error) {
-        if (!fromPalette) this.buffer = new BufferLine(text);
+        if (!fromPalette) this.buffer = draft;
         this.write(this.tr("Не отправлено · ", "Not sent · ") + String(error));
       }
       return;
