@@ -40,6 +40,35 @@ function ensure(valid: unknown): asserts valid {
 }
 
 function messages(p: Profile, r: ModelRequest) {
+  if (r.image) {
+    if (
+      !["responses", "chat-completions", "ollama"].includes(p.protocol) ||
+      capabilities(p).images !== "yes"
+    )
+      throw new ProtocolError("Image input unsupported by this profile");
+    ensure(
+      r.messages.length === 1 &&
+        r.messages[0].role === "user" &&
+        !r.tools?.length &&
+        !r.toolChoice,
+    );
+    const text = r.messages[0].content;
+    const data = r.image.base64();
+    const url = "data:image/png;base64," + data;
+    if (p.protocol === "ollama")
+      return [{ role: "user", content: text, images: [data] }];
+    const content =
+      p.protocol === "responses"
+        ? [
+            { type: "input_text", text },
+            { type: "input_image", image_url: url },
+          ]
+        : [
+            { type: "text", text },
+            { type: "image_url", image_url: { url } },
+          ];
+    return [{ role: "user", content }];
+  }
   const pending = new Map<string, string>();
   const encoded: unknown[] = [];
   for (const m of r.messages) {
@@ -72,6 +101,18 @@ function messages(p: Profile, r: ModelRequest) {
   }
   ensure(!pending.size);
   return encoded;
+}
+
+// Base64 represents pixels on the wire, not text tokens. With visual input
+// reserve the full context as a conservative local billing estimate. The
+// provider still decides how many visual tokens fit. No generic token formula.
+export function inputEstimate(p: Profile, r: ModelRequest, body: unknown) {
+  const size = Buffer.byteLength(JSON.stringify(body)) + 64;
+  if (!r.image) return size;
+  const capacity = contextLimit(p) - requestedOutput(p, r);
+  if (size - r.image.base64().length >= capacity)
+    throw new ProtocolError("Image prompt exceeds context window");
+  return capacity;
 }
 
 export function prepare(p: Profile, r: ModelRequest) {
@@ -215,11 +256,18 @@ export async function* generate(
     signal.throwIfAborted();
     const { suffix, body } = prepare(p, r);
     const output = requestedOutput(p, r);
-    if (Buffer.byteLength(JSON.stringify(body)) + 64 + output > contextLimit(p))
+    if (inputEstimate(p, r, body) + output > contextLimit(p))
       throw new ProtocolError("Serialized request exceeds context window");
-    const response = await request(p, suffix, signal, body, (count) => {
-      attempts.retries = count;
-    });
+    const response = await request(
+      p,
+      suffix,
+      signal,
+      body,
+      (count) => {
+        attempts.retries = count;
+      },
+      !r.image,
+    );
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";
     const json =

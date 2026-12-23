@@ -1,7 +1,7 @@
 import { settlement } from "../store/ledger.js";
 import { randomUUID } from "node:crypto";
 import { capabilities, checkProfile } from "./config.js";
-import { generate, prepare, scope } from "./protocol.js";
+import { generate, inputEstimate, prepare, scope } from "./protocol.js";
 import { readJson, request, ProtocolError, credential } from "./transport.js";
 import type {
   Profile,
@@ -252,7 +252,7 @@ const builtin: Factory = (p) => ({
   probe: (model, signal, hooks) => probe({ ...p, model }, signal, hooks),
   generate: (r, signal) => generate(p, r, signal),
   estimate: (r) => ({
-    input: Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 64,
+    input: inputEstimate(p, r, prepare(p, r).body),
     output: requestedOutput(p, r),
   }),
 });

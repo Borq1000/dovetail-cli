@@ -69,6 +69,8 @@ export interface Message {
   native?: unknown[];
 }
 export interface ModelRequest {
+  /** Ephemeral single-turn visual input. Never present in dialogue history. */
+  image?: import("./png.js").Picture;
   toolChoice?: "required";
   messages: Message[];
   tools?: {

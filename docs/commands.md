@@ -20,6 +20,7 @@
 `/build [task]` | Правки с проверкой | Implement and verify | →
 `/init` | Предпросмотр правил проекта | Preview project rules | —
 `/add path[:from-to]` | Вложить файл или строки | Attach file or range | —
+`/image source question` | Отправить один PNG после подтверждения | Send a reviewed PNG once | →
 `/drop [path]` | Убрать вложение | Remove attachment | —
 `/context` | Состав и размер запроса | Inspect context and size | —
 `/editor [text]` | Многострочный редактор | Edit a multiline prompt | →

@@ -65,6 +65,7 @@ export async function request(
   signal: AbortSignal,
   body?: unknown,
   onRetry?: (count: number) => void,
+  retry = true,
 ) {
   const token = credential(p);
   for (let i = 0; ; i++) {
@@ -94,7 +95,12 @@ export async function request(
     await response.body?.cancel();
     const code = response.status;
     const ms = retryMs(response.headers.get("retry-after"));
-    if (i === 0 && (code === 429 || (!body && code >= 500)) && ms <= 2000) {
+    if (
+      retry &&
+      i === 0 &&
+      (code === 429 || (!body && code >= 500)) &&
+      ms <= 2000
+    ) {
       await delay(ms, undefined, { signal });
       continue;
     }

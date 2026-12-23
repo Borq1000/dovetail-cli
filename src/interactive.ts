@@ -1245,6 +1245,11 @@ export async function interactive(o: Options) {
         show(estimate(data) + " B");
         break;
       }
+      case "image": {
+        const { imageCommand } = await import("./providers/vision.js");
+        show(await imageCommand(c, broker, s, arg, signal, budget));
+        break;
+      }
       case "drop":
         if (arg) attached.delete(arg);
         else attached.clear();
