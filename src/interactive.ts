@@ -2,6 +2,7 @@ import { Team } from "./runtime/team.js";
 import { memoryRecipient } from "./store/memory.js";
 import { knowledgeCommand } from "./store/commands.js";
 import { criteria } from "./obligations.js";
+import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
@@ -113,6 +114,7 @@ export async function interactive(o: Options) {
         if (arg !== "off") return false;
         c.trust(false);
         db.knowledge.revoke();
+        grants.clear("session");
         approvals.clear();
         for (const channel of team.active.values()) channel.stop();
         show("Доверие отозвано");
@@ -203,17 +205,32 @@ export async function interactive(o: Options) {
     ui.write(c.clean(fmt(x) ?? ""));
   }
   const approvals = new Set<string>();
-  async function approve(text: string, scope?: string) {
+  const grants = new ApprovalBook(home, root);
+  async function approve(text: string, scope?: string, request?: GrantRequest) {
     if (!tty) return false;
     const generation = c.trustVersion;
     const recheck = () => {
       if (c.trustVersion !== generation) {
         approvals.clear();
+        grants.clear("session");
         fail("Trust changed during confirmation", 3);
       }
     };
     if (scope) scope = scope + "@" + generation;
-    if (scope && approvals.has(scope)) return true;
+    if (request) {
+      // A project grant made with one recipient may not silently follow a
+      // workspace to another provider, model or account.
+      request.action = hash(
+        JSON.stringify([request.action, s.profile, profile()]),
+      );
+      const used = grants.consume(generation, request);
+      if (used) {
+        recheck();
+        show("Повтор по правилу " + used + " • /approvals");
+        return true;
+      }
+    }
+    if (!request && scope && approvals.has(scope)) return true;
     if (scope?.startsWith("send:")) {
       show(text);
       const answer = await ui.ask(
@@ -227,14 +244,24 @@ export async function interactive(o: Options) {
       return yes(answer);
     }
     show(text);
+    if (request?.allowSourceChanges)
+      show(
+        "По умолчанию фиксируются все входы. Для изменения кода между тестами укажите существующие файлы через запятую, например session src/app.ts. Их код сможет выполняться в изолированной копии.",
+      );
     const answer = await ui.ask(
-      scope
-        ? "y один раз • task для точного повтора • edit изменить запрос • N отказ "
+      request
+        ? "y один раз • task до конца запуска • session до смены сеанса • project для проекта • до 20 повторов и 24 ч • edit уточнить • N отказ "
         : "Разрешить один раз? [y/N] ",
     );
     recheck();
-    if (scope && answer === "task") {
-      approvals.add(scope);
+    const [lifetime, rest] = split(answer.trim());
+    if (
+      request &&
+      (lifetime === "task" || lifetime === "session" || lifetime === "project")
+    ) {
+      const sources = rest ? rest.split(",").map((x) => x.trim()) : [];
+      const saved = grants.save(lifetime, generation, request, sources);
+      show("Правило " + saved + " • /approvals revoke " + saved);
       return true;
     }
     if (scope && answer === "edit") {
@@ -336,6 +363,7 @@ export async function interactive(o: Options) {
     s = next;
     budget = nextBudget;
     approvals.clear();
+    grants.clear("session");
     attached.clear();
     team = new Team(db, s.id, show);
     if (team.inbox().length)
@@ -730,7 +758,6 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     test: boolean,
   ) {
-    trusted();
     writer();
     const words = parseCommand(arg || (test ? "npm test" : ""));
     const result = await broker.execute(
@@ -867,10 +894,35 @@ export async function interactive(o: Options) {
           await reset(s);
         } else status();
         break;
+      case "approvals":
+        if (first === "revoke") {
+          writer();
+          show({ revoked: grants.revoke(rest) });
+          if (rest === "all") approvals.clear();
+        } else if (!arg || first === "list") {
+          show({
+            rules: grants.list(c.trustVersion),
+            once: "Однократные решения не переиспользуются",
+            history: "/history",
+            revoke: "/approvals revoke <id|all>",
+          });
+        } else fail("Use /approvals list or /approvals revoke <id|all>");
+        break;
       case "permissions":
         if (arg) {
-          if (!["ask", "workspace", "read-only", "custom"].includes(arg))
+          if (
+            ![
+              "ask",
+              "workspace",
+              "read-only",
+              "custom",
+              "accept-edits",
+              "auto",
+            ].includes(arg)
+          )
             fail("Invalid permissions");
+          approvals.clear();
+          grants.clear("session");
           if (arg === "read-only" || arg === "custom") {
             await mcp?.close();
             mcp = undefined;
@@ -1159,6 +1211,7 @@ export async function interactive(o: Options) {
               }),
             )
           ) {
+            grants.revoke("all");
             db.forgetProject();
             c.trust(false);
             for (const path of paths)
@@ -2026,6 +2079,7 @@ export async function interactive(o: Options) {
           show("Есть неподтверждённые инструкции • /mail");
         output.reset();
         approvals.clear();
+        grants.clear("task");
       }
     });
   } finally {

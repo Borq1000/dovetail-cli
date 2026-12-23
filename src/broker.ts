@@ -1,3 +1,4 @@
+import { canVarySource, type GrantRequest } from "./security/approvals.js";
 import { rules } from "./extensions/index.js";
 import { revision, suite } from "./evidence.js";
 import { randomUUID } from "node:crypto";
@@ -8,6 +9,8 @@ import {
   authorize,
   decide,
   sandboxStatus,
+  sandboxInputs,
+  type SandboxInputs,
   fingerprint,
   runProcess,
   processToolNames,
@@ -26,7 +29,11 @@ import {
 import { type Call } from "./providers/index.js";
 import { Store } from "./store/index.js";
 import { Config, fail, hash } from "./config.js";
-export type Approval = (detail: string, scope?: string) => Promise<boolean>;
+export type Approval = (
+  detail: string,
+  scope?: string,
+  request?: GrantRequest,
+) => Promise<boolean>;
 export type Registration = {
   tool: Tool;
   effect: Effect;
@@ -194,32 +201,58 @@ export class Broker {
       sandbox,
       custom: config.settings.custom,
     });
+    let request: GrantRequest | undefined;
     const check = async (
       effect: Effect,
       detail = "",
       sandbox = false,
       binding = "",
+      inputs?: SandboxInputs,
     ) => {
       const rule = authorize(policy(effect, sandbox));
       if (rule !== "ask") return rule === "allow";
       waiting();
       const preview =
         config.root + "\n" + name + " " + JSON.stringify(a) + "\n" + detail;
-      const scoped = (effect === "process" && sandbox) || effect === "write";
+      const scoped =
+        (effect === "process" &&
+          sandbox &&
+          !!inputs &&
+          !process.env.DOVETAIL_SANDBOX_RUNTIME) ||
+        effect === "write";
+      const action = hash(
+        JSON.stringify([
+          preview,
+          effect === "write" ? binding : null,
+          permission,
+          grant,
+          custom,
+          mode,
+        ]),
+      );
+      request = scoped
+        ? {
+            action,
+            name,
+            inputs,
+            allowSourceChanges:
+              !!inputs &&
+              name === "test" &&
+              canVarySource(a as unknown as ProcessSpec),
+          }
+        : undefined;
+      const recommendation =
+        permission === "auto"
+          ? (effect === "write"
+              ? "Auto • inspect single-file changes before approval"
+              : effect === "process" && sandbox
+                ? "Auto • isolated process, inspect inputs and arguments"
+                : "Auto • sensitive effect, manual decision required") + "\n"
+          : "";
       const approved = await this.approve(
-        preview,
-        scoped
-          ? hash(
-              JSON.stringify([
-                preview,
-                binding,
-                permission,
-                grant,
-                custom,
-                mode,
-              ]),
-            )
-          : undefined,
+        recommendation + preview,
+        scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
+        request,
       );
       this.db.append(this.id, "permission.decision", {
         effect,
@@ -284,7 +317,7 @@ export class Broker {
           patch.protected ? "protected" : "write",
           patch.diff,
           false,
-          hash(JSON.stringify(a)),
+          patch.binding,
         ))
       )
         return denied;
@@ -293,6 +326,7 @@ export class Broker {
         { name, paths: patch.paths, patch: hash(patch.diff) },
         async () => {
           guard();
+          request?.beforeStart?.();
           return { ok: true, paths: patch.paths, content: patch.apply() };
         },
       );
@@ -321,6 +355,10 @@ export class Broker {
         ? undefined
         : fingerprint(config.root, spec);
       const before = revision(config.root);
+      const inputs =
+        sandbox.available && authorize(policy("process", true)) === "ask"
+          ? await sandboxInputs(config.root, signal, guard)
+          : undefined;
       if (
         !(await check(
           "process",
@@ -332,6 +370,7 @@ export class Broker {
                 key,
           sandbox.available,
           before,
+          inputs,
         ))
       )
         return denied;
@@ -363,6 +402,8 @@ export class Broker {
                 operationId,
               ),
             guard,
+            inputs,
+            request?.beforeStart,
           );
           if ((r.timedOut || r.cancelled) && !sandbox.available)
             throw Error(

@@ -1,6 +1,7 @@
 ﻿export * from "./path.js";
 export * from "./process.js";
-export type Permission = "read-only" | "ask" | "workspace" | "custom";
+export type Permission =
+  "read-only" | "ask" | "workspace" | "custom" | "accept-edits" | "auto";
 export type Effect =
   "read" | "write" | "protected" | "process" | "network" | "external";
 export type Decision = "allow" | "ask" | "deny";
@@ -30,9 +31,11 @@ export function decide({
       ? "allow"
       : permission === "custom"
         ? (custom?.[effect] ?? "deny")
-        : permission === "ask"
-          ? "ask"
-          : "deny";
+        : permission === "accept-edits" && effect === "write"
+          ? "allow"
+          : ["ask", "auto", "accept-edits"].includes(permission)
+            ? "ask"
+            : "deny";
   if (choice !== "allow") return choice === "ask" ? "ask" : "deny";
   if (effect === "write" || (effect === "process" && sandbox)) return "allow";
   return "ask";

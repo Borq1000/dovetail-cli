@@ -463,6 +463,7 @@ export class FileTools {
     if (diff.length > 120000) throw Error("Split oversized diff for review");
     return {
       diff,
+      binding: sha(JSON.stringify(patch)),
       paths,
       protected:
         name === "merge" ||

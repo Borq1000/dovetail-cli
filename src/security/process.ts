@@ -474,18 +474,28 @@ export function runtimeOptions(root: string, runtime?: string): string[] {
   ];
 }
 
-/** Never bind-mount user tree. Only files accepted by file policy enter this copy. */
-async function snapshot(
+export type SandboxInputs = [path: string, mode: number, sha: string][];
+export function sandboxInputs(
   root: string,
-  dir: string,
   signal: AbortSignal,
   guard?: () => void,
 ) {
+  return snapshot(root, undefined, signal, guard);
+}
+
+/** Never bind-mount user tree. Only files accepted by file policy enter this copy. */
+async function snapshot(
+  root: string,
+  dir: string | undefined,
+  signal: AbortSignal,
+  guard?: () => void,
+) {
+  const inputs: SandboxInputs = [];
   let bytes = 0,
     count = 0;
-  async function walk(src: string, dst: string) {
+  async function walk(src: string, dst?: string) {
     guard?.();
-    for (const name of readdirSync(src)) {
+    for (const name of readdirSync(src).sort()) {
       if (++count > 30000) throw Error("Sandbox file limit");
       if (count % 32 === 0) {
         await setImmediate();
@@ -500,22 +510,28 @@ async function snapshot(
       } catch {
         continue;
       }
-      const target = join(dst, name);
+      const target = dst ? join(dst, name) : undefined;
+      const rel = relative(root, file).split(sep).join("/");
       const stat = statSync(path);
       if (stat.isDirectory()) {
-        mkdirSync(target, { mode: 0o755 });
+        inputs.push([rel + "/", 0o755, ""]);
+        if (target) mkdirSync(target, { mode: 0o755 });
         await walk(path, target);
       } else {
         const data = readChecked(path, 128 * 1024 * 1024 - bytes);
         bytes += data.length;
-        writeFileSync(target, data, {
-          flag: "wx",
-          mode: stat.mode & 0o111 ? 0o755 : 0o644,
-        });
+        const mode = stat.mode & 0o111 ? 0o755 : 0o644;
+        inputs.push([
+          rel,
+          mode,
+          createHash("sha256").update(data).digest("hex"),
+        ]);
+        if (target) writeFileSync(target, data, { flag: "wx", mode });
       }
     }
   }
   await walk(root, dir);
+  return inputs;
 }
 // Only constants are shell code. Hashes, cwd, executable and argv remain separate
 // positional arguments. Validate copied bytes before extraction in private tmpfs.
@@ -549,6 +565,8 @@ export async function runProcess(
   verified?: Sandbox,
   onStart?: ProcessObserver,
   guard?: () => void,
+  expected?: SandboxInputs,
+  beforeStart?: () => void,
 ): Promise<ProcessResult> {
   const coldGo =
     isolated &&
@@ -608,7 +626,9 @@ export async function runProcess(
   try {
     if (/[,\r\n"]/.test(dir)) throw Error("Unsupported temporary path");
     mkdirSync(dir);
-    await snapshot(base, dir, signal, guard);
+    const inputs = await snapshot(base, dir, signal, guard);
+    if (expected && JSON.stringify(inputs) !== JSON.stringify(expected))
+      throw Error("Sandbox inputs changed after approval");
     chmodSync(dir, 0o755);
     const args = [
       ...prefix,
@@ -639,6 +659,7 @@ export async function runProcess(
       spec.executable,
       ...spec.argv,
     ];
+    beforeStart?.();
     guard?.();
     const result = await hostRun(
       docker,
