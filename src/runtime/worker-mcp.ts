@@ -5,8 +5,8 @@ import { McpNotDispatched, McpSuperseded } from "../mcp/errors.js";
 
 export type WorkerApproval = "MCP setup" | "MCP call" | "MCP result";
 
-// Only external calls can ask the operator. File, shell and network checks
-// retain the worker's independent, non-interactive approval callback.
+// These callbacks are restricted to the named MCP servers. The Broker
+// handles file and process decisions through separate approval channels.
 export async function attachServers(
   parent: Broker,
   child: Broker,
@@ -26,10 +26,11 @@ export async function attachServers(
   // The unqualified server principal "main" belongs only to the operator.
   if (role.name === "main")
     throw Error("MCP principal main is reserved. Use another specialist name.");
+  const permission = parent.permission;
   if (
     parent.db === child.db ||
-    parent.permission !== "workspace" ||
-    child.permission !== "workspace" ||
+    !["workspace", "ask"].includes(permission) ||
+    child.permission !== permission ||
     role.mode !== "build" ||
     !role.mcp?.length ||
     child.extension
@@ -38,8 +39,8 @@ export async function attachServers(
   const check = () => {
     guard();
     if (
-      parent.permission !== "workspace" ||
-      child.permission !== "workspace" ||
+      parent.permission !== permission ||
+      child.permission !== permission ||
       !child.config.trusted
     )
       throw Error("Delegation revoked");

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -13,7 +13,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-test("F051 /delegate build routes one inherited delete decision to the parent and keeps the checkout until selection", (t) => {
+for (const refuse of [false, true])
+test(refuse ? "F043 deny a worker deletion in ask before touching its private tree" : "F051 /delegate build routes one inherited delete decision to the parent and keeps the checkout until selection",
+  (t) => checkDeletion(t, refuse),
+);
+
+function checkDeletion(t: TestContext, refuse: boolean) {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dt-worker-delete-")),
   );
@@ -73,7 +78,18 @@ test("F051 /delegate build routes one inherited delete decision to the parent an
     import assert from "node:assert/strict"
     Object.defineProperty(process.stdin,"isTTY",{value:true})
     Object.defineProperty(process.stdout,"isTTY",{value:true})
-    let prompts = 0, deleted = false, workerPath
+    import { Broker } from "${new URL("../src/broker.js", import.meta.url).href}"
+    let prompts = 0, deleted = false, workerPath, refusalObserved = false
+    const execute = Broker.prototype.execute
+    Broker.prototype.execute = async function(...args) {
+      const result = await execute.apply(this, args)
+      if (${refuse} && args[0].name === "delete_file") {
+        assert.equal(result.denied, true)
+        assert.ok(workerPath && existsSync(workerPath))
+        refusalObserved = true
+      }
+      return result
+    }
     registerAdapter("file-fixture", () => ({
       estimate(){return {input:100,output:50}},
       async *generate(request) {
@@ -100,13 +116,15 @@ test("F051 /delegate build routes one inherited delete decision to the parent an
           workerPath = join(options.preview.split("\\n")[0], "fixture.txt")
           assert.notEqual(workerPath, join(process.cwd(), "fixture.txt"))
           assert.ok(existsSync(workerPath))
+          if (${refuse}) return "n"
         }
         return label.includes("draft N") ? "" : "yes"
       }
-      for (const line of ["/trust on", "/build", "/permissions workspace", "/delegate build remove fixture"])
+      for (const line of ["/trust on", "/build", "/permissions ${refuse ? "ask" : "workspace"}", "/delegate build remove fixture"])
         await dispatch(line, new AbortController().signal)
       assert.equal(prompts,1)
-      assert.equal(deleted,true)
+      assert.equal(deleted,${!refuse})
+      assert.equal(refusalObserved,${refuse})
       process.stdout.write("worker-delete-confirmed")
     }
   `,
@@ -128,4 +146,4 @@ test("F051 /delegate build routes one inherited delete decision to the parent an
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /worker-delete-confirmed/);
   assert.equal(readFileSync(join(root, "fixture.txt"), "utf8"), "synthetic");
-});
+}

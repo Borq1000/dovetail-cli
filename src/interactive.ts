@@ -1448,7 +1448,7 @@ export async function interactive(o: Options) {
             policy === "review"
               ? x.mode === "review"
               : x.mode !== "build" ||
-                (mode === "build" && broker.permission === "workspace"),
+                (mode === "build" && ["ask", "workspace"].includes(broker.permission)),
           )
           : [];
       const resources = {
@@ -3420,11 +3420,13 @@ export async function interactive(o: Options) {
         : role === "review"
           ? "review"
           : "plan";
+    const parentPermission = broker.permission;
+    const workerPermission = mode === "build" ? parentPermission : "read-only";
     if (
       mode === "build" &&
-      (s.mode !== "build" || broker.permission !== "workspace")
+      (s.mode !== "build" || !["workspace", "ask"].includes(parentPermission))
     )
-      fail("/build + /permissions workspace required", 3);
+      fail("/build + /permissions ask or workspace required", 3);
     if (s.mode === "ask" || broker.permission === "custom")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
@@ -3495,6 +3497,7 @@ export async function interactive(o: Options) {
               profile: profiles[i], readPaths: paths ?? "workspace",
             })),
           } : {}),
+          permission: workerPermission,
           approvedInputs: inputs,
           skills,
           mode,
@@ -3544,8 +3547,8 @@ export async function interactive(o: Options) {
       )
         fail("Worker recipient changed during approval", 3);
       if (
-        mode === "build" &&
-        (s.mode !== "build" || broker.permission !== "workspace")
+        parentPermission !== broker.permission ||
+        (mode === "build" && s.mode !== "build")
       )
         fail("Worker permission revoked", 3);
     };
@@ -3820,23 +3823,26 @@ export async function interactive(o: Options) {
               store,
               session.id,
               async () => false,
-              mode === "build" ? "workspace" : "read-only",
+              workerPermission,
             );
             worker.onProjectDenial = (receipt) =>
               record("permission.decision", { ...receipt, batch, agent: agentId });
             if (mode === "build" && child.gitPolicy()) {
               worker.approveGit = (message, _s, _r, _e, deny) =>
                 prompts(message, agentId, "Git operation", undefined, deny);
-              worker.publishGit = (publish) =>
-                exclusive(async () => {
-                  authorize();
-                  return publish(broker, agentId);
-                });
+              if (workerPermission === "workspace")
+                worker.publishGit = (publish) =>
+                  exclusive(async () => {
+                    authorize();
+                    return publish(broker, agentId);
+                  });
             }
-            if (mode === "build" && child.fileRules?.length)
+            // The private checkout must never upgrade ask to workspace, even
+            // when no file or process rule has been installed by the parent.
+            if (mode === "build" && (child.fileRules?.length || workerPermission === "ask"))
               worker.approveFile = (message, _s, _r, _e, deny) =>
                 prompts(message, agentId, "File edit", undefined, deny);
-            if (mode === "build" && child.processRules?.length)
+            if (mode === "build" && (child.processRules?.length || workerPermission === "ask"))
               worker.approveProcess = (message, _s, _r, _e, deny) =>
                 prompts(message, agentId, "Process", undefined, deny);
             if (!thread && spec?.mcp?.length) {
@@ -4144,7 +4150,7 @@ export async function interactive(o: Options) {
             db,
             s.id,
             async () => false,
-            "workspace",
+            workerPermission,
           );
           integration.approveProcess = (message, _s, _r, _e, deny) =>
             approve(message, undefined, undefined, undefined, deny, "main", "Integration check");
@@ -4210,7 +4216,7 @@ export async function interactive(o: Options) {
       });
       if (transferred) {
         phase = "checkout";
-        const final = new Broker(c, db, s.id, async () => false, "workspace");
+        const final = new Broker(c, db, s.id, async () => false, workerPermission);
         final.approveProcess = (message, _s, _r, _e, deny) =>
           approve(message, undefined, undefined, undefined, deny, "main", "Checkout check");
         await replay(

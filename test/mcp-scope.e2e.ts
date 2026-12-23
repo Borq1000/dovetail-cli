@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -27,7 +27,16 @@ type Packet = {
 };
 const qualified = (method: string) => "mcp_lab__" + method;
 
-test("F117–F119 CLI restores project override, delegated methods and consent owners across two workspaces", async (t) => {
+for (const permission of ["workspace", "ask", "decline"])
+test(permission === "decline"
+  ? "F043 refusal in the parent stops delegated MCP before any call"
+  : permission === "ask"
+  ? "F043 ask mode requires delegated MCP setup, tool and result decisions with no scope widening"
+  : "F117–F119 CLI restores project override, delegated methods and consent owners across two workspaces",
+  (t) => checkDelegation(t, permission),
+);
+
+async function checkDelegation(t: TestContext, permission: string) {
   const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-scope-")));
   const home = join(tmp, "state");
   mkdirSync(home, { mode: 0o700 });
@@ -54,8 +63,14 @@ test("F117–F119 CLI restores project override, delegated methods and consent o
     for (const stream of [process.stdin, process.stdout])
       Object.defineProperty(stream, "isTTY", {value:true});
     Terminal.prototype.run = async function(dispatch) {
+      const prompts = new Map()
       this.ask = async (label, _, approval) => {
         if (approval) console.log("DECISION", JSON.stringify(approval));
+        if (${permission === "decline"} && approval) {
+          const index = (prompts.get(approval.owner) || 0) + 1
+          prompts.set(approval.owner, index)
+          if (index === 3) return "n"
+        }
         return label.includes("draft N") ? "" : "yes";
       };
       for (const command of JSON.parse(process.env.DT_COMMANDS))
@@ -270,7 +285,7 @@ test("F117–F119 CLI restores project override, delegated methods and consent o
     assert.match(setup, /MCP unavailable to this agent/);
     assert.deepEqual(destinations, []);
     const output = await visit(root, id, [
-      "/permissions workspace",
+      "/permissions " + (permission === "decline" ? "ask" : permission),
       "/team team",
       "/board run",
     ]);
@@ -285,6 +300,22 @@ test("F117–F119 CLI restores project override, delegated methods and consent o
       ["/" + scope, "/" + scope],
       output,
     );
+    if (permission === "decline") {
+      assert.deepEqual(calls, [], output);
+      const journal = new Store(root, home);
+      try {
+        const events = journal.events(id);
+        const refusals = events.filter(e => e.type === "runtime.approval" && !e.data.approved);
+        assert.equal(refusals.length, 2, output);
+        assert.ok(refusals.every(e => e.data.name === "MCP call"), output);
+        assert.deepEqual(refusals.map(e => e.data.agent).sort(), roles.map(role => boardId + "-" + role));
+        assert.ok(!events.some(e => e.type === "operation.approved"));
+        assert.deepEqual(journal.outstanding(), []);
+      } finally {
+        journal.close();
+      }
+      continue;
+    }
     assert.deepEqual(
       calls.splice(0).sort(),
       [
@@ -389,4 +420,4 @@ test("F117–F119 CLI restores project override, delegated methods and consent o
       restored.close();
     }
   }
-});
+}

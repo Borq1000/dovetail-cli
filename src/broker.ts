@@ -552,7 +552,7 @@ export class Broker {
               ? this.approveProcess
             : writing &&
                 (effect === "write" || effect === "protected") &&
-                rulesAtStart &&
+                (rulesAtStart || (permission === "ask" && config.delegated)) &&
                 this.approveFile
               ? this.approveFile
               : this.approve;

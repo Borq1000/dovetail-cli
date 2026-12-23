@@ -152,7 +152,12 @@ test(
   { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
   (t) => runComparison(t, true, true),
 );
-async function runComparison(t: TestContext, isolated: boolean, promptTests = false) {
+test(
+  "F043 ask mode keeps both writers, replay and checkout under individual operator approvals",
+  { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
+  (t) => runComparison(t, true, true, true),
+);
+async function runComparison(t: TestContext, isolated: boolean, promptTests = false, ask = false) {
   const tmp = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dovetail authors ")),
   );
@@ -369,7 +374,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     join(home, "profiles.json"),
     JSON.stringify({ version: 1, defaultProfile: "first", profiles }),
   );
-  if (promptTests)
+  if (promptTests && !ask)
     writeFileSync(join(home, "settings.json"), JSON.stringify({
       processRules: [{
         tool: "test",
@@ -381,11 +386,12 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
   const steps = [
     ["/trust on", "yes"],
     ["/build"],
-    ["/permissions workspace"],
+    [ask ? "/permissions ask" : "/permissions workspace"],
     ["/budget 2 EUR"],
     [
       "/compare first,second writer-private fix arithmetic",
       "yes",
+      ...(ask ? ["yes", "yes"] : []),
       ...(promptTests ? ["yes", "yes"] : []),
       "2",
       ...(promptTests ? ["yes"] : []),
@@ -457,6 +463,14 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
   try {
     const { id } = db.resume();
     const events = db.events(id);
+    if (ask) {
+      const decisions = events.filter((e) => e.type === "runtime.approval" && e.data.approved);
+      assert.equal(decisions.length, 4);
+      const authors = new Set(decisions.map(e => e.data.agent));
+      assert.equal(authors.size, 2);
+      for (const id of authors)
+        assert.deepEqual(decisions.filter(e => e.data.agent === id).map(e => e.data.effect), ["write", "process"]);
+    }
     if (promptTests) {
       const prompts = events.filter((e) =>
         e.type === "runtime.approval" && e.data.effect === "process" && e.data.approved
