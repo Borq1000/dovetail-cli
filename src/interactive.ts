@@ -761,7 +761,30 @@ export async function interactive(o: Options) {
     return c.profile(s.profile);
   }
   function showBudget() {
-    return db.budgetStatus(s.id, budget);
+    const status = db.budgetStatus(s.id, budget);
+    if (!status) return;
+    const amount = (micros: number) => {
+      const n = BigInt(micros);
+      const decimals = (n % 1000000n)
+        .toString()
+        .padStart(6, "0")
+        .replace(/0+$/, "")
+        .padEnd(2, "0");
+      return (n / 1000000n).toString() + "." + decimals + " " + status.currency;
+    };
+    return {
+      ...status,
+      localBudget: {
+        spent: amount(status.spentMicros),
+        reserved: amount(status.reservedMicros),
+        remaining:
+          status.remainingMicros == null ? null : amount(status.remainingMicros),
+        ...(status.overrunMicros
+          ? { overrun: amount(status.overrunMicros) }
+          : {}),
+        ...(status.frozen ? { review: "/cost review ID" } : {}),
+      },
+    };
   }
   function status() {
     show({
