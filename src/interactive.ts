@@ -1986,8 +1986,8 @@ export async function interactive(o: Options) {
       await task(result.text, signal, undefined, s.mode as Mode, { checks });
     } else show(result.text);
   }
-  async function promptTask(text: string, signal: AbortSignal) {
-    const refs = inlineRefs(text);
+  async function promptTask(text: string, signal: AbortSignal, literal = false) {
+    const refs = literal ? [] : inlineRefs(text);
     if (!refs.length) {
       await task(text, signal, undefined, s.mode as Mode, { suggest: true });
       return;
@@ -2010,7 +2010,7 @@ export async function interactive(o: Options) {
     verify();
     await task(text,signal,undefined,s.mode as Mode,{suggest:true,inline:{text:preview,verify}});
   }
-  async function dispatch(line: string, signal: AbortSignal) {
+  async function dispatch(line: string, signal: AbortSignal, pasted = false) {
     turn = randomUUID();
     const [name, arg] = split(line.slice(1).trim());
     const [first, rest] = split(arg);
@@ -2048,7 +2048,7 @@ export async function interactive(o: Options) {
         fail("Use /agent main to leave the read-only worker session");
     }
     if (!line.startsWith("/") || line.startsWith("//")) {
-      if (line.startsWith("@") && !line.startsWith('@"')) {
+      if (!pasted && line.startsWith("@") && !line.startsWith('@"')) {
         const ref = line.slice(1).trim();
         const data = attachment(ref);
         show(data);
@@ -2057,7 +2057,7 @@ export async function interactive(o: Options) {
         return;
       }
       if (line.trim())
-        await promptTask(line.startsWith("//") ? line.slice(1) : line, signal);
+        await promptTask(line.startsWith("//") ? line.slice(1) : line, signal, pasted || line.startsWith("//"));
       return;
     }
     if (
@@ -2372,18 +2372,18 @@ export async function interactive(o: Options) {
             "/plan TASK | --show [VERSION] | --history | --approve VERSION | --discard",
           );
         s = db.update(id, { mode: "plan" });
-        if (arg) await promptTask(first === "--" ? rest : arg, signal);
+        if (arg) await promptTask(first === "--" ? rest : arg, signal, pasted);
         else status();
         break;
       }
       case "build":
         if (!(await enterBuild(signal))) break;
-        if (arg) await promptTask(arg, signal);
+        if (arg) await promptTask(arg, signal, pasted);
         else status();
         break;
       case "ask":
         s = db.update(id, { mode: name });
-        if (arg) await promptTask(arg, signal);
+        if (arg) await promptTask(arg, signal, pasted);
         else status();
         break;
       case "init": {
@@ -4805,10 +4805,10 @@ export async function interactive(o: Options) {
       }
     if (o.cmd === "resume") await reset(s, "resume");
     if (canRead()) show("Сводка Git • /status");
-    await ui.run(async (line, signal) => {
+    await ui.run(async (line, signal, pasted) => {
       commandSignal = signal;
       try {
-        return await dispatch(line, signal);
+        return await dispatch(line, signal, pasted);
       } catch (e) {
         show(String(e));
       } finally {

@@ -112,8 +112,16 @@ def check(temp, stack):
     term.expect()
     assert len(packets) == 2
     assert "CHANGED_DURING_CONFIRMATION" not in str(packets) and "READ_ONCE" not in str(packets)
+    for n, body in enumerate(('@план дня.txt', 'Quote @"план дня.txt"', '/exit @"план дня.txt"'), 3):
+        term.proc.write("\x1b[200~" + body + "\x1b[201~\r")
+        preview = term.expect("workspace все разрешённые данные")
+        assert "CHANGED_DURING_CONFIRMATION" not in preview
+        term.send("y", f"ACK_{n}")
+        term.expect()
+        assert len(packets) == n and body in packets[-1]["messages"][-1]["content"]
+    assert "CHANGED_DURING_CONFIRMATION" not in str(packets)
     term.finish()
-    print("PASS F280 ConPTY symbol disambiguation, ranged preview, changed and denied files, 2 HTTP requests")
+    print("PASS F280 ConPTY symbol disambiguation, ranged preview, changed and denied files, literal pasted references, 5 HTTP requests")
 
 
 if __name__ == "__main__":

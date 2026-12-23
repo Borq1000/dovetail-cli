@@ -48,7 +48,7 @@ export interface Options {
   input?: NodeJS.ReadStream;
   output?: NodeJS.WriteStream;
 }
-type Dispatch = (line: string, signal: AbortSignal) => Promise<void | boolean>;
+type Dispatch = (line: string, signal: AbortSignal, pasted?: boolean) => Promise<void | boolean>;
 type Prompt = {
   label: string;
   approval?: { owner: string; preview: string };
@@ -1040,12 +1040,12 @@ export class Terminal {
       }
       return;
     }
-    if (this.dispatch) void this.execute(text);
+    if (this.dispatch) void this.execute(text, draft.pasted);
   }
-  private async execute(text: string) {
+  private async execute(text: string, pasted = false) {
     const controller = (this.active = new AbortController());
     try {
-      if ((await this.dispatch!(text, controller.signal)) === false)
+      if ((await this.dispatch!(text, controller.signal, pasted)) === false)
         this.close();
     } catch (error) {
       this.write(
