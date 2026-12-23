@@ -1,3 +1,4 @@
+import { GoalQueue, type QueueItem } from "../queue.js";
 import type { Store } from "../store/index.js";
 import type { Strategy } from "./board.js";
 
@@ -100,9 +101,14 @@ export function compareStrategies(
     ];
   });
 }
-export function strategies(db: Store, id: string) {
+export function strategies(
+  db: Store,
+  id: string,
+  canRead: () => boolean = () => false,
+) {
   const attempts = new Map<string, Attempt>();
   const goals = new Map<string, Resolution>();
+  const latest = new Map<string, QueueItem>();
   const scope = new Set<string>();
   for (const e of db.events(id)) {
     const d = e.data;
@@ -124,13 +130,21 @@ export function strategies(db: Store, id: string) {
       });
     if (e.type === "task.queue") {
       const previous = goals.get(d.id);
+      latest.set(d.id, d);
       goals.set(d.id, {
         state: d.state === "completed" && !d.receipt ? "unverified" : d.state,
         reopened:
           !!previous?.reopened ||
-          (previous?.state === "completed" && d.state === "stale"),
+          (previous?.state === "completed" && d.state !== "completed"),
       });
     }
+  }
+  // The log retains the original receipt even after the working tree changes.
+  const queue = new GoalQueue(db, id, canRead);
+  for (const task of queue.staleReceipts(latest.values())) {
+    const goal = goals.get(task)!;
+    if (goal.state === "completed") goal.reopened = true;
+    goal.state = "stale";
   }
   const fees = db
     .charges(id)

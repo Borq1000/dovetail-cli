@@ -2003,9 +2003,8 @@ export async function interactive(o: Options) {
       case "stats":
         if (arg === "strategy") {
           trusted();
-          refreshEvidence();
           const { strategies } = await import("./runtime/metrics.js");
-          show(strategies(db, id));
+          show(strategies(db, id, canRead));
           break;
         }
         show(db.stats(id, (arg || "profile") as Parameters<Store["stats"]>[1]));

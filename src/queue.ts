@@ -53,28 +53,33 @@ export class GoalQueue {
       if (e.type === "context.reset") items.clear();
       if (e.type === "task.queue") items.set(e.data.id, e.data);
     }
-    const closed = [...items.values()].filter(
+    for (const id of this.staleReceipts(items.values()))
+      items.get(id)!.state = "stale";
+    // Map insertion order makes ties FIFO, including after priority changes.
+    return [...items.values()].sort((a, b) => b.priority - a.priority);
+  }
+  /** Check the latest snapshot per task against one live workspace revision.
+   * Never persist a temporary loss of access as a change to the task. */
+  staleReceipts(items: Iterable<QueueItem>) {
+    const closed = [...items].filter(
       (item) =>
         item.state === "completed" || item.state === "awaiting_confirmation",
     );
-    if (closed.length) {
-      let current: string | undefined;
-      try {
-        current = this.current();
-      } catch {
-        /* No read access or unknown effects. */
-      }
-      for (const item of closed) {
-        if (
-          !current ||
-          item.receipt?.evaluation.revision !== current ||
-          item.receipt.evaluation.policy !== 2
-        )
-          item.state = "stale";
-      }
+    if (!closed.length) return [];
+    let current: string | undefined;
+    try {
+      current = this.current();
+    } catch {
+      /* No read access or unknown effects. */
     }
-    // Map insertion order makes ties FIFO, including after priority changes.
-    return [...items.values()].sort((a, b) => b.priority - a.priority);
+    return closed
+      .filter(
+        (item) =>
+          !current ||
+          item.receipt?.evaluation?.revision !== current ||
+          item.receipt.evaluation.policy !== 2,
+      )
+      .map((item) => item.id);
   }
   private current() {
     if (!this.readable()) throw Error("Read access required for verification");
