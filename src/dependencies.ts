@@ -10,9 +10,12 @@ import {
 } from "node:fs";
 import { createPrivateStateDir } from "./security/acl.js";
 import { processDecision } from "./security/process-rules.js";
-import { Broker } from "./broker.js";
+import type { Approval, Broker } from "./broker.js";
+import { denialKey } from "./security/denials.js";
+import { PermissionAttempt } from "./security/permission-audit.js";
 import { Config, hash } from "./config.js";
 import type { Session } from "./store/index.js";
+import type { Tool } from "./core/index.js";
 import {
   safePath,
   readChecked,
@@ -20,6 +23,29 @@ import {
   authorize,
   decide,
 } from "./security/index.js";
+
+export const dependencyTool: Tool = {
+  name: "deps_test",
+  description:
+    "Request one-time approval for npm ci from the locked offline cache, then node --test in a disposable Docker copy. No network or install scripts.",
+  parameters: { type: "object", properties: {}, additionalProperties: false },
+};
+const command = {
+  executable: "node",
+  argv: ["/input/dt-offline/install.cjs"],
+  timeout: 180000,
+};
+export function dependencyAllowed(c: Config) {
+  // The staged process always runs under a delegated grant, even for main.
+  return (
+    processDecision(c.processRules, true, "run_process", command) !== "deny"
+  );
+}
+export type DependencyReview = {
+  approve: Approval;
+  session: () => Session;
+  verify: () => void;
+};
 
 // This program runs only in the verified container. The source of all archives
 // is the private, read-only /input, never a project path or the user's cache.
@@ -31,7 +57,7 @@ const crypto=require("node:crypto");
 const base="/input/dt-offline/";
 const cache="/tmp/cache";
 for(const name of fs.readdirSync(base)){
- if(name==="install.cjs")continue;
+ if(name==="install.cjs"||name==="locked.json")continue;
  if(!/^[a-f0-9]{128}$/.test(name))throw Error("Invalid archive digest");
  const bytes=fs.readFileSync(base+name);
  if(crypto.createHash("sha512").update(bytes).digest("hex")!==name)throw Error("Changed package");
@@ -42,6 +68,16 @@ for(const name of fs.readdirSync(base)){
 const env={HOME:"/tmp",PATH:process.env.PATH,CI:"1",npm_config_offline:"true",npm_config_ignore_scripts:"true"};
 const setup=cp.spawnSync("npm",["ci","--offline","--ignore-scripts","--no-audit","--no-fund","--no-update-notifier","--cache",cache,"--userconfig=/dev/null"],{stdio:"inherit",env});
 if(setup.status!==0)process.exit(setup.status||1);
+// A digest pins bytes, but does not establish the package name or version.
+// Check the installed metadata against the reviewed entries before any test.
+const locked=JSON.parse(fs.readFileSync(base+"locked.json","utf8"));
+for(const [path,name,version] of locked){
+ const file=process.cwd()+"/"+path+"/package.json";
+ if(fs.realpathSync(file)!==file)throw Error("Linked installed package: "+path);
+ const actual=JSON.parse(fs.readFileSync(file,"utf8"));
+ if(actual.name!==name||actual.version!==version)throw Error("Installed package mismatch: "+path+" expected "+name+"@"+version);
+}
+console.log("Verified locked packages: "+locked.length);
 const result=cp.spawnSync(process.execPath,["--test","--test-concurrency=1","--test-reporter=tap"],{encoding:"utf8",env,maxBuffer:1048576});
 process.stdout.write(result.stdout||"");
 process.stderr.write(result.stderr||"");
@@ -89,6 +125,7 @@ function validate(root: string) {
   }));
   const archives = new Set<string>();
   const entries: string[] = [];
+  const locked: [string, string, string][] = [];
   for (const [path, value] of Object.entries(doc.packages)) {
     if (!path) continue;
     const p = value as {
@@ -144,33 +181,77 @@ function validate(root: string) {
       continue;
     const digest = Buffer.from(p.integrity.slice(7), "base64").toString("hex");
     archives.add(digest);
+    locked.push([path, path.split("node_modules/").at(-1)!, p.version]);
     entries.push(path + "@" + p.version + " #" + digest.slice(0, 12));
   }
   if (!entries.length || entries.length > 512)
     throw Error("Expected 1–512 locked packages");
-  return { archives, entries, files };
+  return { archives, entries, files, locked };
 }
 function outside(root: string, target: string) {
   const rel = relative(root, target);
   return isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep);
 }
+type Route = {
+  audit: PermissionAttempt;
+  review: DependencyReview;
+  guard: () => void;
+  waiting: () => void;
+};
 export async function dependencyTest(
   b: Broker,
   s: Session,
   signal: AbortSignal,
+  route?: Route,
+) {
+  const audit =
+    route?.audit ??
+    new PermissionAttempt(
+      b.db,
+      b.id,
+      {
+        name: dependencyTool.name,
+        mode: s.mode,
+        permission: b.permission,
+        effect: "process",
+      },
+      b.relayPermission,
+    );
+  let outcome = "error";
+  try {
+    const result = await runDependencyTest(b, s, signal, audit, route);
+    outcome = result.ok ? "ok" : result.denied ? "denied" : "failed";
+    return result;
+  } finally {
+    if (!route) audit.finish(outcome, signal);
+  }
+}
+
+async function runDependencyTest(
+  b: Broker,
+  s: Session,
+  signal: AbortSignal,
+  audit: PermissionAttempt,
+  route?: Route,
 ) {
   const { config: c, permission } = b,
-    { root, home } = c;
+    { root } = c;
   const generation = c.trustVersion;
-  // The staged checkout runs under a delegated grant, including when
-  // /deps was requested directly by the user. Check it before any reads.
-  const command = {
-    executable: "node",
-    argv: ["/input/dt-offline/install.cjs"],
-    timeout: 180000,
-  };
-  const allowed = () =>
-    processDecision(c.processRules, true, "run_process", command) !== "deny";
+  const image = process.env.DOVETAIL_SANDBOX_IMAGE;
+  const runtime = process.env.DOVETAIL_SANDBOX_RUNTIME;
+  const cacheSetting = process.env.DOVETAIL_NPM_CACHE;
+  const approve = route?.review.approve ?? b.approve;
+  const action = denialKey(
+    { id: "", name: dependencyTool.name, arguments: {} },
+    root,
+    "other",
+  );
+  const launcher = denialKey(
+    { id: "", name: "run_process", arguments: command },
+    root,
+    "process",
+  );
+  const blocked = () => c.denials.find(action) || c.denials.find(launcher);
   const custom = JSON.stringify(c.settings.custom);
   const policy = {
     mode: s.mode,
@@ -181,38 +262,93 @@ export async function dependencyTest(
   };
   if (
     s.id !== b.id ||
+    (c.delegated && !route) ||
     s.readOnly ||
     s.mode !== "build" ||
     authorize({ ...policy, effect: "process" }) === "deny"
   )
     throw Error("Requires trusted build, read and isolated process access");
-  if (!allowed()) throw Error("Command denied by processRules");
-  const current = () =>
-    !signal.aborted &&
-    allowed() &&
-    !b.files.hasPending() &&
-    c.trustVersion === generation &&
-    s.mode === "build" &&
-    !s.readOnly &&
-    permission === b.permission &&
-    custom === JSON.stringify(c.settings.custom);
+  if (!dependencyAllowed(c)) throw Error("Command denied by processRules");
+  const current = () => {
+    try {
+      route?.guard();
+    } catch (error) {
+      audit.revoked ||= !signal.aborted;
+      throw error;
+    }
+    return (
+      !signal.aborted &&
+      b.config === c &&
+      image === process.env.DOVETAIL_SANDBOX_IMAGE &&
+      runtime === process.env.DOVETAIL_SANDBOX_RUNTIME &&
+      cacheSetting === process.env.DOVETAIL_NPM_CACHE &&
+      dependencyAllowed(c) &&
+      !blocked() &&
+      !b.files.hasPending() &&
+      c.trustVersion === generation &&
+      s.mode === "build" &&
+      !s.readOnly &&
+      permission === b.permission &&
+      custom === JSON.stringify(c.settings.custom)
+    );
+  };
   const guard = () => {
     signal.throwIfAborted();
-    if (!current()) throw Error("Dependency access revoked");
+    if (!current()) {
+      audit.revoked = true;
+      throw Error("Dependency access revoked or blocked by project rule");
+    }
   };
-  guard();
-  b.db.assertResolved();
   if (b.files.hasPending())
     throw Error("Reconcile pending patches before installing");
+  guard();
+  b.db.assertResolved();
+  const review = async (effect: "read" | "process", message: string) => {
+    route?.waiting();
+    const request = hash(message);
+    let accepted: boolean;
+    try {
+      accepted = await approve(message, undefined, undefined, undefined, () => {
+        guard();
+        return c.denials.save(dependencyTool.name, action);
+      });
+      if (accepted) guard();
+    } catch (error) {
+      audit.revoked ||= c.trustVersion !== generation;
+      audit.decision({
+        source: "prompt",
+        scope: "once",
+        effect,
+        request,
+        approved: false,
+        decision: audit.revoked
+          ? "revoked"
+          : signal.aborted
+            ? "cancelled"
+            : "incomplete",
+      });
+      throw error;
+    }
+    audit.decision({
+      source: "prompt",
+      scope: "once",
+      effect,
+      request,
+      approved: accepted,
+      decision: accepted ? "approved" : "refused",
+    });
+    return accepted;
+  };
   if (
     decide({ ...policy, effect: "read" }) === "ask" &&
-    !(await b.approve(
+    !(await review(
+      "read",
       "Read permitted workspace inputs and npm lock for offline dependency test?",
     ))
   )
     throw Error("Read access declined");
   guard();
-  const { entries, files, archives } = validate(root);
+  const { entries, files, archives, locked } = validate(root);
   const inputs = await sandboxInputs(root, signal, guard);
   if (
     inputs.some(([path]) =>
@@ -226,24 +362,34 @@ export async function dependencyTest(
     if (!inputs.some(([path, , sha]) => path === file.path && sha === file.sha))
       throw Error("Manifest changed during inspection");
   const cache =
-    process.env.DOVETAIL_NPM_CACHE ||
+    cacheSetting ||
     (process.platform === "win32"
       ? join(process.env.LOCALAPPDATA || homedir(), "npm-cache")
       : join(homedir(), ".npm"));
   if (
     /^[\\/]{2}/.test(cache) ||
     !isAbsolute(cache) ||
-    !outside(root, cache) ||
-    !outside(home, cache)
+    c.gitBoundaries.some((path) => !outside(path, cache))
   )
     throw Error("Use an absolute npm cache outside the project and state");
+  if (
+    runtime &&
+    c.gitBoundaries.some(
+      (path) => !outside(path, runtime) || !outside(runtime, path),
+    )
+  )
+    throw Error("Use a toolchain outside the project and state");
   const digest = hash(JSON.stringify(inputs));
   guard();
-  const accepted = await b.approve(
+  const accepted = await review(
+    "process",
     c.clean(
       JSON.stringify(
         {
           project: root,
+          agent: b.auditAgent,
+          image,
+          runtime,
           files,
           inputs: inputs.length,
           snapshot: digest,
@@ -257,18 +403,21 @@ export async function dependencyTest(
       ),
     ),
   );
-  b.db.append(b.id, "permission.decision", {
-    name: "deps_test",
-    effect: "process",
-    request: digest,
-    approved: accepted,
-  });
-  if (!accepted) throw Error("Dependency test declined");
+  if (!accepted) {
+    if (route)
+      return {
+        ok: false,
+        denied: true,
+        content: "Dependency test declined",
+        snapshot: digest,
+      };
+    throw Error("Dependency test declined");
+  }
   guard();
   if (hash(JSON.stringify(await sandboxInputs(root, signal, guard))) !== digest)
     throw Error("Workspace changed after approval");
   const temp = realpathSync.native(tmpdir());
-  if (!outside(root, temp) || !outside(home, temp))
+  if (c.gitBoundaries.some((path) => !outside(path, temp)))
     throw Error("Temporary directory must be outside the workspace and state");
   const stage = join(temp, "dt-deps-test-" + randomUUID());
   createPrivateStateDir(stage);
@@ -298,21 +447,32 @@ export async function dependencyTest(
       flag: "wx",
       mode: 0o600,
     });
+    writeFileSync(join(packages, "locked.json"), JSON.stringify(locked), {
+      flag: "wx",
+      mode: 0o600,
+    });
     remaining = Math.min(remaining, 24 * 1024 * 1024);
     for (const sha of archives) {
       guard();
-      const path = safePath(
-        cache,
-        join(
-          "_cacache",
-          "content-v2",
-          "sha512",
-          sha.slice(0, 2),
-          sha.slice(2, 4),
-          sha.slice(4),
-        ),
-      );
-      const bytes = readChecked(path, remaining);
+      let bytes: Buffer;
+      try {
+        const path = safePath(
+          cache,
+          join(
+            "_cacache",
+            "content-v2",
+            "sha512",
+            sha.slice(0, 2),
+            sha.slice(2, 4),
+            sha.slice(4),
+          ),
+        );
+        bytes = readChecked(path, remaining);
+      } catch {
+        throw Error(
+          "Missing, oversized or unsafe locked archive #" + sha.slice(0, 12),
+        );
+      }
       if (createHash("sha512").update(bytes).digest("hex") !== sha)
         throw Error("Locked package integrity mismatch");
       remaining -= bytes.length;
@@ -322,13 +482,29 @@ export async function dependencyTest(
     const child = new Config(state, project, c.credentialHome);
     child.inheritConfiguration(c);
     if (!child.delegated) c.bindChild(child);
+    const { Broker } = await import("./broker.js");
+    guard();
     const scoped = new Broker(
       child,
       b.db,
       b.id,
-      (msg, _s, _r, _e, deny) => b.approve(msg, undefined, undefined, undefined, deny),
+      async (msg, _s, _r, _e, deny) => {
+        guard();
+        if (!(await approve(msg, undefined, undefined, undefined, deny)))
+          return false;
+        guard();
+        if (
+          hash(JSON.stringify(await sandboxInputs(root, signal, guard))) !==
+          digest
+        )
+          throw Error("Workspace changed during process approval");
+        return true;
+      },
       permission,
     );
+    scoped.auditAgent = b.auditAgent;
+    scoped.relayPermission = b.relayPermission;
+    scoped.onProjectDenial = b.onProjectDenial;
     const result = await scoped.execute(
       {
         id: randomUUID(),
@@ -339,7 +515,17 @@ export async function dependencyTest(
       signal,
       undefined,
       true,
-      current,
+      () => {
+        // A scope check can throw when new mail or a roster edit supersedes
+        // the request. Let the inner broker finish a known process result
+        // as denied. The outer guard then reports the specific revocation.
+        try {
+          return current();
+        } catch {
+          audit.revoked = true;
+          return false;
+        }
+      },
     );
     guard();
     if (
@@ -348,7 +534,12 @@ export async function dependencyTest(
       throw Error(
         "Workspace changed during dependency test. Discarding result.",
       );
-    return { ok: result.ok, content: result.content, snapshot: digest };
+    return {
+      ok: result.ok,
+      denied: result.denied,
+      content: result.content,
+      snapshot: digest,
+    };
   } finally {
     const final = lstatSync(stage, { bigint: true });
     if (

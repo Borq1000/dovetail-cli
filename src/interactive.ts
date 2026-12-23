@@ -800,6 +800,7 @@ export async function interactive(o: Options) {
     },
   );
   let broker = new Broker(c, db, s.id, approve, o.permission, tty);
+  if (tty) broker.dependencyReview = { approve, session: () => s, verify: writer };
   let systemPreferences = "";
   const assigned = new Map<string, string[]>();
   broker.enableJobs();
@@ -1013,6 +1014,7 @@ export async function interactive(o: Options) {
         : broker.permission,
       tty,
     );
+    if (tty) broker.dependencyReview = { approve, session: () => s, verify: writer };
     broker.enableJobs();
     limits = { ...(latest("limits") || o.limits), ...o.overrides };
     if (canRead()) {
@@ -3970,6 +3972,18 @@ export async function interactive(o: Options) {
             if (mode === "build" && (child.processRules?.length || workerPermission === "ask"))
               worker.approveProcess = (message, _s, _r, _e, deny) =>
                 prompts(message, agentId, "Process", undefined, deny);
+            if (tty && mode === "build" && spec?.mode === "build" &&
+                spec.tools?.includes("deps_test"))
+              worker.dependencyReview = {
+                session: () => session,
+                approve: (message, _s, _r, _e, deny) =>
+                  prompts(message, agentId, "Process", undefined, deny),
+                verify: () => {
+                  verifyWorker();
+                  for (const verify of skillChecks[index]) verify();
+                  if (broker.files.hasPending()) fail("Reconcile pending patches", 3);
+                },
+              };
             if (!thread && spec?.mcp?.length) {
               if (mode !== "build")
                 fail(

@@ -1,5 +1,6 @@
 import { PermissionAttempt, type Relay } from "./security/permission-audit.js";
 import { referenceName, type ReferenceReader } from "./security/references.js";
+import { dependencyAllowed, dependencyTest, dependencyTool, type DependencyReview } from "./dependencies.js";
 import { assessRisk } from "./security/risk.js";
 import { denialKey } from "./security/denials.js";
 import { FileDenied, fileToolAllowed } from "./security/file-rules.js";
@@ -112,6 +113,7 @@ export type Extension = {
   ) => Promise<string>;
 };
 function effectOf(name: string): Effect {
+  if (name === dependencyTool.name) return "process";
   if (gitWrites.some((tool) => tool.name === name)) return "protected";
   if (
     [
@@ -186,6 +188,7 @@ export class Broker {
   approveFile?: Approval;
   reference?: { reader: ReferenceReader; approve: Approval; verify():void };
   approveProcess?: Approval;
+  dependencyReview?: DependencyReview;
   approveGit?: Approval;
   // Only an explicitly scoped build specialist may ask its parent to send
   // a public request. Generic approval callbacks cannot grant this route.
@@ -280,6 +283,8 @@ export class Broker {
       if (demo) tools.push(demoTool);
       else
         tools.push(
+          ...(this.dependencyReview && process.env.DOVETAIL_DEPS_TEST === "1" &&
+            dependencyAllowed(this.config) ? [dependencyTool] : []),
           ...[httpTool, webSearch].filter((t) => this.networkAvailable(t.name)),
           ...(this.jobs ? jobTools : []),
           ...processToolNames.map((name) => ({
@@ -312,6 +317,7 @@ export class Broker {
     return this.tools(mode, demo).map((tool) => {
       const { name } = tool;
       const effect = effectOf(name);
+      const review = this.dependencyReview;
       const grant = this.config.trustVersion;
       const reference = this.reference;
       const network = this.network;
@@ -333,6 +339,7 @@ export class Broker {
             (name === referenceName && this.reference !== reference) ||
             (effect === "network" && this.network !== network) ||
             (name === webSearch.name && process.env.DOVETAIL_SEARCH_URL !== endpoint) ||
+            (name === dependencyTool.name && review !== this.dependencyReview) ||
             (effect === "external" && !this.extension?.tools.includes(tool)) ||
             this.permission !== policy.permission ||
             this.config.trustVersion !== grant
@@ -858,6 +865,23 @@ export class Broker {
       return fileBlocked
         ? { ...denied, content: new FileDenied().message }
         : denied;
+    }
+    if (name === dependencyTool.name) {
+      const review = this.dependencyReview;
+      if (mode !== "build" || !review || process.env.DOVETAIL_DEPS_TEST !== "1" ||
+          !dependencyAllowed(config)) return denied;
+      validateAmendedCall(dependencyTool, call);
+      const session = review.session();
+      return dependencyTest(this, session, signal, {
+        audit, review, waiting,
+        guard: () => {
+          guard();
+          if (review !== this.dependencyReview || process.env.DOVETAIL_DEPS_TEST !== "1" ||
+              review.session() !== session)
+            fail("Dependency review changed", 3);
+          review.verify();
+        },
+      });
     }
     // Both the read and external prompts below can yield to a reconnect.
     // Pin the registration before either prompt, even for an unchanged name.
