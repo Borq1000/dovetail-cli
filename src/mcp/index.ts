@@ -25,6 +25,7 @@ import {
 } from "./errors.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -37,6 +38,7 @@ type Endpoint =
   | { command: string; args?: string[]; env?: string[] }
   | { url: string; oauth?: OAuth; bearerEnv?: string; protocol?: "2026-07-28" };
 type Server = (Endpoint | { browser: BrowserSource }) & {
+  revision?: string;
   disabled?: boolean;
   allowTools?: string[];
   agents?: string[];
@@ -54,6 +56,7 @@ const activeRpc = new AsyncLocalStorage<{
   check: () => void;
 }>();
 type Link = {
+  connecting?: Client;
   generation?: string;
   remote?: Remote;
   browser?: BrowserProbe;
@@ -129,7 +132,11 @@ const allowed = (obj: object, keys: string[]) =>
   Object.keys(obj).every((k) => keys.includes(k));
 function validate(s: Server) {
   assert(s && typeof s === "object");
-  const keys = ["disabled", "allowTools", "agents"];
+  const keys = ["disabled", "allowTools", "agents", "revision"];
+  assert(
+    s.revision === undefined ||
+      (typeof s.revision === "string" && /^[0-9a-f-]{36}$/.test(s.revision)),
+  );
   assert(
     !Array.isArray(s) &&
       (s.disabled === undefined || typeof s.disabled === "boolean"),
@@ -241,16 +248,16 @@ async function transport(
       },
     });
   }
-  const { StdioClientTransport } =
-    await import("@modelcontextprotocol/sdk/client/stdio.js");
-  return new StdioClientTransport({
-    command: s.command,
-    args: s.args,
-    cwd: home,
-    stderr: "ignore",
-    maxBufferSize: 2 ** 20,
-    env: Object.fromEntries((s.env ?? []).map((k) => [k, env(k)])),
-  });
+  const { ManagedStdio } = await import("./stdio.js");
+  return new ManagedStdio(
+    {
+      command: s.command,
+      args: s.args,
+      cwd: home,
+      env: Object.fromEntries((s.env ?? []).map((k) => [k, env(k)])),
+    },
+    check,
+  );
 }
 
 // Restrict schemas before passing external data to the JSON Schema compiler.
@@ -677,7 +684,7 @@ export class Mcp implements Extension {
     this.links.delete(id);
     link?.browser?.close();
     if (link?.profile) await link.profile.close();
-    await link?.remote?.client.close();
+    await (link?.remote?.client ?? link?.connecting)?.close();
   }
   private async openProfile(id: string, server: Server, signal: AbortSignal) {
     const source = JSON.stringify(server);
@@ -824,6 +831,10 @@ export class Mcp implements Extension {
         if (action === "remove") delete map[id];
         else map[id].disabled = action === "disable";
       }
+      // Another session may miss the disabled state between two reads.
+      // A fresh revision invalidates this registration only, even after
+      // re-enabling or removing and re-adding identical settings.
+      if (action !== "remove") map[id].revision = randomUUID();
       await this.disconnect(id);
       signal.throwIfAborted();
       this.scope.guard?.();
@@ -1156,7 +1167,7 @@ export class Mcp implements Extension {
                   " on each inspection. Page scripts run in the browser. No dev-server process."
               : " External network destination") +
           "\n" +
-          clean(source, secrets),
+          clean(JSON.stringify({ ...server, revision: undefined }), secrets),
       ),
       "MCP permission denied",
     );
@@ -1236,6 +1247,9 @@ export class Mcp implements Extension {
           authorization,
         );
         check();
+        // A disconnect before schema consent must still close the process.
+        // Do not publish a remote (or its resource APIs) until approved.
+        pending.connecting = client;
         await client.connect(channel, limit(signal));
       }
       const tools = await discover(id, remote, signal, server);

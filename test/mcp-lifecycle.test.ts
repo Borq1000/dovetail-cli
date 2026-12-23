@@ -1,0 +1,283 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Broker } from "../src/broker.js";
+import { Config } from "../src/config.js";
+import { Mcp } from "../src/mcp/index.js";
+import { Store } from "../src/store/index.js";
+
+// Each descendant has independent stdio and can survive the server losing stdin.
+// Bound every fixture's lifetime even if a regression leaves a process behind.
+function server() {
+  const fs = require("node:fs");
+  const [name, level = "0"] = process.argv.slice(2);
+  const file = name + "-" + level;
+  fs.writeFileSync(file, String(process.pid));
+  setTimeout(() => process.exit(), 45000);
+  setInterval(() => {
+    if (!fs.existsSync(file)) process.exit();
+  }, 250);
+  if (level !== "2")
+    require("node:child_process").spawn(
+      process.execPath,
+      [__filename, name, String(+level + 1)],
+      {
+        windowsHide: true,
+        detached: process.platform === "win32",
+        stdio: "ignore",
+      },
+    );
+  if (level !== "0") return;
+  process.stdin.on("end", () => process.exit());
+  require("node:readline")
+    .createInterface({ input: process.stdin })
+    .on("line", (line: string) => {
+      const { method, params, id } = JSON.parse(line);
+      if (id === undefined) return;
+      if (method === "tools/call" && params.arguments.wait) {
+        if (fs.existsSync(name + "-invalid")) {
+          process.stdout.write("INVALID FRAME\n");
+          return;
+        }
+        fs.writeFileSync(name + "-started", "1");
+        return;
+      }
+      const result =
+        method === "initialize"
+          ? {
+              protocolVersion: params.protocolVersion,
+              serverInfo: { name, version: "1" },
+              capabilities: { tools: {} },
+            }
+          : method === "tools/list"
+            ? {
+                tools: ["echo", "hidden"].map((tool) => ({
+                  name: tool,
+                  description: name,
+                  inputSchema: {
+                    type: "object",
+                    properties: { wait: { type: "boolean" } },
+                  },
+                })),
+              }
+            : { content: [{ type: "text", text: name }] };
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    });
+}
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    // Container PID 1 can delay reaping descendants after a group kill.
+    if (process.platform === "linux")
+      return !/^State:\s+Z/m.test(
+        readFileSync("/proc/" + pid + "/status", "utf8"),
+      );
+    return true;
+  } catch (error) {
+    if (
+      ["ESRCH", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")
+    )
+      return false;
+    throw error;
+  }
+}
+async function until(predicate: () => boolean, message: string) {
+  const end = Date.now() + 10000;
+  while (!predicate()) {
+    if (Date.now() > end) assert.fail(message);
+    await sleep(30);
+  }
+}
+const stopped = (pids: number[]) =>
+  until(() => !pids.some(alive), "MCP process tree is still running");
+const signal = () => AbortSignal.timeout(20000);
+function fixture(t: TestContext, approve = async (_question: string) => true) {
+  const home = mkdtempSync(join(tmpdir(), "dt-stdio-"));
+  const script = join(home, "fixture.cjs");
+  writeFileSync(script, "(" + server.toString() + ")()");
+  const config = (id: string) => ({
+    command: process.execPath,
+    args: [script, id],
+    disabled: false,
+    allowTools: ["echo"],
+  });
+  writeFileSync(
+    join(home, "mcp.json"),
+    JSON.stringify({
+      version: 1,
+      servers: { lab: config("lab"), "lab-2": config("lab-2") },
+    }),
+  );
+  const mcp = new Mcp(home, approve);
+  t.after(async () => {
+    await mcp.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const cmd = (text: string) => mcp.command(text, signal());
+  const invoke = (id: string, wait = false) =>
+    mcp.call(
+      {
+        name: "mcp_" + id + "__echo",
+        id: "c",
+        arguments: { wait },
+      },
+      signal(),
+    );
+  const tree = async (id: string) => {
+    const files = [0, 1, 2].map((n) => join(home, id + "-" + n));
+    await until(
+      () =>
+        files.every(
+          (file) => existsSync(file) && Number(readFileSync(file, "utf8")) > 0,
+        ),
+      "fixture did not start",
+    );
+    const pids = files.map((file) => Number(readFileSync(file, "utf8")));
+    assert(pids.every(alive));
+    return pids;
+  };
+  return { mcp, home, cmd, invoke, tree };
+}
+
+test("F111 F109 two namespaces, filtered schemas and targeted disconnect during a call", async (t) => {
+  const { cmd, home, invoke, tree } = fixture(t);
+  await cmd("connect lab");
+  await cmd("connect lab-2");
+  const first = await tree("lab"),
+    second = await tree("lab-2");
+  const schema = (id: string) => ({
+    name: "mcp_" + id + "__echo",
+    description: "Untrusted MCP: " + id,
+    parameters: { type: "object", properties: { wait: { type: "boolean" } } },
+  });
+  assert.deepEqual(JSON.parse(await cmd("tools")), [
+    schema("lab"),
+    schema("lab-2"),
+  ]);
+  for (const id of ["lab", "lab-2"]) {
+    assert.deepEqual(JSON.parse(await cmd("tools " + id)), [schema(id)]);
+    assert.deepEqual(JSON.parse(await invoke(id)), [id]);
+  }
+  const pending = assert.rejects(invoke("lab", true), /Reconcile/);
+  await until(
+    () => existsSync(join(home, "lab-started")),
+    "request not dispatched",
+  );
+  await cmd("disconnect lab");
+  await pending;
+  await stopped(first);
+  assert(second.every(alive));
+  assert.equal(await cmd("tools lab"), "[]");
+  assert.deepEqual(JSON.parse(await cmd("tools")), [schema("lab-2")]);
+  await assert.rejects(invoke("lab"), /unavailable/);
+  assert.deepEqual(JSON.parse(await invoke("lab-2")), ["lab-2"]);
+  await cmd("disconnect lab-2");
+  await stopped(second);
+});
+
+test("F107 another session disables and re-enables stdio between observations", async (t) => {
+  const approvals: string[] = [];
+  const { mcp, home, cmd, invoke, tree } = fixture(t, async (question) => {
+    approvals.push(question);
+    return true;
+  });
+  await cmd("connect lab");
+  const first = await tree("lab");
+  const config = new Config(home, home);
+  config.trust(true);
+  const db = new Store(home, ":memory:");
+  t.after(() => db.close());
+  const broker = new Broker(
+    config,
+    db,
+    db.create("main").id,
+    async () => true,
+    "workspace",
+  );
+  broker.extension = mcp;
+  const old = broker
+    .registry("build", false)
+    .find(({ tool }) => tool.name === "mcp_lab__echo");
+  assert(old);
+  const other = new Mcp(home, async () => assert.fail("unexpected approval"));
+  await other.command("disable lab", signal());
+  const restarted = new Mcp(home, async () =>
+    assert.fail("unexpected approval"),
+  );
+  await assert.rejects(restarted.command("connect lab", signal()), /disabled/);
+  await restarted.command("enable lab", signal());
+  assert.equal(await cmd("tools lab"), "[]");
+  await assert.rejects(invoke("lab"), /changed|unavailable/);
+  await stopped(first);
+  assert.equal(approvals.length, 2);
+  await cmd("connect lab");
+  assert.equal(approvals.length, 4);
+  assert.match(approvals[2], /UNISOLATED/);
+  assert.match(approvals[3], /Enable untrusted/);
+  await assert.rejects(
+    old.handle(
+      { id: "c", name: old.tool.name, arguments: {} },
+      signal(),
+      () => {},
+    ),
+    /registration changed/,
+  );
+  assert.deepEqual(JSON.parse(await invoke("lab")), ["lab"]);
+});
+
+test("F107 idle stdio tree stops on external disable without another command", async (t) => {
+  const { home, cmd, tree, invoke } = fixture(t);
+  await cmd("connect lab");
+  await cmd("connect lab-2");
+  const first = await tree("lab");
+  await new Mcp(home, async () => false).command("disable lab", signal());
+  await stopped(first);
+  assert.equal(await cmd("tools lab"), "[]");
+  assert.deepEqual(JSON.parse(await invoke("lab-2")), ["lab-2"]);
+});
+
+test("F109 invalid stdio frame closes a still-running server and its descendants", async (t) => {
+  const { home, cmd, tree, invoke } = fixture(t);
+  await cmd("connect lab");
+  const first = await tree("lab");
+  writeFileSync(join(home, "lab-invalid"), "1");
+  const pending = assert.rejects(invoke("lab", true), /Reconcile/);
+  await stopped(first);
+  await pending;
+  assert.equal(await cmd("tools"), "[]");
+});
+
+test("F109 disconnect closes the stdio tree while schema consent is pending", async (t) => {
+  let release!: (allowed: boolean) => void;
+  const consent = new Promise<boolean>((resolve) => {
+    release = resolve;
+  });
+  let asking = false;
+  const { cmd, tree } = fixture(t, async (question) => {
+    if (!question.includes("Enable untrusted")) return true;
+    asking = true;
+    return consent;
+  });
+  const pending = assert.rejects(cmd("connect lab"));
+  try {
+    await until(() => asking, "no schema prompt");
+    const first = await tree("lab");
+    assert.equal(await cmd("tools lab"), "[]");
+    await cmd("disconnect lab");
+    await stopped(first);
+  } finally {
+    release(true);
+    await pending;
+  }
+  assert.equal(await cmd("tools"), "[]");
+});
