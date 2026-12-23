@@ -1,3 +1,7 @@
+import { atomic, hash } from "../config.js";
+import { redact } from "../security/path.js";
+import { BrowserProbe, browserTools, localOrigin } from "./browser.js";
+import { modernRequest } from "./http.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -6,15 +10,69 @@ import type { Extension } from "../broker.js";
 import type { Call } from "../providers/index.js";
 import type { Tool } from "../core/index.js";
 
-type Server =
+type Endpoint =
   | { command: string; args?: string[]; env?: string[] }
-  | { url: string; bearerEnv?: string };
-type Link = {
+  | { url: string; bearerEnv?: string; protocol?: "2026-07-28" };
+type Server = (Endpoint | { browser: string }) & {
+  disabled?: boolean;
+  allowTools?: string[];
+  agents?: string[];
+};
+type Remote = {
   client: Client;
+  modern?: { url: string; authorization?: string };
+  check: () => void;
+};
+type Link = {
+  remote?: Remote;
+  browser?: BrowserProbe;
   tools: Tool[];
   source: string;
   secrets: string[];
 };
+type Scope = {
+  project?: string;
+  agent?: string;
+  servers?: string[];
+  guard?: () => void;
+  reviewResults?: boolean;
+};
+const browserMethods = new Set([
+  "take_screenshot",
+  "evaluate_script",
+  "navigate_page",
+  "new_page",
+  "take_snapshot",
+  "browser_navigate",
+  "browser_evaluate",
+  "browser_take_screenshot",
+]);
+function isolatedChrome(s: Server) {
+  if (
+    !("command" in s) ||
+    !s.args?.[0] ||
+    !/(^|[\\/])chrome-devtools-mcp[.]js$/i.test(s.args[0])
+  )
+    return false;
+  const supported = [
+    "--headless",
+    "--isolated",
+    "--no-usage-statistics",
+    "--no-performance-crux",
+    "--chrome-arg=--disable-background-networking",
+    "--chrome-arg=--disable-sync",
+    "--chrome-arg=--no-first-run",
+  ];
+  assert(
+    s.command === process.execPath &&
+      isAbsolute(s.args[0]) &&
+      !s.env?.length &&
+      supported.slice(0, 4).every((flag) => s.args!.includes(flag)) &&
+      s.args.slice(1).every((flag) => supported.includes(flag)),
+    "Chrome browser requires isolated headless profile, no remote debugging endpoints",
+  );
+  return true;
+}
 function clean(text: string, secrets: string[]) {
   for (const value of secrets)
     text = text
@@ -36,9 +94,28 @@ const allowed = (obj: object, keys: string[]) =>
   Object.keys(obj).every((k) => keys.includes(k));
 function validate(s: Server) {
   assert(s && typeof s === "object");
+  const keys = ["disabled", "allowTools", "agents"];
+  assert(
+    !Array.isArray(s) &&
+      (s.disabled === undefined || typeof s.disabled === "boolean"),
+  );
+  for (const value of [s.allowTools, s.agents])
+    assert(
+      value === undefined ||
+        (Array.isArray(value) &&
+          value.every(
+            (v) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(v),
+          )),
+    );
+  if ("browser" in s) {
+    assert(allowed(s, [...keys, "browser"]) && typeof s.browser === "string");
+    localOrigin(s.browser);
+    return;
+  }
   if ("url" in s) {
     assert(
-      allowed(s, ["url", "bearerEnv"]) &&
+      allowed(s, [...keys, "url", "bearerEnv", "protocol"]) &&
+        (s.protocol === undefined || s.protocol === "2026-07-28") &&
         typeof s.url === "string" &&
         (!s.bearerEnv || envName(s.bearerEnv)),
     );
@@ -55,7 +132,7 @@ function validate(s: Server) {
     );
   } else {
     assert(
-      allowed(s, ["command", "args", "env"]) &&
+      allowed(s, [...keys, "command", "args", "env"]) &&
         typeof s.command === "string" &&
         isAbsolute(s.command) &&
         !/[.](cmd|bat)$/i.test(s.command),
@@ -65,9 +142,20 @@ function validate(s: Server) {
         (Array.isArray(s.args) && s.args.every((a) => typeof a === "string")),
     );
     assert(!s.env || (Array.isArray(s.env) && s.env.every(envName)));
+    if (
+      [s.command, ...(s.args ?? [])].some((a) =>
+        /chrome-devtools-mcp|playwright-mcp|@playwright\/mcp|--autoConnect|--browserUrl|--wsEndpoint|--user-data-dir/i.test(
+          a,
+        ),
+      )
+    )
+      assert(
+        isolatedChrome(s),
+        "Browser endpoints require isolated local mode",
+      );
   }
 }
-async function transport(s: Server, home: string) {
+async function transport(s: Endpoint, home: string, check: () => void) {
   if ("url" in s) {
     const { StreamableHTTPClientTransport } =
       await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
@@ -85,6 +173,7 @@ async function transport(s: Server, home: string) {
             url.href,
           "MCP destination changed",
         );
+        check();
         return fetch(input, { ...init, redirect: "error" });
       },
       reconnectionOptions: {
@@ -149,7 +238,40 @@ const limit = (signal: AbortSignal) => ({
   timeout: 15000,
   maxTotalTimeout: 15000,
 });
-async function discover(id: string, client: Client, signal: AbortSignal) {
+async function rpc<T>(
+  remote: Remote,
+  method: string,
+  params: Record<string, unknown>,
+  schema: { parse(value: unknown): T },
+  signal: AbortSignal,
+): Promise<T> {
+  signal.throwIfAborted();
+  remote.check();
+  if (remote.modern)
+    return schema.parse(
+      await modernRequest(
+        remote.modern.url,
+        method,
+        params,
+        signal,
+        remote.modern.authorization,
+      ),
+    );
+  return remote.client.request(
+    { method, params },
+    schema as never,
+    limit(signal),
+  ) as Promise<T>;
+}
+async function discover(
+  id: string,
+  remote: Remote,
+  signal: AbortSignal,
+  server: Server,
+) {
+  if (!remote.modern && !remote.client.getServerCapabilities()?.tools)
+    return [];
+  const chrome = isolatedChrome(server);
   const { ListToolsResultSchema } =
     await import("@modelcontextprotocol/sdk/types.js");
   const tools: Tool[] = [];
@@ -159,12 +281,23 @@ async function discover(id: string, client: Client, signal: AbortSignal) {
   let page = 0;
   do {
     assert(++page <= 8, "MCP catalogue too large");
-    const result = await client.request(
-      { method: "tools/list", params: { cursor } },
+    const result = await rpc(
+      remote,
+      "tools/list",
+      { cursor },
       ListToolsResultSchema,
-      limit(signal),
+      signal,
     );
     for (const t of result.tools) {
+      if (!chrome && browserMethods.has(t.name))
+        throw Error(
+          "Browser MCP is restricted. Configure a local browser origin instead.",
+        );
+      if (
+        (chrome && t.name !== "list_pages") ||
+        (server.allowTools && !server.allowTools.includes(t.name))
+      )
+        continue;
       const name = prefix + t.name;
       assert(
         /^[a-zA-Z0-9_-]{1,64}$/.test(name) &&
@@ -194,21 +327,123 @@ async function discover(id: string, client: Client, signal: AbortSignal) {
   return tools;
 }
 
+function secretsFor(server: Server) {
+  return (
+    "command" in server
+      ? (server.env ?? [])
+      : "bearerEnv" in server && server.bearerEnv
+        ? [server.bearerEnv]
+        : []
+  ).map(env);
+}
+function present(value: unknown, secrets: string[]) {
+  const shown = JSON.stringify(value, (key, v) => {
+    if (
+      /cookie|password|token|secret|authorization|credential|api[-_]?key|session[-_]?id|headers|_meta|blob/i.test(
+        key,
+      )
+    )
+      return "[redacted]";
+    return typeof v === "string"
+      ? redact(clean(v, secrets))
+          .replace(
+            /\b(?:Cookie|Set-Cookie|Authorization|Proxy-Authorization|X-API-Key)\s*:[^\r\n]*/gi,
+            "[redacted]",
+          )
+          .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/g, "$1[redacted]")
+      : v;
+  });
+  if (shown.length > 16000)
+    return JSON.stringify({ truncated: true, preview: shown.slice(0, 15500) });
+  return shown;
+}
+function checkArguments(value: unknown, depth = 0) {
+  assert(depth < 12, "MCP arguments too deep");
+  if (value && typeof value === "object")
+    for (const [k, v] of Object.entries(value)) {
+      assert(
+        !/^(?:file[_-]?path|output[_-]?(?:path|file)|cookie[s]?|password|authorization|access[_-]?token|refresh[_-]?token|headers)$/i.test(
+          k,
+        ),
+        "MCP arguments include a protected path or credential field",
+      );
+      checkArguments(v, depth + 1);
+    }
+}
+function toolResult(
+  result: {
+    content: unknown[];
+    structuredContent?: unknown;
+    isError?: boolean;
+  },
+  secrets: string[],
+) {
+  assert(!result.isError, "MCP invocation failed");
+  const blocks = result.content.map((v: any) => {
+    if (v.type === "text") return v.text;
+    if (v.type === "image" || v.type === "audio") {
+      assert(
+        typeof v.data === "string" && v.data.length < 2 ** 21,
+        "MCP media too large",
+      );
+      return {
+        type: v.type,
+        mimeType: v.mimeType,
+        bytes: Buffer.byteLength(v.data, "base64"),
+        sha256: hash(v.data),
+        binaryWithheld: true,
+      };
+    }
+    if (v.type === "resource")
+      return {
+        type: "resource",
+        uri: v.resource?.uri,
+        mimeType: v.resource?.mimeType,
+        text: v.resource?.text,
+      };
+    if (v.type === "resource_link")
+      return { type: v.type, uri: v.uri, name: v.name };
+    return { type: "unsupported" };
+  });
+  return present(
+    result.structuredContent === undefined
+      ? blocks
+      : { content: blocks, structuredContent: result.structuredContent },
+    secrets,
+  );
+}
+
 export class Mcp implements Extension {
   private links = new Map<string, Link>();
+  private denied = new Set<string>();
   constructor(
     private home: string,
     private approve: (detail: string) => Promise<boolean>,
+    private scope: Scope = {},
   ) {}
   get tools() {
-    return [...this.links.values()].flatMap((link) => link.tools);
+    this.scope.guard?.();
+    const active = this.servers();
+    return [...this.links].flatMap(([id, link]) =>
+      JSON.stringify(active[id]) === link.source ? link.tools : [],
+    );
   }
-  private servers(): Record<string, Server> {
-    const path = join(this.home, "mcp.json");
+  private path(project = false) {
+    if (project) assert(this.scope.project, "A project is required");
+    return join(
+      this.home,
+      project ? "mcp-" + hash(this.scope.project!) + ".json" : "mcp.json",
+    );
+  }
+  private load(project = false): Record<string, Server> {
+    const path = this.path(project);
     if (!existsSync(path)) return {};
     const data = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
     assert(
-      data.version === 1 && data.servers && typeof data.servers === "object",
+      data.version === 1 &&
+        data.servers &&
+        typeof data.servers === "object" &&
+        !Array.isArray(data.servers),
     );
     for (const [id, s] of Object.entries<Server>(data.servers)) {
       assert(/^[a-zA-Z0-9-]{1,20}$/.test(id));
@@ -216,71 +451,313 @@ export class Mcp implements Extension {
     }
     return data.servers;
   }
+  private servers() {
+    return { ...this.load(), ...(this.scope.project ? this.load(true) : {}) };
+  }
+  private check(id: string, source: string, signal?: AbortSignal) {
+    this.scope.guard?.();
+    signal?.throwIfAborted();
+    const server = this.servers()[id];
+    assert(
+      JSON.stringify(server) === source,
+      "MCP changed, reconnect to review capabilities",
+    );
+    assert(!server.disabled, "MCP disabled");
+    assert(
+      !server.agents || server.agents.includes(this.scope.agent ?? "main"),
+      "MCP unavailable to this agent",
+    );
+    assert(
+      !this.scope.servers || this.scope.servers.includes(id),
+      "MCP outside agent scope",
+    );
+    assert(!this.denied.has(id), "MCP logged out");
+  }
   private async disconnect(id: string) {
     const link = this.links.get(id);
     this.links.delete(id);
-    await link?.client.close();
+    link?.browser?.close();
+    await link?.remote?.client.close();
   }
   async close() {
     await Promise.all([...this.links.keys()].map((id) => this.disconnect(id)));
   }
   async command(args: string, signal: AbortSignal) {
-    const [action, id, ...rest] = args.trim().split(/\s+/);
-    if (action === "disconnect") {
+    const project = /^--project\s+/.test(args.trim());
+    const command = args.trim().replace(/^--project\s+/, "");
+    const [action, id, ...rest] = command.split(/\s+/);
+    const input = command.replace(/^\S+\s+\S+\s*/, "");
+    if (action === "disconnect" || action === "logout") {
+      assert(
+        id &&
+          !rest.length &&
+          (this.links.has(id) || Object.hasOwn(this.servers(), id)),
+        "Unknown MCP server",
+      );
+      if (action === "logout") this.denied.add(id);
       await this.disconnect(id);
-      return "Disconnected " + id;
+      return action === "logout"
+        ? "Local access revoked for " +
+            id +
+            ". Revoke external credentials at issuer."
+        : "Disconnected " + id;
     }
-    if (action === "tools") return JSON.stringify(this.tools);
-    const servers = this.servers();
-    if (!action || action === "list")
-      return JSON.stringify({
-        registered: servers,
-        connected: [...this.links.keys()],
-      });
+    this.scope.guard?.();
+    signal.throwIfAborted();
+    if (["add", "edit", "enable", "disable", "remove"].includes(action)) {
+      assert(/^[a-zA-Z0-9-]{1,20}$/.test(id ?? ""), "Invalid MCP server ID");
+      const map = this.load(project);
+      const original = JSON.stringify(map);
+      assert(
+        action === "add" ? !Object.hasOwn(map, id) : Object.hasOwn(map, id),
+        "MCP registration conflict or unknown ID",
+      );
+      if (action === "add" || action === "edit") {
+        const item = JSON.parse(input);
+        validate(item);
+        map[id] = item;
+      } else {
+        assert(!rest.length);
+        if (action === "remove") delete map[id];
+        else map[id].disabled = action === "disable";
+      }
+      await this.disconnect(id);
+      signal.throwIfAborted();
+      this.scope.guard?.();
+      assert(
+        JSON.stringify(this.load(project)) === original,
+        "Config changed, retry",
+      );
+      atomic(this.path(project), { version: 1, servers: map });
+      return (
+        "MCP " + action + " " + id + " • " + (project ? "project" : "global")
+      );
+    }
+    const servers = project ? this.load(true) : this.servers();
+    if (id) assert(Object.hasOwn(servers, id), "Unknown MCP server");
+    if (action === "tools")
+      return JSON.stringify(
+        id
+          ? this.tools.filter((t) => t.name.startsWith("mcp_" + id + "__"))
+          : this.tools,
+      );
+    if (!action || ["list", "status", "doctor"].includes(action)) {
+      return JSON.stringify(
+        Object.entries(servers)
+          .filter(([name]) => !id || id === name)
+          .map(([name, s]) => {
+            const link = this.links.get(name);
+            return {
+              id: name,
+              kind: "url" in s ? "http" : "browser" in s ? "browser" : "stdio",
+              status: s.disabled
+                ? "disabled"
+                : this.denied.has(name)
+                  ? "logged out"
+                  : !link
+                    ? "disconnected"
+                    : link.source === JSON.stringify(s)
+                      ? "connected"
+                      : "reconnect required",
+              tools: link?.tools.length ?? 0,
+              allowTools: s.allowTools,
+              agents: s.agents,
+              scope:
+                this.scope.project && Object.hasOwn(this.load(true), name)
+                  ? "project"
+                  : "global",
+              ...(action === "doctor"
+                ? {
+                    diagnosis:
+                      "command" in s && !existsSync(s.command)
+                        ? "Executable missing"
+                        : (() => {
+                            try {
+                              secretsFor(s);
+                              return "config valid";
+                            } catch {
+                              return "missing credential";
+                            }
+                          })(),
+                  }
+                : {}),
+            };
+          }),
+      );
+    }
+    assert(id, "Expected server ID");
+    const server = servers[id],
+      source = JSON.stringify(server);
+    if (action === "auth") {
+      assert(
+        "url" in server && server.bearerEnv,
+        "Use bearerEnv for static bearer authentication",
+      );
+      secretsFor(server);
+      this.denied.delete(id);
+    }
+    this.check(id, source, signal);
+    if (
+      ["resources", "prompts", "read", "prompt", "screenshot"].includes(action)
+    ) {
+      const link = this.links.get(id);
+      assert(link && source === link.source, "Connect first");
+      if (action === "screenshot") {
+        assert(
+          link.browser && rest.length === 1,
+          "Expected local browser screenshot ID",
+        );
+        assert(
+          await this.approve(
+            "Export local screenshot into Dovetail home. Page may contain private data.",
+          ),
+          "MCP export denied",
+        );
+        this.check(id, source, signal);
+        return link.browser.export(this.home, rest[0]);
+      }
+      const remote = link.remote;
+      assert(remote, "No remote catalogue");
+      assert(
+        await this.approve(
+          "MCP " +
+            id +
+            " " +
+            action +
+            " " +
+            rest.join(" ") +
+            " • untrusted data for local review only",
+        ),
+        "MCP permission denied",
+      );
+      const api = await import("@modelcontextprotocol/sdk/types.js");
+      this.check(id, source, signal);
+      let value: unknown;
+      if (action === "read") {
+        assert(rest.length === 1, "Expected resource URI");
+        value = await rpc(
+          remote,
+          "resources/read",
+          { uri: rest[0] },
+          api.ReadResourceResultSchema,
+          signal,
+        );
+      } else if (action === "prompt") {
+        assert(rest[0], "Expected prompt name");
+        const fields = JSON.parse(rest.slice(1).join(" ") || "{}");
+        assert(
+          fields &&
+            typeof fields === "object" &&
+            !Array.isArray(fields) &&
+            Object.values(fields).every((x) => typeof x === "string"),
+        );
+        value = await rpc(
+          remote,
+          "prompts/get",
+          { name: rest[0], arguments: fields },
+          api.GetPromptResultSchema,
+          signal,
+        );
+      } else {
+        assert(rest.length <= 1);
+        const params = { cursor: rest[0] };
+        value =
+          action === "prompts"
+            ? await rpc(
+                remote,
+                "prompts/list",
+                params,
+                api.ListPromptsResultSchema,
+                signal,
+              )
+            : await rpc(
+                remote,
+                "resources/list",
+                params,
+                api.ListResourcesResultSchema,
+                signal,
+              );
+      }
+      this.check(id, source, signal);
+      return present(value, link.secrets);
+    }
     assert(
-      ["connect", "reconnect"].includes(action) &&
-        Object.hasOwn(servers, id) &&
+      ["connect", "auth", "reconnect", "restart"].includes(action) &&
         !rest.length,
-      "/mcp list | tools | connect ID | reconnect ID | disconnect ID",
+      "/mcp list | tools | add | edit | enable | disable | remove | connect | reconnect | restart | disconnect | doctor | status | resources | read | prompts | prompt | auth | logout",
     );
-    const server = servers[id];
-    const source = JSON.stringify(server);
     await this.disconnect(id);
+    const secrets = secretsFor(server);
+    const check = () => {
+      this.check(id, source, signal);
+      assert(
+        JSON.stringify(secretsFor(server)) === JSON.stringify(secrets),
+        "MCP credential changed",
+      );
+    };
     assert(
       await this.approve(
         "MCP " +
           id +
           ("command" in server
-            ? " UNISOLATED process, user files and network, working directory " +
+            ? " UNISOLATED trusted process, user files and network, working directory " +
               this.home
-            : " external network destination") +
+            : "browser" in server
+              ? " Local Chromium, fresh profile. Synthetic GET relay only. Not an OS network sandbox."
+              : " External network destination") +
           "\n" +
-          source,
+          clean(source, secrets),
       ),
       "MCP permission denied",
     );
-    signal.throwIfAborted();
+    check();
+    if ("browser" in server) {
+      const tools = browserTools("mcp_" + id + "__").filter(
+        (t) => !server.allowTools || server.allowTools.includes("inspect"),
+      );
+      assert(
+        await this.approve(
+          "Expose local measurement tools to model " + JSON.stringify(tools),
+        ),
+        "MCP tools denied",
+      );
+      check();
+      this.links.set(id, {
+        browser: new BrowserProbe(server.browser, () => this.check(id, source)),
+        tools,
+        source,
+        secrets,
+      });
+      return tools.map((t) => t.name).join("\n");
+    }
     const { Client } =
       await import("@modelcontextprotocol/sdk/client/index.js");
     const client = new Client(
       { name: "dovetail-code", version: "1" },
       { capabilities: {} },
     );
-    const secrets = (
-      "command" in server
-        ? (server.env ?? [])
-        : server.bearerEnv
-          ? [server.bearerEnv]
-          : []
-    ).map(env);
+    const remote: Remote = { client, check };
     let closed = false;
     client.onclose = () => {
       closed = true;
-      if (this.links.get(id)?.client === client) this.links.delete(id);
+      if (this.links.get(id)?.remote?.client === client) this.links.delete(id);
     };
     try {
-      await client.connect(await transport(server, this.home), limit(signal));
-      const tools = await discover(id, client, signal);
+      if ("url" in server && server.protocol === "2026-07-28")
+        remote.modern = {
+          url: server.url,
+          authorization: server.bearerEnv
+            ? "Bearer " + env(server.bearerEnv)
+            : undefined,
+        };
+      else {
+        const channel = await transport(server, this.home, () =>
+          remote.check(),
+        );
+        check();
+        await client.connect(channel, limit(signal));
+      }
+      const tools = await discover(id, remote, signal, server);
       const encoded = JSON.stringify(tools);
       assert(
         encoded === clean(encoded, secrets),
@@ -291,63 +768,105 @@ export class Mcp implements Extension {
           "Enable untrusted MCP tools (schemas sent to model, calls may have external effects) " +
             id +
             "\n" +
-            JSON.stringify(tools),
+            encoded,
         ),
         "MCP tools denied",
       );
-      signal.throwIfAborted();
+      check();
       assert(!closed, "MCP server disconnected");
-      this.links.set(id, { client, tools, source, secrets });
+      remote.check = () => {
+        this.scope.guard?.();
+        assert(this.links.get(id)?.remote === remote, "MCP disconnected");
+        assert(
+          JSON.stringify(this.servers()[id]) === source,
+          "MCP changed, reconnect",
+        );
+        assert(
+          JSON.stringify(secretsFor(server)) === JSON.stringify(secrets),
+          "MCP credential changed",
+        );
+      };
+      this.links.set(id, { remote, tools, source, secrets });
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
     } catch (e) {
       await client.close();
-      throw new Error(clean(String(e), secrets));
+      if (
+        e instanceof Error &&
+        /^(?:MCP tools denied|MCP catalogue contains credentials|Browser MCP is restricted|MCP changed|MCP disabled|Unsupported MCP schema|Oversized MCP schema|MCP catalogue too large|Invalid MCP tool ID)/.test(
+          e.message,
+        )
+      )
+        throw Error(e.message.split(".")[0]);
+      throw Error(
+        "MCP connection failed. Check credentials, endpoint and protocol with /mcp doctor.",
+      );
     }
   }
   async call(call: Call, signal: AbortSignal) {
     const id = call.name.slice(4).split("__")[0];
-    const link = this.links.get(id);
-    const tool = link?.tools.find((t) => t.name === call.name);
+    const link = this.links.get(id),
+      tool = link?.tools.find((t) => t.name === call.name);
     assert(link && tool, "MCP tool unavailable");
+    checkArguments(call.arguments);
     signal.throwIfAborted();
+    assert(
+      new Ajv({ strict: false, ownProperties: true }).validate(
+        tool.parameters,
+        call.arguments,
+      ),
+      "Invalid MCP arguments",
+    );
     try {
-      if (
-        JSON.stringify(this.servers()[id]) !== link.source ||
-        JSON.stringify(await discover(id, link.client, signal)) !==
-          JSON.stringify(link.tools)
-      ) {
-        throw Error("MCP changed, reconnect to review capabilities");
+      const guard = () => this.check(id, link.source, signal);
+      guard();
+      if (link.browser) {
+        const response = await link.browser.inspect(
+          call.arguments as unknown as Parameters<BrowserProbe["inspect"]>[0],
+          signal,
+        );
+        guard();
+        return response;
       }
-      assert(
-        new Ajv({ strict: false, ownProperties: true }).validate(
-          tool.parameters,
-          call.arguments,
-        ),
-        "Invalid MCP arguments",
-      );
-      signal.throwIfAborted();
-      const result = await link.client.callTool(
-        { name: call.name.slice(id.length + 6), arguments: call.arguments },
-        undefined,
-        limit(signal),
-      );
-      assert(!result.isError, "MCP invocation failed");
-      assert(Array.isArray(result.content), "Invalid MCP content");
-      let text = JSON.stringify(
-        result.content.filter((c) => c.type === "text").map((c) => c.text),
-      );
+      const remote = link.remote!;
       const server: Server = JSON.parse(link.source);
-      const names =
-        "command" in server
-          ? (server.env ?? [])
-          : server.bearerEnv
-            ? [server.bearerEnv]
-            : [];
-      for (const k of names) text = text.replaceAll(env(k), "[secret]");
-      return clean(text, link.secrets).slice(0, 16000);
+      assert(
+        JSON.stringify(await discover(id, remote, signal, server)) ===
+          JSON.stringify(link.tools),
+        "MCP changed, reconnect to review capabilities",
+      );
+      const api = await import("@modelcontextprotocol/sdk/types.js");
+      guard();
+      const result = await rpc(
+        remote,
+        "tools/call",
+        { name: call.name.slice(id.length + 6), arguments: call.arguments },
+        api.CallToolResultSchema,
+        signal,
+      );
+      guard();
+      const text = isolatedChrome(server)
+        ? JSON.stringify([
+            JSON.stringify(result.content).includes("about:blank")
+              ? "about:blank"
+              : "Nonblank page withheld",
+          ])
+        : toolResult(result, link.secrets);
+      if (
+        this.scope.reviewResults &&
+        !(await this.approve(
+          "Release untrusted MCP result to model and local history?\n" + text,
+        ))
+      )
+        return "MCP effect performed. Result withheld by user. Do not retry.";
+      guard();
+      return text;
     } catch (e) {
       await this.disconnect(id);
-      throw new Error(clean(String(e), link.secrets));
+      if (e instanceof Error && /^MCP changed/.test(e.message))
+        throw Error("MCP changed, reconnect");
+      throw Error(
+        "MCP operation failed or cancelled. Reconcile possible effects before retrying.",
+      );
     }
   }
 }

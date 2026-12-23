@@ -1274,15 +1274,18 @@ export async function interactive(o: Options) {
         break;
       }
       case "mcp": {
-        trusted();
-        writer();
-        if (
-          ["connect", "reconnect"].includes(first) &&
-          (s.mode !== "build" ||
-            ["read-only", "custom"].includes(broker.permission))
-        )
-          fail("MCP connections require /build and ask or workspace", 3);
-        mcp ??= new (await import("./mcp/index.js")).Mcp(home, approve);
+        const action = arg.trim().replace(/^--project\s+/, "").split(/\s+/)[0];
+        const control = ["disconnect", "logout"].includes(action);
+        const guard = () => {
+          trusted();
+          writer();
+          if (s.mode !== "build" || !["ask", "workspace"].includes(broker.permission))
+            fail("MCP access requires /build and ask or workspace", 3);
+        };
+        if (!control) guard();
+        mcp ??= new (await import("./mcp/index.js")).Mcp(home, approve, {
+          project: root, guard, reviewResults: true,
+        });
         broker.extension = mcp;
         show(await mcp.command(arg, signal));
         break;

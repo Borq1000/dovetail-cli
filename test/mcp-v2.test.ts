@@ -1,0 +1,286 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "node:http";
+import { Mcp } from "../src/mcp/index.js";
+
+const signal = () => AbortSignal.timeout(15000);
+async function fixture(t: TestContext, kind = "normal") {
+  const home = mkdtempSync(join(tmpdir(), "dovetail-contract-"));
+  let calls = 0;
+  const methods: string[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== "POST") return res.writeHead(405).end();
+    let body = "";
+    for await (const b of req) body += b;
+    const { method, id, params } = JSON.parse(body);
+    methods.push(method);
+    const respond = (result: unknown) =>
+      res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    if (kind === "modern") {
+      assert.equal(req.headers["mcp-protocol-version"], "2026-07-28");
+      assert.equal(req.headers["mcp-method"], method);
+      assert.equal(
+        params._meta["io.modelcontextprotocol/protocolVersion"],
+        "2026-07-28",
+      );
+      if (method === "tools/call")
+        assert.equal(req.headers["mcp-name"], "observe");
+    }
+    if (id === undefined) return res.writeHead(202).end();
+    if (method === "initialize")
+      return respond({
+        protocolVersion: params.protocolVersion,
+        serverInfo: { name: "fixture", version: "1" },
+        capabilities:
+          kind === "resources" ? { resources: {}, prompts: {} } : { tools: {} },
+      });
+    if (method === "tools/list")
+      return respond({
+        tools: (kind === "browser"
+          ? [
+              "take_screenshot",
+              "evaluate_script",
+              "list_pages",
+              "navigate_page",
+            ]
+          : ["observe"]
+        ).map((name) => ({
+          name,
+          inputSchema: {
+            type: "object",
+            properties: { text: { type: "string" } },
+            required: ["text"],
+          },
+        })),
+      });
+    if (method === "tools/call") {
+      calls++;
+      return respond({
+        content: [
+          { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+          {
+            type: "text",
+            text: "Cookie: PRIVATE\nhttps://local/?token=PRIVATE",
+          },
+        ],
+        structuredContent: { value: 42, password: "PRIVATE" },
+      });
+    }
+    if (method === "resources/list")
+      return respond({
+        resources: [{ uri: "fixture://example", name: "example" }],
+      });
+    if (method === "resources/read")
+      return respond({
+        contents: [{ uri: "fixture://example", text: "resource text" }],
+      });
+    if (method === "prompts/list")
+      return respond({ prompts: [{ name: "example" }] });
+    if (method === "prompts/get")
+      return respond({
+        messages: [
+          { role: "user", content: { type: "text", text: "prompt text" } },
+        ],
+      });
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const url =
+    "http://127.0.0.1:" + (server.address() as { port: number }).port + "/mcp";
+  const mcp = new Mcp(home, async () => true);
+  const configure = (options: object = {}) =>
+    writeFileSync(
+      join(home, "mcp.json"),
+      JSON.stringify({ version: 1, servers: { lab: { url, ...options } } }),
+    );
+  configure(kind === "modern" ? { protocol: "2026-07-28" } : {});
+  const cmd = (arg: string) => mcp.command(arg, signal());
+  const invoke = (args: Record<string, unknown>, name = "observe") =>
+    mcp.call({ id: "c", name: "mcp_lab__" + name, arguments: args }, signal());
+  t.after(async () => {
+    await mcp.close();
+    server.closeAllConnections();
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  return {
+    home,
+    mcp,
+    cmd,
+    invoke,
+    methods,
+    url,
+    configure,
+    count: () => calls,
+  };
+}
+test("G11 MCP typed results, local validation and secret boundary", async (t) => {
+  const f = await fixture(t);
+  await f.cmd("connect lab");
+  await assert.rejects(f.invoke({}), /Invalid MCP arguments/);
+  assert.equal(f.count(), 0);
+  assert.equal(f.mcp.tools.length, 1);
+  const result = await f.invoke({ text: "hello" });
+  assert.equal(JSON.parse(result).structuredContent.value, 42);
+  assert.match(result, /image\/png/);
+  assert.doesNotMatch(result, /PRIVATE|aW1hZ2U/);
+  assert.equal(f.count(), 1);
+});
+test("MCP resources and prompts without tools", async (t) => {
+  const f = await fixture(t, "resources");
+  await f.cmd("connect lab");
+  assert(!f.methods.includes("tools/list"));
+  assert.match(await f.cmd("resources lab"), /fixture:\/\/example/);
+  assert.match(await f.cmd("read lab fixture://example"), /resource text/);
+  assert.match(await f.cmd("prompts lab"), /example/);
+  assert.match(await f.cmd("prompt lab example"), /prompt text/);
+});
+test("MCP lifecycle, disabled state, agent allowlist and mutation", async (t) => {
+  const f = await fixture(t);
+  await f.cmd("connect lab");
+  assert.match(await f.cmd("doctor lab"), /connected/);
+  await f.cmd("disable lab");
+  assert.equal(f.mcp.tools.length, 0);
+  await assert.rejects(f.cmd("connect lab"), /disabled/);
+  await f.cmd("enable lab");
+  await f.cmd("restart lab");
+  await f.cmd("remove lab");
+  assert.equal(f.mcp.tools.length, 0);
+  await f.cmd("add lab " + JSON.stringify({ url: f.url, allowTools: [] }));
+  await f.cmd("connect lab");
+  assert.equal(f.mcp.tools.length, 0);
+  await f.cmd(
+    "edit lab " + JSON.stringify({ url: f.url, allowTools: ["observe"] }),
+  );
+  await f.cmd("connect lab");
+  assert.equal(f.mcp.tools.length, 1);
+  f.configure({ disabled: true });
+  await assert.rejects(f.invoke({ text: "hi" }), /changed/);
+  assert.equal(f.count(), 0);
+});
+test("G11 unknown browser RPC endpoint cannot return raw page content or write to a path", async (t) => {
+  const f = await fixture(t, "browser");
+  await assert.rejects(f.cmd("connect lab"), /browser/i);
+  assert.equal(f.mcp.tools.length, 0);
+  await assert.rejects(
+    f.invoke({ filePath: join(f.home, "foo.png") }, "take_screenshot"),
+  );
+  assert.equal(f.count(), 0);
+  assert.equal(existsSync(join(f.home, "foo.png")), false);
+});
+test("modern MCP HTTP contract without initialization", async (t) => {
+  const f = await fixture(t, "modern");
+  await f.cmd("connect lab");
+  await f.invoke({ text: "hello" });
+  assert.deepEqual(f.methods, ["tools/list", "tools/list", "tools/call"]);
+});
+
+test(
+  "live local Chrome measurement relay, no raw page release, local-only screenshot, viewport, fresh verification",
+  { skip: !process.env.DOVETAIL_CHROME_MCP },
+  async (t) => {
+    const f = await fixture(t);
+    let fixed = false,
+      forbidden = 0;
+    const app = createServer((req, res) => {
+      if (req.url !== "/") forbidden++;
+      assert.equal(req.headers.cookie, undefined);
+      res
+        .writeHead(200, {
+          "content-type": "text/html",
+          "set-cookie": "F=PRIVATE; HttpOnly",
+        })
+        .end(
+          "<!doctype html><style>body{margin:0}main{width:" +
+            (fixed ? "100%" : "850px") +
+            '}</style><main>PRIVATE <input><button onclick="this.remove()">Do it</button></main><script>fetch("/hidden?token=PRIVATE").catch(()=>{});' +
+            (fixed ? "" : 'console.error("PRIVATE")') +
+            "</script>",
+        );
+    });
+    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      app.closeAllConnections();
+      app.close();
+    });
+    const browser =
+      "http://127.0.0.1:" + (app.address() as { port: number }).port;
+    await f.cmd("add page " + JSON.stringify({ browser }));
+    await f.cmd("connect page");
+    const inspect = async (width: number) => {
+      const raw = await f.mcp.call(
+        {
+          id: "i",
+          name: "mcp_page__inspect",
+          arguments: {
+            width,
+            height: 720,
+            screenshot: true,
+            actions: [
+              { role: "textbox", index: 0, text: "sample" },
+              { role: "button", index: 0 },
+            ],
+          },
+        },
+        AbortSignal.timeout(45000),
+      );
+      assert.doesNotMatch(raw, /PRIVATE|sample|iVBOR/);
+      const x = JSON.parse(raw);
+      assert.equal(x.width, width);
+      assert.equal(x.height, 720);
+      assert.equal(x.roles.buttons, 0);
+      assert(x.blocked > 0);
+      assert.equal(x.requests, 1);
+      return x;
+    };
+    const before = await inspect(375);
+    assert(before.overflow);
+    assert(before.consoleErrors);
+    assert(existsSync(await f.cmd("screenshot page " + before.screenshotId)));
+    fixed = true;
+    for (const width of [375, 768, 1440])
+      assert.equal((await inspect(width)).overflow, false);
+    assert.equal(forbidden, 0);
+  },
+);
+test("MCP rechecks current trust at RPC boundary and before returning an external result", async (t) => {
+  const f = await fixture(t);
+  let trust = true,
+    reviews = 0;
+  const client = new Mcp(
+    f.home,
+    async (text) => {
+      if (text.includes("Release untrusted")) {
+        reviews++;
+        trust = false;
+      }
+      return true;
+    },
+    {
+      guard: () => {
+        if (!trust) throw Error("revoked");
+      },
+      reviewResults: true,
+    },
+  );
+  t.after(() => client.close());
+  await client.command("connect lab", signal());
+  const invoke = () =>
+    client.call(
+      { name: "mcp_lab__observe", id: "1", arguments: { text: "hello" } },
+      signal(),
+    );
+  trust = false;
+  await assert.rejects(invoke());
+  assert.equal(f.count(), 0);
+  trust = true;
+  await client.command("connect lab", signal());
+  await assert.rejects(invoke());
+  assert.equal(f.count(), 1);
+  assert.equal(reviews, 1);
+});
