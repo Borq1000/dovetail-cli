@@ -66,6 +66,16 @@ export async function replay(
   emit: (name: string, check: Check) => void,
 ) {
   if (!checks.length) fail("Verification missing", 6);
+  // A set of individually valid receipts for different versions cannot
+  // establish that the combination passed together. Bind both verification
+  // stages independently to the bytes before their first process.
+  const snapshot = () => {
+    signal.throwIfAborted();
+    authorize();
+    if (!broker.config.trusted) fail("Worker permission revoked", 3);
+    return revision(broker.config.root);
+  };
+  const expected = snapshot();
   const results: Check[] = [];
   for (const check of checks) {
     authorize();
@@ -77,20 +87,25 @@ export async function replay(
       },
       "build",
       signal,
+      undefined,
+      true,
     );
-    authorize();
+    if (snapshot() !== expected)
+      fail("Workspace changed during verification", 6);
     if (
       !result.ok ||
       !result.check ||
       result.check.exitCode !== 0 ||
       (check.name === "test" && !result.isolatedUnchanged) ||
-      result.check.revision !== revision(broker.config.root)
+      result.check.revision !== expected
     )
       fail(
         "Verification failed or unavailable: " + result.content.slice(-1000),
         6,
       );
     emit(check.name, result.check);
+    if (snapshot() !== expected)
+      fail("Workspace changed during verification", 6);
     results.push(result.check);
   }
   return results;
