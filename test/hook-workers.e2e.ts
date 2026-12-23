@@ -65,12 +65,28 @@ async function fixture(t: test.TestContext) {
       return;
     }
     if (side === "left") await stopped;
+    const read = body.includes("READ_148") && requests.length === 1;
     res.writeHead(200, { "content-type": "application/json" }).end(
       JSON.stringify({
         choices: [
           {
-            message: { role: "assistant", content: "Checked" },
-            finish_reason: "stop",
+            message: read
+              ? {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      type: "function",
+                      id: "worker_read",
+                      function: {
+                        name: "read_file",
+                        arguments: JSON.stringify({ path: "sample.txt" }),
+                      },
+                    },
+                  ],
+                }
+              : { role: "assistant", content: "Checked" },
+            finish_reason: read ? "tool_calls" : "stop",
           },
         ],
         usage: { prompt_tokens: 100, completion_tokens: 10 },
@@ -151,8 +167,8 @@ async function fixture(t: test.TestContext) {
       writeFileSync(process.env.READY+".tool","called")
       return execute.apply(this,args)
     }
-    const append=Store.prototype.append
-    Store.prototype.append=function(...args){
+    const append=Store.prototype.appendHook
+    Store.prototype.appendHook=function(...args){
       const event=append.apply(this,args)
       if(event.type==="hook.event" && event.data.event==="SubagentStop" && !event.data.recovered){
         const base=readdirSync(tmpdir()).find(d=>d.startsWith("dovetail-compare-"))
@@ -231,6 +247,56 @@ async function fixture(t: test.TestContext) {
     id,
   };
 }
+
+test("F148 worker tool notification survives private journal cleanup and CLI resume", async (t) => {
+  const { visit, inspect, requests, root, home } = await fixture(t);
+  writeFileSync(join(root, "sample.txt"), "PRIVATE_RESULT_148");
+  writeFileSync(
+    join(home, "hooks.json"),
+    JSON.stringify({
+      version: 1,
+      rules: [
+        {
+          event: "PostToolUse",
+          tool: "read_file",
+          action: "enqueue",
+          message: "Check notes",
+        },
+      ],
+    }),
+  );
+  const output = await visit([
+    "/hooks enable user",
+    "/delegate review READ_148",
+  ]);
+  const { events, hooks, members } = inspect();
+  assert.equal(requests.length, 2, output);
+  assert.equal(hooks.length, 1, output);
+  const { data } = hooks[0];
+  assert.equal(data.event, "PostToolUse");
+  assert.equal(data.agent, members[0].id);
+  // The provider adapter replaces wire IDs with local IDs.
+  assert.match(data.callId, /^[0-9a-f-]{36}$/);
+  assert.equal(data.status, "ok");
+  const receipt = events.find(
+    (e) => e.type === "permission.outcome" && e.turnId === data.operationId,
+  );
+  assert.equal(receipt?.data.agent, data.agent);
+  assert.equal(receipt?.data.durationMs, data.durationMs);
+  assert.doesNotMatch(
+    JSON.stringify(hooks),
+    /READ_148|PRIVATE_RESULT_148|sample\.txt/,
+  );
+  await visit(["/hooks log"]);
+  const resumed = inspect();
+  assert.deepEqual(resumed.hooks, hooks);
+  assert.deepEqual(
+    resumed.events
+      .filter((e) => e.type === "task.queue")
+      .map((e) => e.data.objective),
+    ["Check notes"],
+  );
+});
 
 test("F150 a denied CLI delegation never starts a member, tool or model", async (t) => {
   const { visit, inspect, requests, policy, ready } = await fixture(t);

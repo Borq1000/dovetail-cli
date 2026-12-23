@@ -108,6 +108,7 @@ export type Extension = {
     call: Call,
     signal: AbortSignal,
     guard?: () => void,
+    operationId?: ReturnType<typeof randomUUID>,
   ) => Promise<string>;
 };
 function effectOf(name: string): Effect {
@@ -401,10 +402,17 @@ export class Broker {
     requireIsolation = false,
     stillRequested?: () => boolean,
   ): Promise<Result> {
-    const info = { tool: call.name, callId: call.id };
+    const info = {
+      tool: call.name,
+      callId: call.id,
+      agent: this.auditAgent,
+      invocationId: randomUUID(),
+    };
     fireHook(this.db, this.id, "PreToolUse", info);
     const start = performance.now();
-    let status = "error";
+    let receipt: ReturnType<PermissionAttempt["finish"]> | undefined;
+    let operationId: string | undefined;
+    let summary;
     try {
       for (let attempt = 0; ; attempt++) {
         const audit = new PermissionAttempt(this.db, this.id, {
@@ -412,6 +420,8 @@ export class Broker {
           effect: effectOf(call.name), name: call.name,
           request: hash(JSON.stringify([call.name, call.arguments])),
         }, this.relayPermission);
+        operationId = audit.id;
+        receipt = undefined;
         let outcome = "error", reason: string | undefined;
         try {
           const result = await this.executeChecked(
@@ -423,27 +433,42 @@ export class Broker {
             stillRequested,
             attempt, audit,
           );
-          status = result.ok ? "ok" : result.denied ? "denied" : "failed";
-          outcome = status;
+          outcome = result.ok ? "ok" : result.denied ? "denied" : "failed";
+          audit.revision ??= result.check?.revision;
+          summary = {
+            outputBytes: Buffer.byteLength(result.content),
+            changedPaths: result.paths?.length ?? 0,
+            exitCode: audit.exitCode ?? result.check?.exitCode,
+          };
           reason = result.processDenial;
           if (attempt && !result.denied)
             result[revisedArguments] = call.arguments;
           return result;
         } catch (error) {
           if (!(error instanceof Revision)) throw error;
-          outcome = "revised";
           error.recheck();
+          outcome = "revised";
           call = error.next;
           requireIsolation ||= error.sandbox;
         } finally {
-          audit.finish(outcome, signal, reason);
+          receipt = audit.finish(
+            outcome,
+            signal,
+            Math.round(performance.now() - start),
+            reason,
+          );
         }
       }
     } finally {
       fireHook(this.db, this.id, "PostToolUse", {
         ...info,
-        status,
-        durationMs: Math.round(performance.now() - start),
+        operationId,
+        version: receipt?.version ?? 1,
+        status: receipt?.outcome ?? "unknown",
+        aborted: signal.aborted,
+        durationMs: receipt?.durationMs ?? Math.round(performance.now() - start),
+        revision: receipt?.revision,
+        summary,
       });
     }
   }
@@ -1049,6 +1074,7 @@ export class Broker {
         ? undefined
         : fingerprint(config.root, spec);
       const before = revision(config.root);
+      audit.revision = before;
       const inputs =
         sandbox.available &&
         (commands ||
@@ -1129,6 +1155,7 @@ export class Broker {
               dispatchPossible = true;
             },
           );
+          audit.exitCode = r.code;
           if ((r.timedOut || r.cancelled) && !sandbox.available)
             throw Error(
               "Host process interrupted. Reconcile effects manually before continuing.",
@@ -1186,7 +1213,7 @@ export class Broker {
             if (blocked()) throw new McpSuperseded(denied.content);
             if (stillRequested && !stillRequested())
               throw new McpSuperseded("MCP request superseded");
-          });
+          }, audit.id);
           if (!authorized() || signal.aborted) return denied;
           // A confirmed effect must be journalled even when its output is
           // stale. Leave the channel live to consume the new instruction.

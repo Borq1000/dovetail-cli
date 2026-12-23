@@ -158,12 +158,18 @@ export async function author(
     } else {
       // The human approved this exact diff. A model edit would require a
       // separate model-visible read receipt. Never issue one for this read.
-      const info = { tool: action, callId };
+      const info = {
+        tool: action,
+        callId,
+        operationId: randomUUID(),
+        agent: b.auditAgent,
+      };
       fireHook(b.db, b.id, "PreToolUse", info);
       let status = "error";
+      let outputBytes = 0;
       const start = performance.now();
       try {
-        await b.effect(
+        const output = await b.effect(
           {
             name: "extension.edit",
             paths: patch.paths,
@@ -173,12 +179,21 @@ export async function author(
             review();
             return patch.apply();
           },
+          false,
+          info.operationId,
         );
+        outputBytes = Buffer.byteLength(output);
         status = "ok";
       } finally {
         fireHook(b.db, b.id, "PostToolUse", {
           ...info,
-          status,
+          version: 1,
+          status: status === "error" && signal.aborted ? "cancelled" : status,
+          aborted: signal.aborted,
+          summary:
+            status === "ok"
+              ? { outputBytes, changedPaths: patch.paths.length }
+              : undefined,
           durationMs: Math.round(performance.now() - start),
         });
       }

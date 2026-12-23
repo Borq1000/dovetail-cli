@@ -5,6 +5,7 @@ import type { Goal } from "../core/index.js";
 import type { Budget, Limits } from "../runner.js";
 import type { AncestorQuota } from "../store/ledger.js";
 import { Config, atomic, hash } from "../config.js";
+import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { readChecked, safePath } from "../security/path.js";
@@ -33,6 +34,12 @@ type Rule = {
 };
 type Policy = { version: 1; rules: Rule[] };
 type Fields = {
+  eventId?: string;
+  invocationId?: string;
+  operationId?: string;
+  version?: number;
+  aborted?: boolean;
+  summary?: { outputBytes: number; changedPaths: number; exitCode?: number };
   tool?: string;
   prompt?: string;
   status?: string;
@@ -68,6 +75,10 @@ const before = new Set<Event>([
   "SubagentStart",
 ]);
 const installed = new WeakMap<Store, Map<string, Policy>>();
+// A specialist's private journal disappears with its working copy. Keep
+// tool notifications and their drafts in the session that approved the rules.
+type Owner = { db: Store; id: string };
+const owners = new WeakMap<Store, Map<string, Owner>>();
 const policyPath = (c: Config, home = c.home) =>
   join(home, "approved-hooks-" + hash(workspaceKey(home, c.root)) + ".json");
 function parse(text: string): Policy {
@@ -129,7 +140,11 @@ export function inheritHooks(
   childId: string,
 ) {
   const policy = installed.get(db)?.get(id);
-  if (policy) install(child, childId, policy);
+  if (!policy) return;
+  install(child, childId, policy);
+  let map = owners.get(child);
+  if (!map) owners.set(child, (map = new Map()));
+  map.set(childId, owners.get(db)?.get(id) ?? { db, id });
 }
 // Completion is a journal transition. Only return the already approved
 // actions here, never accept a result or a success flag from a rule.
@@ -161,6 +176,40 @@ function followups(db: Store, id: string, hits: Rule[]) {
   }
   return tasks;
 }
+// Select individual scalar fields. Neither a provider result nor an error
+// message may cross from a private worker into the owner's hook journal.
+function toolMetadata(fields: Fields) {
+  const {
+    tool,
+    callId,
+    invocationId,
+    operationId,
+    agent,
+    status,
+    aborted,
+    version,
+    revision,
+    durationMs,
+    summary,
+  } = fields;
+  return {
+    tool,
+    callId,
+    invocationId,
+    operationId,
+    agent,
+    status,
+    aborted,
+    version,
+    revision,
+    durationMs,
+    summary: summary && {
+      outputBytes: summary.outputBytes,
+      changedPaths: summary.changedPaths,
+      exitCode: summary.exitCode,
+    },
+  };
+}
 // No subprocess, network access, event mutation, raw prompt logging or recursive
 // dispatch. Enqueued work stays pending until independently started and checked.
 export function fireHook(
@@ -171,6 +220,11 @@ export function fireHook(
 ) {
   if (event === "TaskCompleted")
     throw Error("TaskCompleted requires a verified completion receipt");
+  const toolEvent = event === "PreToolUse" || event === "PostToolUse";
+  if (toolEvent) {
+    const owner = owners.get(db)?.get(id);
+    if (owner) ({ db, id } = owner);
+  }
   const rules = installed.get(db)?.get(id)?.rules;
   if (!rules?.length) return;
   const { prompt, ...meta } = fields;
@@ -187,11 +241,18 @@ export function fireHook(
     fields.attemptId &&
     rules.some((r) => r.event === "SubagentStop");
   if (!hits.length && !pending) return;
-  const blocked = hits.some((r) => r.action === "deny");
+  let blocked = hits.some((r) => r.action === "deny");
+  // Never use a provider-supplied call ID as a raw journal turn ID.
+  const eventId =
+    fields.operationId ??
+    fields.attemptId ??
+    fields.eventId ??
+    fields.invocationId ??
+    (fields.callId ? hash(fields.callId) : randomUUID());
   try {
     if (!hits.length) {
       const { agent, role, attemptId, parentId, parentAttemptId } = fields;
-      db.append(
+      db.appendHook(
         id,
         "worker.hook_pending",
         {
@@ -203,28 +264,40 @@ export function fireHook(
           parentAttemptId,
           stopForSession: id,
         },
-        attemptId,
+        eventId,
       );
       return;
     }
-    db.append(
+    const saved = db.appendHook(
       id,
       "hook.event",
       {
-        ...meta,
+        ...(toolEvent ? toolMetadata(fields) : meta),
         event,
+        eventId,
         ...(pending && !blocked ? { stopForSession: id } : {}),
         blocked,
         messages: hits.map((r) => r.message).filter(Boolean),
       },
-      fields.attemptId,
+      eventId,
+      followups(db, id, hits),
     );
-    for (const item of followups(db, id, hits))
-      db.append(id, "task.queue", item);
+    blocked ||= saved.data.blocked === true;
   } catch (error) {
     if (before.has(event)) throw Error("Pre-action hook failed");
     try {
-      db.append(id, "hook.failure", { event, attemptId: fields.attemptId });
+      db.appendHook(
+        id,
+        "hook.failure",
+        {
+          event,
+          eventId,
+          attemptId: fields.attemptId,
+          operationId: fields.operationId,
+          agent: fields.agent,
+        },
+        eventId,
+      );
     } catch {}
   }
   if (blocked) throw Object.assign(Error(event + " hook denied"), { code: 3 });
@@ -335,6 +408,7 @@ export function forgetHooks(c: Config, db: Store) {
   if (lstatSync(policyPath(c), { throwIfNoEntry: false }))
     atomic(policyPath(c), { version: 1, rules: [] });
   installed.delete(db);
+  owners.delete(db);
 }
 // Early checks may run several times before a submission. Only record a
 // refusal here. Accepted prompts get a single event at the submission site.

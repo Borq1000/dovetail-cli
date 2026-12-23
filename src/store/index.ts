@@ -1,4 +1,5 @@
 import { ActivityWriter } from "./activity.js";
+import type { QueueItem } from "../queue.js";
 import type { HttpReceipt } from "./attempts.js";
 import {
   observation,
@@ -792,6 +793,32 @@ export class Store {
           throw Error("Goal cancelled. Inspect /board or use /board discard");
       }
       return this.record(id, "runtime.board", { jobs }, randomUUID());
+    });
+  }
+  // The key belongs to a delivery, not a provider call ID or queued text.
+  // A failed notification is terminal too. Never retry its drafts on replay.
+  appendHook(
+    id: string,
+    type: "hook.event" | "hook.failure" | "worker.hook_pending",
+    data: { event: string; [key: string]: unknown },
+    turnId: string,
+    drafts: QueueItem[] = [],
+  ) {
+    return this.transaction(() => {
+      this.get(id, true);
+      const seen = this.db.prepare(
+        `SELECT seq,turnId,time,type,data FROM events WHERE session=? AND turnId=?
+         AND type IN ('hook.event','hook.failure','worker.hook_pending')
+         AND json_extract(data,'$.event')=? LIMIT 1`,
+      ).get(id, turnId, data.event);
+      if (seen) return { ...seen, data: JSON.parse(String(seen.data)) } as Event;
+      const event = this.record(id, type, data, turnId);
+      for (const draft of drafts) {
+        if (type !== "hook.event" || draft.state !== "queued")
+          throw Error("Invalid hook draft");
+        this.record(id, "task.queue", draft, randomUUID());
+      }
+      return event;
     });
   }
   hookEvents(id: string): Event[] {

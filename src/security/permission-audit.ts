@@ -11,6 +11,8 @@ export type Relay = (
 
 export class PermissionAttempt {
   readonly id = randomUUID();
+  revision?: string;
+  exitCode?: number;
   private recorded = false;
   revoked = false;
   constructor(
@@ -40,7 +42,12 @@ export class PermissionAttempt {
       this.relay?.("permission.worker", receipt, this.id);
     return receipt;
   }
-  finish(status: string, signal: AbortSignal, reason?: string) {
+  finish(
+    status: string,
+    signal: AbortSignal,
+    durationMs: number,
+    reason?: string,
+  ) {
     if (!this.recorded)
       this.decision(
         {
@@ -55,6 +62,10 @@ export class PermissionAttempt {
       this.store.unknown(this.session).some((o) => o.operationId === this.id);
     const result = {
       operationId: this.id,
+      version: 1,
+      durationMs,
+      revision: this.revision,
+      aborted: signal.aborted,
       outcome: unresolved
         ? "unknown"
         : status === "error" && signal.aborted
@@ -64,5 +75,6 @@ export class PermissionAttempt {
     };
     this.store.append(this.session, "permission.outcome", result, this.id);
     this.relay?.("permission.outcome", result, this.id);
+    return result;
   }
 }

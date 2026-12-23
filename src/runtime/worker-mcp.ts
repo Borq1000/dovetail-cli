@@ -81,7 +81,7 @@ export async function attachServers(
           (tool) => !role.tools || role.tools.includes(tool.name),
         );
       },
-      async call(request, abort, current) {
+      async call(request, abort, current, operationId) {
         return exclusive(async () => {
           // A sibling's result review or a journal write can outlive consent.
           // Only local checks prove non-dispatch. Never classify client.call
@@ -116,6 +116,7 @@ export async function attachServers(
               }
             },
             "mcp",
+            operationId,
           );
           return content.content;
         });
