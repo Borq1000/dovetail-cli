@@ -1207,6 +1207,16 @@ export async function interactive(o: Options) {
           id,
           p?.baseURL || "offline",
           p?.model,
+          ...(save && p
+            ? [
+                fmt({
+                  apiKeyEnv: p.apiKeyEnv ?? null,
+                  capabilities: p.capabilities,
+                  params: p.params,
+                  effort: p.effort,
+                }),
+              ]
+            : []),
           estimate(text) + " bytes",
           text,
           carry ? fmt(carry) : "",
@@ -1225,8 +1235,12 @@ export async function interactive(o: Options) {
     await reset(db.transfer(s.id, id, text, carry), "transfer");
   }
   async function connect(arg: string, signal: AbortSignal) {
-    const key = arg || (await ui.ask(Object.keys(presets).join(" | ") + " "));
+    const [provider, flag] = split(arg);
+    const key =
+      provider || (await ui.ask(Object.keys(presets).join(" | ") + " "));
     if (!Object.hasOwn(presets, key)) fail("Unknown provider");
+    if (flag && (key !== "custom" || flag !== "--options"))
+      fail("/connect [provider] | /connect custom --options");
     const p = { ...presets[key] };
     if (["custom", "ollama"].includes(key))
       p.baseURL = (await ui.ask("URL [" + p.baseURL + "] ")) || p.baseURL;
@@ -1240,6 +1254,30 @@ export async function interactive(o: Options) {
       delete p.thinking;
       delete p.tariff;
       p.model = model;
+    }
+    if (flag) {
+      const input = await ui.ask(
+        "Model options JSON (capabilities, params, effort) [{}] ",
+      );
+      let options: unknown;
+      try {
+        options = JSON.parse(input || "{}");
+      } catch {
+        fail("Invalid model options JSON");
+      }
+      // Only allow generation settings here. The recipient and credential
+      // must come from the dedicated questions above. parseProfiles checks
+      // nested values and the compatibility of the requested controls.
+      if (
+        !options ||
+        typeof options !== "object" ||
+        Array.isArray(options) ||
+        Object.keys(options).some(
+          (k) => !["capabilities", "params", "effort"].includes(k),
+        )
+      )
+        fail("Expected only capabilities, params or effort");
+      Object.assign(p, options);
     }
     const id = (await ui.ask("Profile [" + key + "] ")) || key;
     if (c.profiles && Object.hasOwn(c.profiles.profiles, id))

@@ -18,7 +18,12 @@ const definitions: [string, string, string, string, boolean?][] = [
     true,
   ],
   ["exit", "", "Сохранить сессию и выйти", "Save and exit"],
-  ["connect", "[provider]", "Подключить профиль", "Configure a profile"],
+  [
+    "connect",
+    "[provider|custom --options]",
+    "Подключить профиль",
+    "Configure a profile",
+  ],
   ["providers", "", "Поставщики и профили", "List providers and profiles"],
   ["models", "[provider|favorites]", "Каталог моделей", "List models", true],
   [
