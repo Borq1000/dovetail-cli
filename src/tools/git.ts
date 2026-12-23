@@ -5,6 +5,44 @@ import { safePath, redact } from "../security/path.js";
 import { normalize, current, preview } from "./files.js";
 import type { Args } from "./schema.js";
 
+class OutputLimit extends Error {}
+
+// Leave space below the outer FileTools cap for provenance and continuation.
+// Consume whole entries, except for a single entry too large for its own page.
+const pageBudget = 31500;
+class Page {
+  body = "";
+  consumed = 0;
+  omitted = false;
+  submodules = false;
+  truncated = false;
+  add(text: string, count = 1) {
+    const row = redact(text);
+    if (this.body.length + row.length > pageBudget) {
+      if (this.body || count > 1) return false;
+      this.truncated = true;
+    }
+    this.body += row.slice(0, pageBudget);
+    this.consumed += count;
+    return true;
+  }
+  render(offset: number, available: number, title = "") {
+    const notes = [];
+    if (this.omitted) notes.push("restricted or ambiguous paths omitted");
+    if (this.submodules) notes.push("submodule contents omitted");
+    if (this.truncated) notes.push("truncated");
+    if (this.consumed < available)
+      notes.push("next offset " + (offset + this.consumed));
+    return [
+      title,
+      notes.length ? this.body.replace(/\n$/, "") : this.body,
+      notes.length ? "… " + notes.join(" • ") : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+}
+
 // Internal fixed-argv plumbing. Never forward a model-supplied argv or environment.
 export function gitBytes(
   root: string,
@@ -70,7 +108,9 @@ export function gitBytes(
         maxBuffer: 2 ** 21,
       },
     );
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOBUFS")
+      throw new OutputLimit("Git output exceeds 2 MiB. Narrow the request.");
     throw Error(
       "Git unavailable, invalid revision, timeout or excessive output",
     );
@@ -94,10 +134,15 @@ export function git(
     }
   };
   const offset = Number(a.offset ?? 0);
+  const page = new Page();
   // Commit messages are repository-wide. Expose one only when a permitted
   // path actually changed inside this workspace. Keep names and messages in
   // one Git response so moving HEAD cannot swap the validated commit.
   const historyArgs = [
+    "--no-show-signature",
+    "--no-color",
+    "--no-notes",
+    "--no-decorate",
     "--relative",
     "--name-only",
     "--no-renames",
@@ -111,25 +156,26 @@ export function git(
     return { summary, paths: paths.filter((path) => path && allowed(path)) };
   }
   if (name === "git_log" || name === "git_log_page") {
+    const limit = Number(a.limit ?? 20);
     const records = run(
       root,
       "log",
-      "--format=%x00%h %s",
+      "--format=%x00%H %s",
       ...historyArgs,
       "--skip=" + offset,
-      "-" + Number(a.limit ?? 20),
+      "--max-count=" + (limit + 1),
       "--",
       ".",
     );
-    return redact(
-      records
-        .replace(/^\0/, "")
-        .split("\0\0")
-        .map(visible)
-        .filter((item) => item.paths.length)
-        .map((item) => item.summary + "\n")
-        .join(""),
-    );
+    if (!records) return "";
+    const entries = records.replace(/^\0/, "").split("\0\0");
+    for (const record of entries.slice(0, limit)) {
+      const { summary, paths } = visible(record);
+      if (!paths.length) page.omitted = true;
+      // Git's skip counts all matching revisions, including hidden ones.
+      if (!page.add(paths.length ? summary + "\n" : "")) break;
+    }
+    return page.render(offset, entries.length);
   }
   if (name === "git_show") {
     const commit = String(a.commit);
@@ -152,8 +198,14 @@ export function git(
     return redact(summary + "\n" + paths.join("\n"));
   }
   // Git status and diff can invoke clean filters even without external diff.
-  if (/^filter\..+\.(clean|process)=/im.test(run(root, "config", "--list")))
+  if (
+    run(root, "config", "--name-only", "-z", "--list")
+      .split("\0")
+      .some((key) => /^filter\..+\.(clean|process)$/is.test(key))
+  )
     throw Error("Unsafe Git filter configured");
+  page.submodules =
+    allowed(".gitmodules") && existsSync(join(root, ".gitmodules"));
   if (
     name === "git_status" ||
     name === "git_status_page" ||
@@ -169,7 +221,7 @@ export function git(
       "--no-renames",
       "-z",
       "--untracked-files=all",
-      "--ignore-submodules=all",
+      "--ignore-submodules=dirty",
       "--",
       ".",
     )
@@ -177,63 +229,108 @@ export function git(
       .filter((row) => row && row.slice(3).startsWith(prefix))
       .map((row) => row.slice(0, 3) + row.slice(3 + prefix.length));
     const summary = name === "summary";
-    const shown = rows
-      .filter((row) => allowed(row.slice(3)))
-      .slice(offset, offset + (summary ? 8 : Number(a.limit ?? 1000)));
-    const title = summary ? "Git • " + rows.length + " changes\n" : "";
-    return redact(
-      title +
-        shown.join("\n") +
-        (rows.length > shown.length + offset ? "\n…" : ""),
-    );
+    const permitted = rows.filter((row) => allowed(row.slice(3)));
+    if (offset > 0 && offset >= permitted.length) return "";
+    page.omitted = permitted.length !== rows.length;
+    const limit = summary
+      ? 8
+      : Number(a.limit ?? (name === "git_status" ? 1000 : 100));
+    for (const row of permitted.slice(offset, offset + limit))
+      if (!page.add(row + "\n")) break;
+    const title = summary ? "Git • " + rows.length + " changes" : "";
+    return page.render(offset, permitted.length - offset, title);
   }
   if (name !== "git_diff") throw Error("Unknown Git tool");
+  const source = a.source ?? "head";
   const args = [
     "diff",
     "--relative",
+    "--no-color",
     "--no-ext-diff",
     "--no-textconv",
     "--no-renames",
-    "--ignore-submodules=all",
+    "--submodule=short",
+    "--ignore-submodules=dirty",
   ];
   const scope = a.path ? normalize(root, String(a.path)) : ".";
-  const fresh = run(
-    root,
-    "ls-files",
-    "--others",
-    "--exclude-standard",
-    "-z",
-    "--",
-    scope,
-  )
-    .split("\0")
-    .filter((p) => p && allowed(p));
-  const history = run(root, "rev-parse", "--revs-only", "HEAD").trim();
-  const base = history === "HEAD" || !history ? ["--cached"] : ["HEAD"];
-  const paths = run(root, ...args, "--name-only", "-z", ...base, "--", scope)
-    .split("\0")
-    .filter((path) => path && allowed(path));
+  const base: string[] = [];
+  let label = "index → worktree";
+  if (source !== "unstaged") {
+    const head = run(root, "rev-parse", "--revs-only", "HEAD").trim();
+    // hash-object without -w computes the repository's empty-tree ID without
+    // writing it. --cached alone would lose unstaged edits before first commit.
+    const tree =
+      head || run(root, "hash-object", "-t", "tree", "--stdin").trim();
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tree))
+      throw Error("Invalid Git revision");
+    if (source === "staged") base.push("--cached");
+    base.push(tree);
+    label =
+      (head ? "HEAD" : "empty tree") +
+      (source === "staged" ? " → index" : " → worktree + untracked");
+  }
+  const names = (output: string) => output.split("\0").filter(Boolean);
+  const tracked = names(
+    run(root, ...args, "--name-only", "-z", ...base, "--", scope),
+  );
+  // Git treats even literal paths as prefixes. A file replaced by a directory
+  // would otherwise expand a selected path to include unreviewed descendants.
+  const parents = new Set<string>();
+  for (const path of tracked)
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1))
+      parents.add(path.slice(0, i));
+  const paths = tracked.filter((path) => !parents.has(path) && allowed(path));
+  const others =
+    source === "head"
+      ? names(
+          run(
+            root,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            scope,
+          ),
+        )
+      : [];
+  const fresh = others.filter(allowed);
+  const available = paths.length + fresh.length - offset;
+  if (available <= 0) return "";
+  page.omitted =
+    tracked.length !== paths.length || others.length !== fresh.length;
   const limit = Number(a.limit ?? 100);
-  const selected = paths.slice(offset, offset + limit);
-  let result = selected.length
-    ? run(root, ...args, ...base, "--", ...selected)
-    : "";
-  for (const path of fresh.slice(
-    Math.max(0, offset - paths.length),
-    Math.max(0, offset + limit - paths.length),
-  )) {
-    if (result.length >= 32000) break;
+  let selected = paths.slice(offset, offset + limit);
+  // Batch ordinary tracked diffs. Retry a smaller batch on overflow so that
+  // continuation never skips a file whose patch was clipped by the budget.
+  while (selected.length) {
+    try {
+      const patch = run(root, ...args, ...base, "--", ...selected);
+      if (page.add(patch, selected.length)) break;
+    } catch (error) {
+      if (!(error instanceof OutputLimit)) throw error;
+      if (selected.length === 1) {
+        page.add("[skipped patch over 2 MiB]\n");
+        page.truncated = true;
+        break;
+      }
+    }
+    selected = selected.slice(0, Math.ceil(selected.length / 2));
+  }
+  while (
+    offset + page.consumed >= paths.length &&
+    page.consumed < Math.min(limit, available) &&
+    !page.truncated
+  ) {
+    const path = fresh[offset + page.consumed - paths.length];
+    let patch = "[skipped binary, oversized or inaccessible file]\n";
     try {
       const data = current(root, path);
-      if (data.version) result += preview(path, null, data.text);
+      if (data.version) patch = preview(path, null, data.text);
     } catch {
-      result += "[skipped binary, oversized or inaccessible file]\n";
+      // Only the generic omission is safe to show after a failed path check.
     }
+    if (!page.add(patch)) break;
   }
-  return (
-    redact(result) +
-    (paths.length + fresh.length > offset + limit
-      ? "\n… next offset " + (offset + limit)
-      : "")
-  );
+  return page.render(offset, available, "Git diff • " + label);
 }

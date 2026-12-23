@@ -154,15 +154,30 @@ export const fileTools: FileTool[] = [
     { path: directory, query, ...position },
     ["query"],
   ),
-  read("git_status", "Show changes under workspace. No parameters. Use {}."),
+  read(
+    "git_status",
+    "Workspace status. Renames as delete/add, submodule pointers only. Use {}.",
+  ),
   read(
     "git_diff",
-    "Show worktree changes relative to HEAD including new text files",
-    { path, ...pagination },
+    "Compare HEAD to worktree including untracked text (head, default), HEAD to index (staged) or index to worktree (unstaged). Offset counts files.",
+    {
+      path,
+      source: { type: "string", enum: ["head", "staged", "unstaged"] },
+      ...pagination,
+    },
   ),
   read("git_log", "Recent commits under workspace"),
-  read("git_log_page", "Page through commits under workspace", pagination),
-  read("git_status_page", "Page through changes under workspace", pagination),
+  read(
+    "git_log_page",
+    "Workspace history. Follow next offset even on pages with only hidden changes.",
+    pagination,
+  ),
+  read(
+    "git_status_page",
+    "Page through visible status rows. Renames as delete/add, submodule pointers only.",
+    pagination,
+  ),
   read(
     "git_show",
     "Commit details and changed paths",

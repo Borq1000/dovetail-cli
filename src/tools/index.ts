@@ -858,6 +858,9 @@ export class FileTools {
     return text ? prefix + text : "";
   }
   diff(path?: string) {
-    return this.journal.diff(path ? normalize(this.root, path) : undefined);
+    const changes = this.journal.diff(
+      path ? normalize(this.root, path) : undefined,
+    );
+    return changes ? "Diff • session journal\n" + changes : "";
   }
 }
