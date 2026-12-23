@@ -17,6 +17,7 @@ import {
   type Profile,
 } from "./providers/index.js";
 import { Broker } from "./broker.js";
+import { authorize } from "./security/index.js";
 import { fail, hash } from "./config.js";
 import type { Store } from "./store/index.js";
 export interface Limits {
@@ -307,6 +308,21 @@ async function runInner(o: Run) {
       );
     },
     adapter: adapter || demoAdapter(mode),
+    get parallelTools() {
+      return p ? capabilities(p).parallelTools : "unknown";
+    },
+    canReadWithoutApproval() {
+      return (
+        authorize({
+          mode,
+          permission: broker.permission,
+          trusted: config.trusted,
+          effect: "read",
+          sandbox: false,
+          custom: config.settings.custom,
+        }) === "allow"
+      );
+    },
     goal: {
       ...o.goal,
       doneEvidence:

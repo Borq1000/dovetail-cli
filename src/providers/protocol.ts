@@ -142,7 +142,6 @@ export function prepare(p: Profile, r: ModelRequest) {
   const format = r.outputSchema
     ? { name: "dovetail_result", strict: true, schema: r.outputSchema }
     : undefined;
-  const input = messages(p, r);
   const tools =
     cap.tools === "no" || !r.tools?.length
       ? undefined
@@ -155,10 +154,22 @@ export function prepare(p: Profile, r: ModelRequest) {
     cap.streaming !== "no" && (!tools || cap.streamingTools !== "no");
   const base = { model: p.model, stream };
   const limit = requestedOutput(p, r);
-  const enforceSerial =
-    tools && p.provider === "openai" && cap.parallelTools === "no"
-      ? { parallel_tool_calls: false }
-      : {};
+  const serial = tools && cap.parallelTools === "no";
+  const enforceSerial = serial ? { parallel_tool_calls: false } : {};
+  // Ollama's native chat request has no parallel_tool_calls switch. Keep
+  // its instruction in the estimated wire body and reject violations below.
+  if (serial && p.protocol === "ollama") {
+    const [first, ...rest] = r.messages;
+    const existing = first?.role === "system";
+    const content =
+      (existing ? first.content + "\n" : "") +
+      "Return at most one tool call per response.";
+    r = {
+      ...r,
+      messages: [{ role: "system", content }, ...(existing ? rest : r.messages)],
+    };
+  }
+  const input = messages(p, r);
   ensure(Number.isSafeInteger(limit) && limit > 0);
   if (p.protocol === "responses")
     return {
@@ -286,7 +297,8 @@ export async function* generate(
   try {
     signal.throwIfAborted();
     const account = scope(p);
-    const contract = JSON.stringify(capabilities(p));
+    const requested = capabilities(p);
+    const contract = JSON.stringify(requested);
     // A listener can refresh the catalogue between reservation and generation.
     // Withhold the request before serialization so the hold can settle at zero.
     if (guard?.contract !== undefined && guard.contract !== contract)
@@ -501,7 +513,12 @@ export async function* generate(
       calls.push({ id: randomUUID(), name: part.name, arguments: args });
     }
     ensure(calls.length || text);
-    ensure(calls.length <= 1 || capabilities(p).parallelTools !== "no");
+    // A catalogue refresh during generation cannot relax the sent contract.
+    ensure(
+      calls.length <= 1 ||
+        (requested.parallelTools !== "no" &&
+          capabilities(p).parallelTools !== "no"),
+    );
     if (!responses)
       items = [
         {

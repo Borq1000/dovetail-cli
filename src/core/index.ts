@@ -7,6 +7,7 @@ import {
 } from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import {
   evaluate,
   latestChecks,
@@ -21,6 +22,7 @@ import type {
   Message,
   ModelRequest,
   ProviderAdapter,
+  Support,
   Usage,
 } from "../providers/index.js";
 export * from "./demo.js";
@@ -77,6 +79,10 @@ export interface AgentOptions {
   goal?: Partial<Goal>;
   messages?: Message[];
   adapter: Pick<ProviderAdapter, "generate">;
+  /** Trusted adapter policy. Only an explicit yes permits concurrent reads. */
+  readonly parallelTools?: Support;
+  /** Live executor policy. Concurrent reads must never prompt for approval. */
+  canReadWithoutApproval?(): boolean;
   tools: Tool[];
   signal: AbortSignal;
   emit(type: string, data: Record<string, unknown>): void;
@@ -185,6 +191,30 @@ export function instruction(mode: Mode, tools: Tool[]) {
 
 function fault(code: number, message: string) {
   return Object.assign(new Error(message), { code });
+}
+
+// Keep index builders, processes, control tools and extensions out of read
+// batches. The search workers have no shared state. read_file updates an
+// edit witness keyed by normalized workspace path.
+const independentReads = new Set([
+  "read_file",
+  "list_directory",
+  "list_files",
+  "glob",
+  "grep",
+  "search_text",
+]);
+function independent(first: Call, next: Call) {
+  if (!independentReads.has(first.name) || !independentReads.has(next.name))
+    return false;
+  if (first.name !== "read_file" || next.name !== "read_file") return true;
+  const a = first.arguments.path,
+    b = next.arguments.path;
+  return (
+    typeof a === "string" &&
+    typeof b === "string" &&
+    resolve(a).toLowerCase() !== resolve(b).toLowerCase()
+  );
 }
 
 // No schema or model value may supply a handler. Validate a whole turn before
@@ -388,6 +418,13 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
   )
     return finish(2, "blocked", "Invalid run limits");
   const signal = runSignal(o.signal, timeoutMs);
+  function start(stepId: string, call: Call) {
+    checkDeadline(signal);
+    actions++;
+    change("executing", call.name);
+    o.emit("tool.started", { stepId, name: call.name, callId: call.id });
+    checkDeadline(signal);
+  }
   const failures = new Map(Object.entries(goal.failures ?? {}));
   function serialized<T>(verify: () => T): Promise<T> {
     return o.withEvidence!(() => {
@@ -569,6 +606,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         retries = 0,
         content = "";
       const calls: Call[] = [];
+      let parallel: Support | undefined;
       const fragments = new Set<number>();
       try {
         checkDeadline(signal);
@@ -576,6 +614,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         // A reservation can be cancelled by a status listener or while
         // awaiting prepare(). No bytes have left via the adapter yet.
         checkDeadline(signal);
+        parallel = o.parallelTools;
         adapterStarted = true;
         for await (const event of o.adapter.generate(request, signal)) {
           // Keep the transport receipt even if cancellation interrupted a
@@ -651,6 +690,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       }
       checkDeadline(signal);
       change("validating", stepId);
+      if (calls.length > 1 && (parallel === "no" || o.parallelTools === "no"))
+        throw fault(5, "Multiple calls violate the serial tool policy");
       if (
         calls.some((call) => !request.tools?.some((t) => t.name === call.name))
       )
@@ -772,17 +813,49 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       requestedEvidence = false;
       let adapt = false;
       let stalled = false;
-      for (const call of calls) {
-        checkDeadline(signal);
-        actions++;
-        change("executing", call.name);
-        o.emit("tool.started", { stepId, name: call.name, callId: call.id });
-        checkDeadline(signal);
-        const { [revisedArguments]: revised, ...result } = await o.execute(
-          call,
-          signal,
-          () => change("awaiting_approval", call.name),
-        );
+      // Run at most two adjacent reads. Drain both handlers, even on a
+      // rejection, then commit results and goals in original call order.
+      // No subsequent work is started before both commits have succeeded.
+      let sibling: PromiseSettledResult<Result> | undefined;
+      for (const [index, call] of calls.entries()) {
+        const next = calls[index + 1];
+        let response: Result;
+        if (sibling) {
+          if (sibling.status === "rejected") throw sibling.reason;
+          response = sibling.value;
+          sibling = undefined;
+        } else if (
+          next &&
+          parallel === "yes" &&
+          independent(call, next) &&
+          o.parallelTools === "yes" &&
+          o.canReadWithoutApproval?.()
+        ) {
+          // A synchronous listener can cancel the batch or fail to journal
+          // either start. Announce both before launching either handler.
+          const pair = [call, next];
+          for (const read of pair) start(stepId, read);
+          const [first, second] = await Promise.allSettled(
+            pair.map(async (read) => {
+              checkDeadline(signal);
+              if (o.parallelTools !== "yes" || !o.canReadWithoutApproval?.())
+                throw fault(3, "Concurrent read policy changed");
+              return o.execute(read, signal, () => {
+                // A late policy change must never open concurrent prompts.
+                throw fault(3, "Concurrent read requires approval");
+              });
+            }),
+          );
+          if (first.status === "rejected") throw first.reason;
+          response = first.value;
+          sibling = second;
+        } else {
+          start(stepId, call);
+          response = await o.execute(call, signal, () =>
+            change("awaiting_approval", call.name),
+          );
+        }
+        const { [revisedArguments]: revised, ...result } = response;
         change("verifying", call.name);
         const actualArgs = revised ?? call.arguments;
         regression?.observe({ ...call, arguments: actualArgs }, result);
