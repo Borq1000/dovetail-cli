@@ -411,6 +411,9 @@ async function runInner(o: Run) {
         o.channel?.event("ui.usage", {
           input: usage.input,
           output: usage.output,
+          cached: usage.cached,
+          cacheWrite: usage.cacheWrite,
+          reasoning: usage.reasoning,
           cost,
           currency: p?.tariff?.currency,
         });

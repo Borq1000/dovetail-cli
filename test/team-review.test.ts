@@ -427,3 +427,38 @@ test("seed 53166: forty dependency graphs keep ownership and exact-once reports 
   }
   assert.equal(reports, 480);
 });
+
+test("F023 F025 dashboard separates per-request input from cumulative reported details, including missing and zero", async (t) => {
+  const { team, start, store, id } = fixture(t);
+  const a = start("qa");
+  const { Dashboard } = await import("../src/tui/dashboard.js");
+  const lines = () =>
+    new Dashboard().rows(team.board(), 160, 28, "en").join("\n");
+  a.event("ui.model", { model: "local", window: 10000, threshold: 7400 });
+  a.event("request.reserved", { size: 3000 });
+  a.event("ui.usage", {
+    input: 1000,
+    output: 110,
+    cached: 0,
+    cacheWrite: 12,
+    reasoning: 20,
+  });
+  assert.match(lines(), /1000 \/ 10000 tok.*90%/);
+  assert.match(lines(), /cache 0.*write 12.*reasoning 20/i);
+  a.event("request.reserved", { size: 3500 });
+  assert.doesNotMatch(lines(), /1000 \/ 10000 tok/);
+  assert.match(lines(), /3900 B → compact/);
+  a.event("ui.usage", { input: 2000, output: 100, cached: 45, reasoning: 40 });
+  assert.match(lines(), /2000 \/ 10000 tok.*80%/);
+  assert.match(lines(), /cache 45.*write \?.*reasoning 60/i);
+  assert.match(lines(), /3000↑ 210↓/);
+  const restored = new Team(store, id);
+  assert.match(
+    new Dashboard().rows(restored.board(), 160, 28, "ru").join("\n"),
+    /Кэш 45.*запись \?.*рассуждения 60/,
+  );
+  a.event("request.reserved", { size: 4000 });
+  a.event("usage.unknown", {});
+  assert.match(lines(), /cache \?.*write \?.*reasoning \?/i);
+  assert.doesNotMatch(lines(), /2000 \/ 10000 tok/);
+});

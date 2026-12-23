@@ -65,9 +65,9 @@
   "F238": [
     "Частично",
     "src/core/index.ts runAgent, src/obligations.ts evaluate, src/queue.ts GoalQueue.finish",
-    "test/core.test.ts A19, test/obligations.test.ts, test/live.e2e.ts",
-    "Отсутствующая, упавшая, устаревшая или чужая проверка не дала успешный статус в отрицательных пробах.",
-    "В ed44c70 контрольный scripts/live.mjs не подтвердил успех исправления при check_rates 1 → 0. Одного имени команды после усиления проверки недостаточно."
+    "scripts/live.mjs, test/live.e2e.ts, eval/controller-contract.mjs, docs/controller-positive.md",
+    "Исправлен контроль контракта, проверены повтор команды и независимый тест. Отклонена неразличающая регрессия даже при коде CLI 0",
+    "Пройден сценарий контроллера с локальным поставщиком. Качество самостоятельного выбора проверки моделью неизвестно"
   ],
   "F239": [
     "Частично",

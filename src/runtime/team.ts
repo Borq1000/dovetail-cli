@@ -17,6 +17,10 @@ type Member = {
   parent?: string;
   model?: string;
   input?: number;
+  lastPromptInput?: number | null;
+  cached?: number | null;
+  cacheWrite?: number | null;
+  reasoning?: number | null;
   output?: number;
   unknownUsage?: boolean;
   costMicros?: number;
@@ -154,6 +158,10 @@ export class Team {
       window,
       threshold,
       input,
+      lastPromptInput,
+      cached,
+      cacheWrite,
+      reasoning,
       output,
       costMicros,
       currency,
@@ -172,6 +180,10 @@ export class Team {
           window,
           threshold,
           input,
+          lastPromptInput,
+          cached,
+          cacheWrite,
+          reasoning,
           output,
           costMicros,
           currency,
@@ -412,6 +424,15 @@ export class Team {
     if (type === "text.delta" || this.active.get(member.id)?.member !== member)
       return;
     if (type === "ui.usage") {
+      member.lastPromptInput = Number(data.input);
+      for (const key of ["cached", "cacheWrite", "reasoning"] as const) {
+        const reported = data[key];
+        const prior = member[key];
+        member[key] =
+          typeof reported === "number" && prior !== null
+            ? (prior ?? 0) + reported
+            : null;
+      }
       member.input = (member.input ?? 0) + Number(data.input);
       member.output = (member.output ?? 0) + Number(data.output);
       if (typeof data.cost === "number") {
@@ -423,6 +444,8 @@ export class Team {
     }
     if (type === "usage.unknown") {
       member.unknownUsage = true;
+      member.cached = member.cacheWrite = member.reasoning = null;
+      member.lastPromptInput = null;
       this.metrics(member);
     }
     if (type === "ui.model") {
@@ -462,6 +485,7 @@ export class Team {
     if (type === "request.reserved") {
       member.requests++;
       member.size = Number(data.size);
+      member.lastPromptInput = null;
       this.metrics(member);
     }
     if (
@@ -504,20 +528,14 @@ export class Team {
       this.append(member.id, kind, label, detail);
       return;
     }
-    const entry = this.db.appendActivity(
-      this.session,
-      member.attempt,
-      {
-        id: member.id,
-        type,
-        kind,
-        label: label.slice(0, 200),
-        detail:
-          detail.length > 6000
-            ? detail.slice(0, 5984) + "\n[truncated]"
-            : detail,
-      },
-    );
+    const entry = this.db.appendActivity(this.session, member.attempt, {
+      id: member.id,
+      type,
+      kind,
+      label: label.slice(0, 200),
+      detail:
+        detail.length > 6000 ? detail.slice(0, 5984) + "\n[truncated]" : detail,
+    });
     this.append(member.id, entry.kind, entry.label, entry.detail);
   }
   changed(member: Member) {

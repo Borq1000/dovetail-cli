@@ -22,6 +22,10 @@ export type BoardMember = {
   problem?: string;
   summary?: string;
   input?: number;
+  lastPromptInput?: number | null;
+  cached?: number | null;
+  cacheWrite?: number | null;
+  reasoning?: number | null;
   output?: number;
   costMicros?: number;
   currency?: string;
@@ -297,6 +301,30 @@ export class Dashboard {
         ...(m.problem ? ["! " + m.problem] : []),
         (en ? "Task " : "Задача ") + m.task,
         (m.tool ?? "—") + " · " + m.requests + " API · " + usageLabel(m),
+        ...(m.input !== undefined || m.unknownUsage
+          ? [
+              (en ? "Cache " : "Кэш ") +
+                (m.cached ?? "?") +
+                (en ? " · write " : " · запись ") +
+                (m.cacheWrite ?? "?") +
+                (en ? " · reasoning " : " · рассуждения ") +
+                (m.reasoning ?? "?"),
+            ]
+          : []),
+        ...(m.lastPromptInput != null && m.window
+          ? [
+              (en ? "Last input " : "Последний ввод ") +
+                m.lastPromptInput +
+                " / " +
+                m.window +
+                " tok · " +
+                Math.max(
+                  0,
+                  Math.floor((100 * (m.window - m.lastPromptInput)) / m.window),
+                ) +
+                (en ? "% left before output" : "% до ответа"),
+            ]
+          : []),
         (en ? "Input bound " : "Предел ввода ") + contextLabel(m),
         ...(m.summary ? [m.summary] : []),
       ];

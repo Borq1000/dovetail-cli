@@ -72,8 +72,8 @@
   "F085": [
     "Частично",
     "validateControls, prepare, interactive /effort",
-    "provider-contracts.e2e и provider-consistency.test",
-    "Сохранено medium, несовместимый effort из каталога блокирует вызов",
+    "test/profile-race.test.ts, test/provider-contracts.test.ts",
+    "Оспоренный каталогом high и отсутствующий в профиле уровень отклонены. В единственном запросе принят low",
     "Нужна достоверная шкала для каждой модели"
   ],
   "F086": [

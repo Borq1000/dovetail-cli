@@ -226,7 +226,7 @@
   "F073": [
     "Частично",
     "src/security/approvals.ts ApprovalBook.guard и revoke, src/config.ts trustVersion, src/interactive.ts /approvals",
-    "test/scoped-approval.test.ts, test/authority.test.ts, test/approvals_conpty.py, test/worker-protection.e2e.ts",
+    "test/authority.test.ts, test/approvals_conpty.py, test/hierarchy.e2e.ts, test/browser-profile.test.ts, test/worker-protection.e2e.ts",
     "Другой экземпляр потерял право после revoke. Отзыв и повтор доверия между вопросом и записью не восстановили доступ, ConPTY подтвердил отзыв одного правила",
     "Нельзя отменить уже совершённый эффект. Нет общего немедленного механизма остановки внешних stdio и всех процессов по ID правила"
   ],
@@ -282,8 +282,8 @@
   "F104": [
     "Частично",
     "src/broker.ts Broker.effect и executeChecked, src/mcp/index.ts Mcp.call, src/store/index.ts Store.begin и assertResolved",
-    "test/mcp.test.ts, test/authority.test.ts G05, отдельный локальный HTTP-прогон 7cd4e84",
-    "Сервер разорвал соединение после увеличения счётчика tools/call. После reconnect повтор через Broker запрещён, счётчик остался 1. После переоткрытия Store сохранился неизвестный эффект",
+    "test/mcp-n09.test.ts, docs/mcp-qa.md",
+    "После потери ответа и 401 после совершения эффекта до сверки повтор блокируется даже при повторном открытии хранилища",
     "Нет сверки результата с внешним сервером по идентификатору операции. Не испытан разрыв в середине каждого транспорта"
   ],
   "F105": [
@@ -478,7 +478,7 @@
   "F132": [
     "Частично",
     "src/mcp/browser-profile.ts, /mcp profile",
-    "test/browser-profile.test.ts, docs/browser-profile.md",
+    "test/browser-profile.test.ts, docs/browser-profile.md, docs/browser-review.md",
     "Реальный Chrome и локальный тестовый вход, повторные согласованные измерения одной вкладки. На контрольном порте ноль соединений",
     "До 10 минут в отдельном изолированном контексте. Нет присоединения к личному профилю или восстановления после выхода"
   ]
