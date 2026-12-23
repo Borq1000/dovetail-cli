@@ -231,6 +231,7 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
     const result = await run(
       0,
       ...build,
+      "--machine-contract",
       "--check",
       "python -m unittest",
       "--check",

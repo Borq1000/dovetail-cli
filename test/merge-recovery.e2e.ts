@@ -300,6 +300,15 @@ for (const build of [false, true])
         const approved = first.events.find((e) => e.type === "worker.approved");
         assert(approved && invalid && approved.seq > invalid.seq);
         assert.deepEqual(approved.data.paths, ["left.cjs"]);
+        const pendingCandidate = first.events.find(
+          (e) => e.type === "worker.candidate" && e.data.profile === "left",
+        );
+        assert.equal(pendingCandidate?.data.code, 6);
+        assert.ok(pendingCandidate?.data.confirmation.length);
+        assert.deepEqual(
+          approved.data.confirmed,
+          pendingCandidate?.data.confirmation,
+        );
         const result = first.events.find((e) => e.type === "worker.result");
         assert.equal(result?.data.phase, "checkout");
         assert.deepEqual(result?.data.selected, [1]);

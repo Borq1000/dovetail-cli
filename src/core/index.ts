@@ -90,6 +90,10 @@ export interface AgentOptions {
   maxOutputTokens?: number;
   maxInputBytes?: number;
   verifyObjective?: boolean;
+  // Trusted caller option, never restored from a goal or enabled by a model.
+  machineContract?: boolean;
+  /** A worker patch must be replayable before becoming a proposal. */
+  requireReplay?: boolean;
 }
 export type State =
   | "idle"
@@ -253,7 +257,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         o.outputSchema,
       )
     : undefined;
-  const strict = o.mode === "build" && (!!o.verificationRoot || !!goal.queueId);
+  const strict =
+    (o.mode === "build" && (!!o.verificationRoot || !!goal.queueId)) ||
+    (o.mode !== "build" && !!goal.acceptanceChecks.length);
   // Restored checks are historical until the caller can prove the revision.
   if (!o.currentRevision) goal.doneEvidence.forEach((c) => (c.stale = true));
   const {
@@ -333,7 +339,12 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     if (!revision) throw fault(6, "Missing verification revision");
     for (const c of goal.doneEvidence)
       if (c.revision !== revision) c.stale = true;
-    const result = evaluate(goal, revision, o.verificationRoot);
+    const result = evaluate(goal, revision, o.verificationRoot,
+      o.mode === "build" && !goal.queueId && o.machineContract === true);
+    if (
+      o.requireReplay && o.mode === "build" && paths.size &&
+      !goal.doneEvidence.some(c => !c.stale && c.revision === revision && c.exitCode === 0)
+    ) result.missing.push("Worker changes require a current successful test");
     if (result.artifacts.length && o.currentRevision() !== revision)
       throw fault(6, "Workspace changed during verification");
     return result;

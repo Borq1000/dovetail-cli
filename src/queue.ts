@@ -65,7 +65,11 @@ export class GoalQueue {
         /* No read access or unknown effects. */
       }
       for (const item of closed) {
-        if (!current || item.receipt?.evaluation.revision !== current)
+        if (
+          !current ||
+          item.receipt?.evaluation.revision !== current ||
+          item.receipt.evaluation.policy !== 2
+        )
           item.state = "stale";
       }
     }

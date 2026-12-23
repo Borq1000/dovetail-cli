@@ -161,7 +161,7 @@ class Acceptance(unittest.TestCase):
             output = subprocess.run(
                 [NODE, CLI, "exec", "--json", "--mode", "build", "--permissions", "workspace",
                  "--send", "workspace", "--max-steps", "8",
-                 "--check", "regression:python3 -m unittest -v",
+                 "--machine-contract", "--check", "regression:python3 -m unittest -v",
                  "--check", "sha256:test_rates.py=" + sha256(green["test_rates.py"]).hexdigest(),
                  "--check", "sha256:rates.py=" + sha256(green["rates.py"]).hexdigest(),
                  "Add a new regression test. Fix the student discount in rates.py."],

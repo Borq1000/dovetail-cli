@@ -299,6 +299,7 @@ test(
       },
       mode: "build",
       task: "Fix layout overflow and verify",
+      machineContract: true,
       goal: {
         acceptanceChecks: [
           "contains:index.html=width:100%",
@@ -647,6 +648,7 @@ test(
       },
       mode: "build",
       task: "Repair layout and submit control and verify at three viewport widths",
+      machineContract: true,
       goal: {
         acceptanceChecks: [
           "contains:layout.css=width:100%",

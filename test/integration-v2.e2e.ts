@@ -492,7 +492,14 @@ test(
     );
     assert.equal(
       failed.events.filter(
-        (e) => e.type === "worker.candidate" && e.data.code === 0,
+        (e) =>
+          e.type === "worker.candidate" &&
+          e.data.code === 6 &&
+          e.data.confirmation?.length &&
+          e.data.checks.some(
+            (check: { exitCode: number; stale?: boolean }) =>
+              check.exitCode === 0 && !check.stale,
+          ),
       ).length,
       2,
     );
@@ -521,7 +528,15 @@ test(
     const success = state();
     assert.equal(success.id, failed.id);
     assert.equal(success.goal.id, failed.goal.id);
-    assert.equal(success.goal.state, "completed", second.slice(-2800));
+    assert.equal(
+      success.goal.state,
+      "awaiting_confirmation",
+      second.slice(-2800),
+    );
+    assert.equal(success.goal.receipt?.approvedAt, undefined);
+    assert.deepEqual(success.goal.receipt?.evaluation.pending, [
+      "human: " + failed.goal.objective,
+    ]);
     assert.equal(success.goal.receipt?.evaluation.revision, revision(root));
     assert.deepEqual(
       success.events
@@ -636,6 +651,18 @@ test(
       options,
     );
     assert.equal(String(oracle).trim(), "101101");
+    assert.equal(approved.data.confirmed.length, 2);
+    const beforeApproval = traffic.flat().length;
+    await run(["/goal approve " + success.goal.id]);
+    const accepted = state();
+    assert.equal(accepted.goal.state, "completed");
+    assert.equal(
+      accepted.goal.receipt?.attemptId,
+      success.goal.receipt?.attemptId,
+    );
+    assert.equal(accepted.goal.receipt?.evaluation.revision, revision(root));
+    assert.ok(accepted.goal.receipt?.approvedAt);
+    assert.equal(traffic.flat().length, beforeApproval);
     t.diagnostic(
       "Rejected incompatible pair before approval. Retried same board and goal. " +
         traffic.flat().length +

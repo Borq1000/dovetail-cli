@@ -12,7 +12,7 @@ import { type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -115,6 +115,7 @@ async function main() {
       continue: bool,
       probe: bool,
       "verify-objective": bool,
+      "machine-contract": bool,
       schema: str,
       check: { ...str, multiple: true },
       constraint: { ...str, multiple: true },
@@ -199,6 +200,8 @@ async function main() {
     fail(usage);
   if ((v.check || v.constraint) && cmd !== "exec")
     fail("Checks and constraints require exec");
+  if (v["machine-contract"] && (!v.check?.length || cmd !== "exec" || !p))
+    fail("--machine-contract requires exec with explicit --check and a model profile");
   if (v.check && mode !== "build") fail("Checks require build mode");
   if ([...(v.check || []), ...(v.constraint || [])].some((x) => !x.trim()))
     fail("Empty check or constraint");
@@ -296,6 +299,7 @@ async function main() {
       send: v.send,
       outputSchema: v.schema ? JSON.parse(v.schema) : undefined,
       verifyObjective: v["verify-objective"],
+      machineContract: v["machine-contract"],
       goal: {
         constraints: v.constraint || [],
         acceptanceChecks: v.check || [],

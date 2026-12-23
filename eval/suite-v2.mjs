@@ -112,6 +112,7 @@ try {
       "--max-steps",
       "16",
       "--verify-objective",
+      "--machine-contract",
       "--check",
       "regression:" + command,
       "--check",

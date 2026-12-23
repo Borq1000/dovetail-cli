@@ -12,6 +12,9 @@ export interface Candidate {
   code: number;
   answer: string;
   metrics?: unknown;
+  /** Only the interactive caller, with a separate user decision and replay,
+   * can propose a pending worker for integration. It is not a success. */
+  confirmation?: string[];
 }
 interface Change {
   path: string;
@@ -36,8 +39,17 @@ export interface Comparison {
   ) => Promise<number | number[]>;
   /** Called before taking a snapshot, disclosing previews, verifying and writing. */
   authorize?: () => void;
+  applyPending?: (
+    changes: Change[],
+    assertFresh: () => void,
+    pending: string[],
+  ) => Promise<void>;
   /** Must call assertFresh after any await and immediately before the write. */
-  apply: (changes: Change[], assertFresh: () => void) => Promise<void>;
+  apply: (
+    changes: Change[],
+    assertFresh: () => void,
+    pending?: string[],
+  ) => Promise<void>;
   /** Must reject a negative or missing check. Receives the combined tree before any root change. */
   verify: (
     integration: string,
@@ -275,6 +287,7 @@ export async function compare(o: Comparison): Promise<string> {
         const summary = JSON.stringify({
           profile,
           exitCode: result.code,
+          confirmation: result.confirmation,
           checks: result.checks,
           metrics: result.metrics,
           durationMs: Date.now() - start,
@@ -285,7 +298,11 @@ export async function compare(o: Comparison): Promise<string> {
           draft: result.code !== 0 && diff ? redact(diff) : null,
           changes,
           text:
-            (result.code === 0 ? "" : "Draft only • ") +
+            (result.code === 0
+              ? ""
+              : result.confirmation?.length
+                ? "Awaiting confirmation • "
+                : "Draft only • ") +
             redact(summary + "\n" + result.answer + "\n" + diff),
         };
       }),
@@ -321,7 +338,10 @@ export async function compare(o: Comparison): Promise<string> {
       reports.map((r) => (r.status === "fulfilled" ? r.value.draft : null)),
       reports.flatMap((r, i) =>
         r.status === "fulfilled" &&
-        r.value.result.code === 0 &&
+        (r.value.result.code === 0 ||
+          (o.applyPending &&
+            r.value.result.code === 6 &&
+            r.value.result.confirmation?.length)) &&
         r.value.changes.length
           ? [i]
           : [],
@@ -335,7 +355,14 @@ export async function compare(o: Comparison): Promise<string> {
       const selected = reports[index];
       if (!selected || selected.status === "rejected")
         throw Error("Unavailable selection");
-      if (selected.value.result.code !== 0)
+      if (
+        selected.value.result.code !== 0 &&
+        !(
+          o.applyPending &&
+          selected.value.result.code === 6 &&
+          selected.value.result.confirmation?.length
+        )
+      )
         throw Error(
           "Unavailable candidate: worker returned " +
             selected.value.result.code,
@@ -397,7 +424,11 @@ export async function compare(o: Comparison): Promise<string> {
       assertRoot();
     };
     assertFresh();
-    await o.apply(changes, assertFresh);
+    const pending = candidates.flatMap((c) => c.confirmation ?? []);
+    if (pending.length) {
+      if (!o.applyPending) throw Error("Manual decision required");
+      await o.applyPending(changes, assertFresh, pending);
+    } else await o.apply(changes, assertFresh);
     assertRoot(expected);
     return evidence.summary;
   } finally {

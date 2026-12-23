@@ -46,6 +46,7 @@ export type Run = {
   budget?: Budget;
   send?: string;
   verifyObjective?: boolean;
+  machineContract?: boolean;
   context: string;
   pinned?: MemorySnapshot;
   accounting?: Attribution;
@@ -229,13 +230,15 @@ async function runInner(o: Run) {
   return runAgent({
     outputSchema: o.outputSchema,
     mode,
+    requireReplay: !!o.ledger,
+    machineContract: o.machineContract,
     ...(o.verifyObjective ? { verifyObjective: true } : {}),
     maxInputBytes: p ? windowOf(p) - outputOf(p) - 512 : undefined,
     currentRevision: () => {
       verificationRoot();
       return revision(config.root);
     },
-    ...(o.goal?.queueId || (p && !o.ledger) || o.goal?.acceptanceChecks?.length
+    ...(o.goal?.queueId || p || o.goal?.acceptanceChecks?.length
       ? { verificationRoot }
       : {}),
     task: o.task,

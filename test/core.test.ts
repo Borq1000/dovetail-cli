@@ -351,7 +351,8 @@ test("Objective audit requires the actual artifact and fresh command in a strict
     });
     const out = await runner.run();
     const audits = out.messages.filter(
-      (m) => m.role === "user" && m.content.includes("audit the original request"),
+      (m) =>
+        m.role === "user" && m.content.includes("audit the original request"),
     );
     assert.equal(audits.length, content === "Hello" ? 1 : 0);
     assert.equal(out.status === "completed", content === "Hello");
@@ -709,3 +710,57 @@ test("F236 low-information loops cannot exhaust a long step budget even with one
   assert.match(result.next, /Repeated read/);
   assert.equal(runner.requests.length, 4);
 });
+
+test("G03 an edited incidental artifact and unrelated passing smoke cannot prove a compound goal", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-scope-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "README.md");
+  for (const criterion of [
+    "contains:README.md=Title",
+    "file:README.md=Title",
+  ]) {
+    writeFileSync(file, "Initial");
+    const result = await setup([[call("1", "edit"), call("2"), done], ready], {
+      task: "Implement authentication and document the new system in README.md",
+      goal: { acceptanceChecks: [criterion, "node --test"] },
+      currentRevision: () => "v1",
+      verificationRoot: () => root,
+      async execute(c) {
+        if (c.name === "test") return checked();
+        writeFileSync(file, "Title");
+        return { ok: true, paths: ["README.md"], content: "edited" };
+      },
+    }).run();
+    assert.equal(result.status, "awaiting_confirmation");
+    assert.equal(result.goal.verification?.passed.length, 2);
+    assert.match(result.goal.verification!.pending[0], /authentication/);
+  }
+});
+for (const mode of ["plan", "review", "ask"] as const) {
+  test(
+    "G03 " + mode + " honors specialist criteria before releasing dependencies",
+    async (t) => {
+      const root = realpathSync.native(
+        mkdtempSync(join(tmpdir(), "dt-criteria-")),
+      );
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const attempt = () =>
+        setup([ready], {
+          mode,
+          tools: [],
+          task: "Check the interface",
+          goal: { acceptanceChecks: ["exists:spec.json", "human:sign off"] },
+          currentRevision: () => "v1",
+          verificationRoot: () => root,
+        }).run();
+      const absent = await attempt();
+      assert.notEqual(absent.code, 0);
+      assert.match(absent.next, /spec.json/);
+      writeFileSync(join(root, "spec.json"), "{}");
+      const pending = await attempt();
+      assert.equal(pending.status, "awaiting_confirmation");
+      assert.notEqual(pending.code, 0);
+      assert.deepEqual(pending.goal.verification?.pending, ["human: sign off"]);
+    },
+  );
+}

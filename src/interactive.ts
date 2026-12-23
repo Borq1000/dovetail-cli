@@ -2710,6 +2710,7 @@ export async function interactive(o: Options) {
     });
     const results: Report[] = [];
     const selectedIndices = new Set<number>();
+    const pendingCandidates = new Set<number>();
     if (
       kind === "delegate" &&
       !["plan", "research", "build", "review"].includes(role)
@@ -3186,7 +3187,15 @@ export async function interactive(o: Options) {
                 revision,
               })),
             };
-            if (out.code === 0 && out.paths.length)
+            const verification = out.goal.verification;
+            const confirmation =
+              mode === "build" && out.status === "awaiting_confirmation" &&
+              verification && !verification.missing.length &&
+              verification.pending.length && out.paths.length
+                ? verification.pending.map((item) => c.clean(item))
+                : undefined;
+            if (confirmation) pendingCandidates.add(index);
+            if ((out.code === 0 || confirmation) && out.paths.length)
               tests.set(
                 out,
                 replays(store, session.id, path, out.checks, id === "demo"),
@@ -3197,12 +3206,14 @@ export async function interactive(o: Options) {
               attemptId: channel.member.attempt,
               profile: id,
               code: out.code,
+              confirmation,
               paths: out.paths,
               checks: out.checks,
               outcome: c.clean(out.answer).slice(0, 2000),
               untrusted: true,
             });
             return Object.assign(out, {
+              confirmation,
               metrics: {
                 durationMs: performance.now() - start,
                 requests: db
@@ -3335,17 +3346,27 @@ export async function interactive(o: Options) {
           );
           return { passed: verified.length > 0, summary: fmt(verified) };
         },
-        async apply(changes, assertFresh) {
+        async applyPending(changes, assertFresh, pending) {
+          await this.apply(changes, assertFresh, pending);
+        },
+        async apply(changes, assertFresh, pending: string[] = []) {
           phase = "confirmation";
           const patch = broker.files.prepareMerge(changes);
           record("worker.confirming", { batch, paths: patch.paths });
-          if (!(await approve(patch.diff))) fail("Merge declined", 3);
+          const prompt = pending.length
+            ? patch.diff + "\n" + tr(
+              "Подтвердите результат по каждому условию и применение патча ",
+              "Confirm each requirement and approve applying the patch ",
+            ) + JSON.stringify(pending)
+            : patch.diff;
+          if (!(await approve(prompt))) fail("Merge declined", 3);
           assertFresh();
           phase = "apply";
           const receipt = {
             batch,
             paths: patch.paths,
             hash: hash(patch.diff),
+            confirmed: pending,
             base: revision(root),
           };
           record("worker.approved", receipt);
@@ -3392,7 +3413,7 @@ export async function interactive(o: Options) {
         mode === "build" &&
         (!transferred || !selectedIndices.has(i) || !r.paths.length)
           ? { ...r, ok: false, risk: "No verified integration" }
-          : r,
+          : pendingCandidates.has(i) ? { ...r, ok: true } : r,
       );
     } catch (error) {
       record("worker.result", {

@@ -140,6 +140,7 @@ for (const task of selected)
           "--max-minutes",
           String(minutes),
           ...(verifyObjective ? ["--verify-objective"] : []),
+          "--machine-contract",
           "--check",
           "regression:" + task.command.join(" "),
           "--check",

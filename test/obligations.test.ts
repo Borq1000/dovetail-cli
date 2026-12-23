@@ -190,6 +190,10 @@ test("G03 stale when access revoked or effects unknown, fail closed for legacy c
   assert.equal(queue.list()[0].state, "stale");
   db.finish(id, "op", {});
   assert.equal(queue.list()[0].state, "completed");
+  const legacy = queue.list()[0];
+  delete legacy.receipt!.evaluation.policy;
+  db.append(id, "task.queue", legacy);
+  assert.equal(queue.list()[0].state, "stale");
   db.append(id, "task.queue", { ...task, state: "completed" });
   assert.equal(queue.list()[0].state, "stale");
 });
@@ -264,12 +268,13 @@ test("regression with append requires a preserved prefix, real addition, code ch
     assert.ok(evaluate(goal, "new", () => root).missing.length);
   }
   writeFileSync(artifact, prefix + "\ntest()");
-  const evidence = evaluate(goal, "new", () => root);
+  assert.ok(evaluate(goal, "new", () => root).pending.length);
+  const evidence = evaluate(goal, "new", () => root, true);
   assert.equal(evidence.passed.length, 2);
   assert.equal(evidence.pending.length, 0);
   assert.ok(
-    evaluate({ ...goal, artifacts: ["report.txt"] }, "new", () => root).pending
-      .length,
+    evaluate({ ...goal, artifacts: ["report.txt"] }, "new", () => root, true)
+      .pending.length,
   );
   assert.ok(
     evaluate({ ...goal, doneEvidence: [check] }, "new", () => root).missing
@@ -277,10 +282,50 @@ test("regression with append requires a preserved prefix, real addition, code ch
   );
 });
 
-test("G03 compound product goal stays pending after producing a single correctly named file",t=>{
- const {root,artifact}=fixture(t);
- writeFileSync(artifact,"created");
- const verdict=evaluate({objective:"Implement authentication for a new application and create a report",acceptanceChecks:["file:report.txt=created"],constraints:[],artifacts:["report.txt"],doneEvidence:[]},"head",()=>root);
- assert.equal(verdict.artifacts.length,1);
- assert.equal(verdict.pending.length,1);
+test("G03 compound product goal stays pending after producing a single correctly named file", (t) => {
+  const { root, artifact } = fixture(t);
+  writeFileSync(artifact, "created");
+  const verdict = evaluate(
+    {
+      objective:
+        "Implement authentication for a new application and create a report",
+      acceptanceChecks: ["file:report.txt=created"],
+      constraints: [],
+      artifacts: ["report.txt"],
+      doneEvidence: [],
+    },
+    "head",
+    () => root,
+  );
+  assert.equal(verdict.artifacts.length, 1);
+  assert.equal(verdict.pending.length, 1);
+});
+
+test("G03 witnesses and artifacts reject the same excluded directory aliases", (t) => {
+  const { root } = fixture(t);
+  const old = revision(root);
+  for (const name of [
+    "NODE_MODULES",
+    "__PyCache__",
+    ".VENV",
+    ".Pytest_Cache",
+  ]) {
+    const dir = process.platform === "win32" ? name : name.toLowerCase();
+    mkdirSync(join(root, dir));
+    const path = dir + "/sample.txt";
+    writeFileSync(join(root, path), "ok");
+    const result = evaluate(
+      {
+        objective: "Create " + path,
+        acceptanceChecks: ["file:" + path + "=ok"],
+        constraints: [],
+        doneEvidence: [],
+      },
+      old,
+      () => root,
+    );
+    assert.ok(result.missing.length, path);
+    assert.equal(result.artifacts.length, 0);
+    assert.equal(revision(root), old);
+  }
 });

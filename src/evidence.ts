@@ -3,6 +3,17 @@ import { readdirSync } from "node:fs";
 import { safePath, readChecked, type ProcessSpec } from "./security/index.js";
 import { join } from "node:path";
 
+const excluded = new Set([
+  "node_modules",
+  ".git",
+  ".venv",
+  "__pycache__",
+  ".pytest_cache",
+]);
+export function excludedFromRevision(name: string) {
+  return excluded.has(process.platform === "win32" ? name.toLowerCase() : name);
+}
+
 /** Content witness for the accessible source tree. Refuse incomplete enumeration. */
 export function revision(root: string) {
   const hash = createHash("sha256");
@@ -12,16 +23,7 @@ export function revision(root: string) {
     for (const item of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     )) {
-      if (
-        [
-          "node_modules",
-          ".git",
-          ".venv",
-          "__pycache__",
-          ".pytest_cache",
-        ].includes(item.name)
-      )
-        continue;
+      if (excludedFromRevision(item.name)) continue;
       if (++count > 30000) throw Error("Verification file limit");
       let path: string;
       try {

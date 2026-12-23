@@ -1,3 +1,5 @@
+import { excludedFromRevision } from "./evidence.js";
+import { relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { readChecked, safePath } from "./security/index.js";
 import type { Goal, Check } from "./core/index.js";
@@ -14,6 +16,7 @@ type Criterion =
   | { kind: "human" | "review"; expected: string };
 
 export type Evaluation = {
+  policy?: 2;
   revision: string;
   criteria: Criterion[];
   missing: string[];
@@ -79,7 +82,7 @@ type Contract = Pick<Goal, "objective" | "acceptanceChecks" | "constraints"> &
 
 /** Only narrow, unambiguous forms can supply a machine-checkable contract.
  * Free text, review and constraints require a separate user decision. */
-export function criteria(goal: Contract): Criterion[] {
+export function criteria(goal: Contract, machineContract = false): Criterion[] {
   const list = goal.acceptanceChecks.map(criterion);
   const artifact = goal.objective
     .trim()
@@ -90,19 +93,22 @@ export function criteria(goal: Contract): Criterion[] {
   // establish a free-form requirement. Require a concrete deliverable of
   // this attempt and a verification procedure for a general objective.
   const procedure = list.some((c) => "command" in c);
-  let subjective = !procedure || !list.some(
-    (c) =>
-      "path" in c &&
-      goal.artifacts?.includes(c.path) &&
-      (c.kind === "file" ||
-        c.kind === "sha256" ||
-        (c.kind === "contains" && procedure) ||
-        (c.kind === "append" &&
-          list.some((item) => item.kind === "regression") &&
-          goal.artifacts.some(
-            (path) => path !== c.path && !/(?:test|spec)/i.test(path),
-          ))),
-  );
+  let subjective =
+    !machineContract ||
+    !procedure ||
+    !list.some(
+      (c) =>
+        "path" in c &&
+        goal.artifacts?.includes(c.path) &&
+        (c.kind === "file" ||
+          c.kind === "sha256" ||
+          (c.kind === "contains" && procedure) ||
+          (c.kind === "append" &&
+            list.some((item) => item.kind === "regression") &&
+            goal.artifacts.some(
+              (path) => path !== c.path && !/(?:test|spec)/i.test(path),
+            ))),
+    );
   if (artifact) {
     const [, path, value] = artifact;
     const exact = value && artifact[0] === goal.objective.trim();
@@ -139,9 +145,11 @@ export function evaluate(
   goal: Contract & { doneEvidence: Check[] },
   revision: string,
   root: () => string,
+  machineContract = false,
 ): Evaluation {
-  const criteriaList = criteria(goal);
+  const criteriaList = criteria(goal, machineContract);
   const result: Evaluation = {
+    policy: 2,
     revision,
     criteria: criteriaList,
     missing: [],
@@ -160,22 +168,12 @@ export function evaluate(
   for (const [index, c] of criteriaList.entries()) {
     if ("path" in c) {
       try {
-        if (
-          c.path
-            .split(/[\\/]/)
-            .some((p) =>
-              [
-                "node_modules",
-                ".git",
-                ".venv",
-                "__pycache__",
-                ".pytest_cache",
-                "..",
-              ].includes(p),
-            )
-        )
+        if (c.path.split(/[\\/]/).includes("..")) throw Error();
+        const base = root();
+        const absolute = safePath(base, c.path);
+        if (relative(base, absolute).split(sep).some(excludedFromRevision))
           throw Error();
-        const data = readChecked(safePath(root(), c.path), 4 * 1024 * 1024);
+        const data = readChecked(absolute, 4 * 1024 * 1024);
         const digest = sha(data);
         if (c.kind === "append") {
           const [count, hash] = c.expected.split(":");
