@@ -3987,13 +3987,15 @@ export async function interactive(o: Options) {
               out.paths.some((path) => !ownsPath(detail.job.paths, path))
             )
               fail("Candidate changed a path outside its assignment");
-            // A stopped tool loop can leave a provisional assistant message
-            // in answer. Only an actual final reply can supply public claims.
+            // Stopped loops can leave provisional model claims. The runner
+            // replaces those with a local reason for project refusals.
             const last = out.messages.at(-1);
             const final = last?.role === "assistant" && !last.calls?.length;
             if (publishPlan) workerPlan = proposal(out, channel.member.id, id);
             results[index] = observed.finish(
-              final ? out : { ...out, answer: "", next: "Worker " + out.status },
+              final || out.projectDenial
+                ? out
+                : { ...out, answer: "", next: "Worker " + out.status },
               (value) => c.clean(value),
             );
             const verification = out.goal.verification;

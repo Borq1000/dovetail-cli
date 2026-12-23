@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { Mcp } from "../src/mcp/index.js";
 import { run } from "../src/runner.js";
+import { denialKey } from "../src/security/denials.js";
 
 const pixel = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -758,6 +759,115 @@ test("F118 reconnect during schema transmission consent blocks the old model pac
   assert.equal(f.methods.filter((method) => method === "initialize").length, 2);
   assert.equal(f.count(), 0);
 });
+
+for (const stage of ["journal", "queue", "result"]) {
+  test(`F070 project refusal at the delegated MCP ${stage} boundary preserves dispatch evidence`, async (t) => {
+    const f = await fixture(t);
+    const dir = (label: string) => mkdtempSync(join(f.home, label));
+    const config = new Config(f.home, dir("project-"));
+    config.trust(true);
+    const child = new Config(dir("state-"), dir("tree-"));
+    config.bindChild(child);
+    const nested = new Config(dir("nested-"), dir("copy-"));
+    nested.inheritConfiguration(child);
+    const broker = (cfg: Config) => {
+      const db = new Store(cfg.root, ":memory:");
+      t.after(() => db.close());
+      return new Broker(
+        cfg,
+        db,
+        db.create("qa").id,
+        async () => false,
+        "workspace",
+      );
+    };
+    const parent = broker(config);
+    const worker = broker(nested);
+    const name = "mcp_lab__observe";
+    const call = { id: "worker", name, arguments: { text: "private" } };
+    await f.cmd("connect lab");
+    parent.extension = f.mcp;
+    parent.approveExtension = async (_m, _s, _r, _e, deny) => {
+      deny!();
+      return false;
+    };
+    let rule: string | undefined;
+    async function refuse() {
+      const result = await parent.execute(
+        { ...call, id: "peer" },
+        "build",
+        signal(),
+      );
+      assert(result.denied && result.projectDenial);
+      rule = result.projectDenial;
+    }
+    const decisions: string[] = [];
+    const close = await attachServers(
+      parent,
+      worker,
+      {
+        name: "author",
+        description: "author",
+        role: "author",
+        mode: "build",
+        instructions: "edit",
+        tools: [name],
+        mcp: ["lab"],
+      },
+      "bravo",
+      signal(),
+      async (_, action) => {
+        decisions.push(action);
+        if (stage === "result" && action === "MCP result") await refuse();
+        return true;
+      },
+      () => {},
+      async (run) => {
+        if (stage === "queue") await refuse();
+        return run();
+      },
+    );
+    t.after(close);
+    if (stage === "journal") {
+      // Inject a peer write between journal creation and the parent queue.
+      const peer = new Config(config.home, config.root);
+      const begin = worker.db.begin.bind(worker.db);
+      worker.db.begin = (...args) => {
+        begin(...args);
+        rule = peer.denials.save(name, denialKey(call, peer.root, "other"));
+      };
+    }
+    const result = await worker.execute(call, "build", signal());
+    assert(rule);
+    const dispatched = stage === "result";
+    assert.equal(f.count(), dispatched ? 1 : 0);
+    assert.equal(result.ok, dispatched);
+    const finished = (b: Broker) =>
+      b.db
+        .events(b.id)
+        .filter((event) => event.type === "operation.finished")
+        .map((event) => event.data.result);
+    if (dispatched) {
+      assert.match(result.content, /withheld.*Do not retry/);
+      assert.doesNotMatch(result.content, /PRIVATE|structuredContent/);
+      assert.deepEqual(finished(parent), [{ content: result.content }]);
+      assert.deepEqual(finished(worker), [{ ok: true, content: result.content }]);
+    } else {
+      assert.equal(result.projectDenial, rule);
+      assert.deepEqual(finished(parent), []);
+      const receipts = finished(worker);
+      assert.equal(receipts.length, 1);
+      assert.equal(receipts[0].dispatched, false);
+    }
+    for (const b of [parent, worker]) assert.deepEqual(b.db.unknown(b.id), []);
+    assert.equal(
+      (await worker.execute(call, "build", signal())).projectDenial,
+      rule,
+    );
+    assert.equal(decisions.filter((action) => action === "MCP call").length, 1);
+    assert.equal(f.count(), dispatched ? 1 : 0);
+  });
+}
 
 test("N06 mail superseding an approved worker in the MCP queue leaves no unknown effect", async (t) => {
   const f = await fixture(t);

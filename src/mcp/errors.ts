@@ -2,7 +2,7 @@
 // server error, abandoned response or timeout cannot prove non-execution.
 export class McpNotDispatched extends Error {}
 
-// Only raised by the local broker when the caller has new instructions.
+// Only raised by the local broker for newer instructions or a project refusal.
 // A confirmed result is safe to withhold, but must never trigger a retry.
 export class McpSuperseded extends Error {}
 export const supersededResult =

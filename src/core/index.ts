@@ -140,6 +140,7 @@ export type State =
 export interface Outcome {
   code: number;
   status: State;
+  projectDenial?: string;
   answer: string;
   paths: string[];
   checks: Check[];
@@ -891,10 +892,14 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             "paused",
             "Repeated read without new evidence. Supply a new lead or revise the scope before /continue.",
           );
-        if (result.denied)
-          return finish(3, "blocked", result.projectDenial
-            ? result.content
-            : "Permission required: " + call.name);
+        if (result.denied) {
+          if (result.projectDenial)
+            return {
+              ...finish(3, "blocked", result.content),
+              projectDenial: result.projectDenial,
+            };
+          return finish(3, "blocked", "Permission required: " + call.name);
+        }
         if (count >= 3)
           return finish(
             6,

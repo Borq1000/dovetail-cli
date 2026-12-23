@@ -444,9 +444,12 @@ export class Broker {
       (!launching || processSnapshot === JSON.stringify(config.processRules)) &&
       extension === this.extension;
     const current = () => (!stillRequested || stillRequested()) && authorized();
-    const guard = () => {
+    const requireCurrent = () => {
       signal.throwIfAborted();
       if (!current()) fail("Permission changed or trust revoked", 3);
+    };
+    const guard = () => {
+      requireCurrent();
       if (blocked()) fail(denied.content, 3);
     };
     const policy = (effect: Effect, sandbox = false) => ({
@@ -967,11 +970,15 @@ export class Broker {
       return this.effect(
         { name, args: a },
         async () => {
-          guard();
+          requireCurrent();
+          if (blocked()) throw new McpNotDispatched(denied.content);
           const content = await extension!.call(call, signal, () => {
             signal.throwIfAborted();
             if (!authorized()) fail("Permission changed or trust revoked", 3);
-            if (blocked()) fail(denied.content, 3);
+            // The MCP client knows whether the request is still queued or
+            // the response was confirmed. A new denial supersedes consent,
+            // just like new mail. It cannot undo an effect already performed.
+            if (blocked()) throw new McpSuperseded(denied.content);
             if (stillRequested && !stillRequested())
               throw new McpSuperseded("MCP request superseded");
           });
@@ -987,7 +994,13 @@ export class Broker {
           };
         },
         "mcp",
-      );
+      ).catch((error) => {
+        // Only a local pre-dispatch receipt can turn this into a refusal.
+        // Never hide ambiguous transport or journal failures.
+        if (error instanceof McpNotDispatched && denied.projectDenial)
+          return denied;
+        throw error;
+      });
     }
     return denied;
   }
