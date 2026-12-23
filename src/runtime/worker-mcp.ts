@@ -1,6 +1,7 @@
 import type { Broker } from "../broker.js";
 import type { Specialist } from "./registry.js";
 import { Mcp } from "../mcp/index.js";
+import { McpNotDispatched, McpSuperseded } from "../mcp/errors.js";
 
 export type WorkerApproval = "MCP setup" | "MCP call" | "MCP result";
 
@@ -76,7 +77,15 @@ export async function attachServers(
         return exclusive(async () => {
           // A sibling may have spent time reviewing its own result.
           abort.throwIfAborted();
-          current?.();
+          try {
+            current?.();
+          } catch (error) {
+            // Only the child journal is open. No parent effect or RPC has
+            // started yet, so the worker can safely process its new mail.
+            if (error instanceof McpSuperseded)
+              throw new McpNotDispatched(error.message);
+            throw error;
+          }
           check();
           if (!this.tools.some((t) => t.name === request.name))
             throw Error("Tool outside delegated scope");

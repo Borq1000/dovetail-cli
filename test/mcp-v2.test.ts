@@ -443,6 +443,78 @@ import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import { Broker } from "../src/broker.js";
 import { attachServers } from "../src/runtime/worker-mcp.js";
+import { Team } from "../src/runtime/team.js";
+test("N06 mail superseding an approved worker in the MCP queue leaves no unknown effect", async (t) => {
+  const f = await fixture(t);
+  const config = new Config(f.home, f.home);
+  config.trust(true);
+  const broker = (name: string) => {
+    const db = new Store(f.home, ":memory:");
+    t.after(() => db.close());
+    return new Broker(
+      config,
+      db,
+      db.create(name).id,
+      async () => false,
+      "workspace",
+    );
+  };
+  const parent = broker("lead");
+  const child = broker("worker");
+  const team = new Team(parent.db, parent.id);
+  const channel = team.start("bravo", "worker", "author", "task", signal());
+  const name = "mcp_lab__observe";
+  const decisions: string[] = [];
+  const close = await attachServers(
+    parent,
+    child,
+    {
+      name: "author",
+      description: "author",
+      role: "author",
+      mode: "build",
+      instructions: "edit",
+      tools: [name],
+      mcp: ["lab"],
+    },
+    "bravo",
+    channel.signal,
+    async (_, action) => {
+      decisions.push(action);
+      return true;
+    },
+    () => {},
+    async (run) => {
+      // Another worker owns the queue until after this instruction arrives.
+      team.send("bravo", "change direction", "user", "new-direction");
+      return run();
+    },
+  );
+  t.after(close);
+  const call = child
+    .registry("build", false, () => !channel.pending())
+    .find((r) => r.tool.name === name)!;
+  await assert.rejects(
+    call.handle(
+      { name, id: "c", arguments: { text: "obsolete" } },
+      channel.signal,
+      () => {},
+    ),
+    /superseded/,
+  );
+  assert.deepEqual(decisions, ["MCP setup", "MCP setup", "MCP call"]);
+  assert.equal(f.count(), 0);
+  assert.deepEqual(parent.db.unknown(parent.id), []);
+  assert.deepEqual(child.db.unknown(child.id), []);
+  const finished = child.db
+    .events(child.id)
+    .find((e) => e.type === "operation.finished");
+  assert.equal(finished?.data.result.dispatched, false);
+  assert.equal(channel.take(), "change direction");
+  channel.dispatch();
+  channel.settle(true);
+  assert.equal(team.inbox().length, 0);
+});
 test("MCP delegation requires both agent and tool scope, logs parent effect, and revokes before dispatch", async (t) => {
   const f = await fixture(t);
   const c = new Config(f.home, f.home);
