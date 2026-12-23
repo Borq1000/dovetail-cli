@@ -1,6 +1,10 @@
 import type { Strategy } from "./board.js";
 import type { Profile } from "../providers/index.js";
-import { price, strictReservation } from "../store/ledger.js";
+import {
+  COMPLETION_REQUESTS,
+  price,
+  strictReservation,
+} from "../store/ledger.js";
 import { contextLimit, defaultOutput } from "../providers/capabilities.js";
 
 type Resources = {
@@ -56,7 +60,16 @@ export function assessStrategy(text: string, resources: Resources) {
       subject,
     );
   const solo =
-    /\b(?:do not delegate|don't delegate|no (?:subagents|delegation|parallelism)|avoid (?:multiple agents|delegation)|without (?:subagents|delegation))\b|не распараллел|не делегир|без (?:субагентов|делегирования)/u.test(
+    /\b(?:do\s+not|don['’]t)\s+(?:delegate|(?:use|spawn|launch)\s+(?:(?:any|other)\s+)?(?:sub[- ]?agents?|agents?|workers?))\b/u.test(
+      subject,
+    ) ||
+    /\b(?:no|avoid|without)\s+(?:sub[- ]?agents?|multiple agents|delegation|parallelism)\b/u.test(
+      subject,
+    ) ||
+    /не\s+(?:распараллел|делегир)|без\s+(?:субагентов|делегирования)/u.test(
+      subject,
+    ) ||
+    /не\s+(?:использу|запуска|создава|привлека)й(?:те)?\s+(?:других\s+)?(?:суб)?агент/u.test(
       subject,
     );
   const arrangement: Strategy = solo
@@ -73,8 +86,14 @@ export function assessStrategy(text: string, resources: Resources) {
   // one response per specialist. No assumption of equal task durations.
   const calls = arrangement === "team" ? 5 : arrangement === "review" ? 4 : 1;
   const unit = resources.requestMicros;
-  const estimatedMicros =
-    unit != null && Number.isSafeInteger(unit * calls) ? unit * calls : null;
+  const cost = (n: number) =>
+    unit != null && Number.isSafeInteger(unit * n) ? unit * n : null;
+  const estimatedMicros = cost(calls);
+  // The final answer already counts as one request. The ledger also holds
+  // the verification slot throughout delegation, even if it goes unused.
+  const requiredMicros = cost(
+    arrangement === "single" ? calls : calls - 1 + COMPLETION_REQUESTS,
+  );
   const money = resources.remainingMicros;
   const reason = solo
     ? "no-delegation"
@@ -84,11 +103,11 @@ export function assessStrategy(text: string, resources: Resources) {
         ? "context"
         : (resources.maxSteps ?? 3) < 3 || (resources.maxActions ?? 2) < 2
           ? "turn-limit"
-          : money === null || (money !== undefined && estimatedMicros === null)
+          : money === null || (money !== undefined && requiredMicros === null)
             ? "unknown-cost"
             : money !== undefined &&
-                estimatedMicros !== null &&
-                money < estimatedMicros
+                requiredMicros !== null &&
+                money < requiredMicros
               ? "budget"
               : arrangement === "team"
                 ? "parallel-work"
@@ -114,6 +133,7 @@ export function assessStrategy(text: string, resources: Resources) {
     coordinationBytes,
     calls,
     estimatedMicros,
+    requiredMicros,
     remainingMicros: money,
   };
 }

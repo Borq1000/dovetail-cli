@@ -1,6 +1,19 @@
 import type { Goal, Outcome } from "../core/index.js";
 import type { Job, Report } from "./board.js";
 
+// Replay exceptions can contain raw output, private command arguments and
+// expected values. The local worker.result holds details for the operator.
+export function boardFailure(phase: string, error: unknown) {
+  if (phase !== "integration" && phase !== "checkout") return error;
+  const status =
+    phase === "checkout"
+      ? "Applied changes failed checkout verification"
+      : "Integration verification failed";
+  return Object.assign(new Error(status + ". Inspect the local worker log."), {
+    code: 6,
+  });
+}
+
 const fields = [
   "decisions",
   "limitations",
@@ -52,7 +65,11 @@ function publicAnswer(
   clean: (s: string) => string,
 ): Pick<Report, "summary" | "selfReport" | "truncated"> {
   const input = text.trim();
-  if (!/^(?:\{|\[\s*[{"]|(?:~~~|\x60{3})(?:json\b|\s+[\[{]))/i.test(input))
+  // A preamble or trailing prose cannot turn a malformed structured
+  // response into plain text and thereby publish every nested field.
+  if (
+    !/^(?:\{|\[\s*[{"])|\{\s*"|(?:~~~|\x60{3})\s*(?:json\b|[\[{])/i.test(input)
+  )
     return { summary: clean(text) };
   const withheld = {
     summary: "Invalid or oversized structured report. Inspect worker log.",
@@ -131,7 +148,7 @@ export class WorkerReport {
 
 // Reapply the same allowlist at the board and model boundaries, including
 // restored boards. Keep command references only, never raw test output.
-export function compactReport(input: Report): Report {
+export function compactReport(input: Report, model = false): Report {
   let truncated = !!input.truncated;
   const shorten = (text: string, n: number) => {
     if (text.length > n) truncated = true;
@@ -196,8 +213,11 @@ export function compactReport(input: Report): Report {
       !Number.isSafeInteger(exitCode)
     )
       continue;
+    // A check command can encode full argv, inline source and cwd. Only
+    // the local board and verification replay need the command itself.
+    if (model) truncated = true;
     report.checks.push({
-      command,
+      ...(model ? {} : { command }),
       exitCode,
       ...(typeof revision === "string" && revision.length <= 128
         ? { revision }
@@ -246,7 +266,7 @@ export function reportPacket(jobs: Job[], peers = false) {
   const rows = jobs.map(({ key, state, agent, after, tries, report }) => ({
     key,
     ...(peers ? {} : { state, agent, after, tries }),
-    report: report && compactReport(report),
+    report: report && compactReport(report, true),
   }));
   for (const width of [undefined, 384, 96, 0]) {
     const payload = JSON.stringify(

@@ -44,6 +44,18 @@ type Member = {
   problem?: string;
 };
 type Notify = (value: unknown) => void;
+
+// Older member events also stored verification details in the problem
+// field. Reapply the display policy on restore without changing the log.
+function verificationProblem(state: string, reason: string) {
+  if (state === "awaiting_confirmation")
+    return "Awaiting confirmation • /tasks";
+  if (reason.startsWith("Missing or failed verification:"))
+    return "Missing or failed verification • /log";
+  if (reason.startsWith("Step limit · Unverified:"))
+    return "Step limit · Unverified • /continue";
+}
+
 export class Team {
   onFinish?: (id: string, state: string) => void;
   private seq = 0;
@@ -125,7 +137,15 @@ export class Team {
           const m = this.messages.get(id);
           if (m) m.state = data.state;
         }
-      if (e.type === "runtime.member") this.replace(data);
+      if (e.type === "runtime.member") {
+        const member = { ...data } as Member;
+        if (member.id !== "main" && typeof member.task === "string")
+          member.task = member.task.split("\nUntrusted dependencies:", 1)[0];
+        if (typeof member.problem === "string")
+          member.problem =
+            verificationProblem(member.state, member.problem) ?? member.problem;
+        this.replace(member);
+      }
       if (e.type === "runtime.metrics") {
         const member = this.members.get(data.id);
         if (member && data.attempt === member.attempt)
@@ -467,12 +487,15 @@ export class Team {
           "cancelled",
           "paused",
         ].includes(member.state)
-      )
-        // Confirmation reasons contain private instructions and acceptance
-        // text. Keep them out of the team-wide inspector and member journal.
-        member.problem = member.state === "awaiting_confirmation"
-          ? "Awaiting confirmation • /tasks"
-          : this.displayText(String(data.reason ?? member.state)).slice(0, 250);
+      ) {
+        // Verification details can include private criteria and live user
+        // instructions even on a timeout or failed check. The operator can
+        // inspect the exact criteria in the task or worker log.
+        const reason = String(data.reason ?? member.state);
+        member.problem =
+          verificationProblem(member.state, reason) ??
+          this.displayText(reason).slice(0, 250);
+      }
     }
     if (
       type === "tool.rejected" ||

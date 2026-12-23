@@ -55,6 +55,8 @@ test("F008 loopback coordinator receives observations and labelled conclusions w
     job("beta", "researcher"),
     job("follow", "reviewer", ["alpha"]),
     job("scoped", "limited", ["alpha"]),
+    job("pending", "pending", ["alpha"]),
+    job("missing", "missing", ["alpha"]),
   ];
   const server = createServer(async (req, res) => {
     let body = "";
@@ -79,6 +81,7 @@ test("F008 loopback coordinator receives observations and labelled conclusions w
         if (!round) return tool("team_plan", { assignments });
         if (round === 1) return tool("team_run", {});
       }
+      if (model === "pending") return tool("read_file", { path: "source.txt" });
       if (model === "alpha") {
         if (!round) return tool("read_file", { path: "source.txt" });
         return {
@@ -145,6 +148,24 @@ test("F008 loopback coordinator receives observations and labelled conclusions w
       }),
     async () => true,
   );
+  for (const model of ["pending", "missing"])
+    await new AgentRegistry(config).command(
+      "create " +
+        model +
+        " " +
+        JSON.stringify({
+          profile: model,
+          mode: "review",
+          instructions: "Inspect source",
+          maxSteps: 1,
+          criteria: [
+            model === "pending"
+              ? "human:PRIVATE_PENDING_187"
+              : "output:node --test=PRIVATE_MISSING_187",
+          ],
+        }),
+      async () => true,
+    );
   for (const stream of [process.stdin, process.stdout]) {
     const desc = Object.getOwnPropertyDescriptor(stream, "isTTY");
     Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
@@ -216,4 +237,26 @@ test("F008 loopback coordinator receives observations and labelled conclusions w
   assert.deepEqual(report.checks, []);
   assert.deepEqual(report.actions, [{ name: "read_file", ok: 1, failed: 0 }]);
   assert.match(db.export(session.id), /LOCAL_FILE_187/);
+  const members = db
+    .runtimeEvents(session.id)
+    .filter((e) => e.type === "runtime.member")
+    .map((e) => e.data);
+  for (const [model, state] of [
+    ["pending", "paused"],
+    ["missing", "blocked"],
+  ]) {
+    const marker = "PRIVATE_" + model.toUpperCase() + "_187";
+    assert.ok(wire(model).includes(marker), model);
+    assert.ok(!wire("lead").includes(marker), model);
+    assert.equal(jobs.find((j) => j.key === model)?.state, "blocked");
+    assert.equal(members.findLast((m) => m.profile === model)?.state, state);
+    assert.ok(
+      !JSON.stringify(members).includes(marker),
+      model + " criteria in shared member journal",
+    );
+  }
+  assert.ok(
+    !JSON.stringify(members.map((m) => m.task)).includes("DECISION_187"),
+    "dependency packet copied into the shared member task",
+  );
 });

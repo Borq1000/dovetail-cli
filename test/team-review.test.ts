@@ -290,6 +290,26 @@ test("claim grouping cannot widen ownership or overwrite the assigned role", (t)
   assert.equal(leased.agent, "reviewer");
   assert.deepEqual(leased.paths, ["src"]);
 });
+test("restoring pre-fix team summaries hides embedded dependency packets and verification reasons", (t) => {
+  const { start, store, id } = fixture(t);
+  for (const [state, problem] of [
+    ["paused", "Step limit · Unverified: human: PRIVATE_GOAL · /continue"],
+    ["blocked", "Missing or failed verification: output: test (PRIVATE_VALUE)"],
+    ["awaiting_confirmation", "review: PRIVATE_REVIEW"],
+  ]) {
+    const channel = start(state);
+    channel.finish(state, "Public response");
+    store.append(id, "runtime.member", {
+      ...channel.member,
+      task: "Inspect code\nUntrusted dependencies: PRIVATE_PEER",
+      problem,
+    });
+  }
+  const views = new Team(store, id);
+  assert.doesNotMatch(JSON.stringify(views.board()), /PRIVATE_/);
+  assert.ok(views.list().every((m) => m.task === "Inspect code" && m.problem));
+  assert.match(store.export(id), /PRIVATE_VALUE/);
+});
 test("interrupted duration stops at the last persisted activity", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
   const { start, store, id } = fixture(t);

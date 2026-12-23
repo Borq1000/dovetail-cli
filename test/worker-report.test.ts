@@ -95,6 +95,9 @@ test("F008 plain, fenced, oversized and malformed answers fail safely", () => {
   assert.deepEqual(fenced.selfReport?.questions, claims.questions);
   assert.equal(fenced.truncated, undefined);
   for (const unsafe of [
+    'Report: {"summary":"ok","history":"PRIVATE_HISTORY"}',
+    'Report follows\n```json\n{"summary":"ok","history":"PRIVATE_HISTORY"}\n```',
+    '``` json\n{"summary":"ok","history":"PRIVATE_HISTORY"}\n``` and more',
     '{"summary":"PRIVATE_TORN"',
     JSON.stringify({ notes: "PRIVATE_ONLY" }),
     JSON.stringify({
@@ -117,6 +120,45 @@ test("F008 plain, fenced, oversized and malformed answers fail safely", () => {
   assert.ok(huge.selfReport!.limitations.length < 12);
   assert(!JSON.stringify(huge).includes("\\ud83d"));
   assert.equal(report("x".repeat(3000)).truncated, true);
+});
+test("F008 model projections never forward test argv to a coordinator or dependent specialist", async (t) => {
+  const db = new Store(".", ":memory:");
+  t.after(() => db.close());
+  const id = db.create("lead").id;
+  const board = new Board(db, id);
+  board.plan([
+    {
+      key: "a",
+      agent: "author",
+      objective: "Check parser",
+      after: [],
+      paths: [],
+    },
+  ]);
+  const [job] = board.claim(1);
+  const command = JSON.stringify({
+    executable: "node",
+    argv: ["-e", "console.log('PRIVATE_FIXTURE')"],
+  });
+  board.report(job, {
+    ok: true,
+    summary: "Done",
+    paths: [],
+    checks: [{ command, exitCode: 0, revision: "head" }],
+  });
+  const restored = new Board(db, id);
+  assert.match(JSON.stringify(restored.list()), /PRIVATE_FIXTURE/);
+  const control = coordinator(restored, ["author"], "team", async () => {});
+  const packet = await control.call(
+    { id: "1", name: "team_board", arguments: {} },
+    new AbortController().signal,
+  );
+  for (const wire of [packet, dependencies(restored.list(), ["a"])]) {
+    assert.doesNotMatch(wire, /PRIVATE_FIXTURE|argv/);
+    const report = JSON.parse(wire)[0].report;
+    assert.deepEqual(report.checks, [{ exitCode: 0, revision: "head" }]);
+    assert.equal(report.truncated, true);
+  }
 });
 test("F008 read-only consultations expose public findings without command lines or private context", (t) => {
   const db = new Store(".", ":memory:");

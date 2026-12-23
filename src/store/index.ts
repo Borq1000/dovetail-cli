@@ -37,6 +37,7 @@ import {
 } from "./context.js";
 import {
   BudgetError,
+  COMPLETION_REQUESTS,
   strictReservation,
   validCeilingExpiry,
   settlement,
@@ -1257,7 +1258,9 @@ export class Store {
       // the parent may draw down this balance, in the same SQLite transaction
       // that records a real request. A failed reservation rolls everything back.
       const estimate =
-        completion?.start && charge !== null ? charge * 2 : charge;
+        completion?.start && charge !== null
+          ? charge * COMPLETION_REQUESTS
+          : charge;
       if (
         completion?.start &&
         ((!limit && !ceiling) || !Number.isSafeInteger(estimate))

@@ -14,6 +14,7 @@ import { Config } from "../src/config.js";
 import { demoFiles, type Goal } from "../src/core/index.js";
 import { evaluate } from "../src/obligations.js";
 import { replay } from "../src/parallel/verification.js";
+import { boardFailure } from "../src/runtime/worker-report.js";
 import { Store } from "../src/store/index.js";
 
 test("G03 / I06 replay rechecks each worker contract even when a shared test passes", async (t) => {
@@ -108,10 +109,16 @@ test("G03 / I06 replay rechecks each worker contract even when a shared test pas
   await t.test(
     "an obsolete success summary cannot satisfy an output criterion",
     async () => {
-      await assert.rejects(
-        run(integration, [file, changedOutput]),
-        /output: demo_test/,
-      );
+      await assert.rejects(run(integration, [file, changedOutput]), (error) => {
+        assert.match(String(error), /output: demo_test.*worker-only/);
+        for (const phase of ["integration", "checkout"]) {
+          const shared = String(boardFailure(phase, error));
+          assert.doesNotMatch(shared, /demo_test|worker-only/);
+          assert.match(shared, /verification/i);
+          assert.equal(shared.includes("Applied"), phase === "checkout");
+        }
+        return true;
+      });
     },
   );
   await t.test(

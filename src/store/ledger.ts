@@ -1,5 +1,7 @@
 import type { Usage, Tariff } from "../providers/types.js";
 export type { Usage, Tariff };
+// The coordinator may need both a verification request and a final answer.
+export const COMPLETION_REQUESTS = 2;
 export type AncestorQuota = {
   agentId: string;
   maxTokens?: number;

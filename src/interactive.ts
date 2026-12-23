@@ -2735,7 +2735,7 @@ export async function interactive(o: Options) {
     if (!text) fail("Worker task required");
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
-    const { dependencies, reportInstructions, WorkerReport } =
+    const { boardFailure, dependencies, reportInstructions, WorkerReport } =
       await import("./runtime/worker-report.js");
     const revisionAtStart = jobs ? registry.revision() : thread?.registryRevision;
     const specs = jobs?.map((j) => branch?.spec ?? specialist(j.agent));
@@ -3148,7 +3148,7 @@ export async function interactive(o: Options) {
               agentId,
               id,
               spec?.name ?? role,
-              detail?.task ?? text,
+              detail?.job.objective ?? text,
               signal,
               parentId,
               spec ? hash(JSON.stringify([spec, revisionAtStart])) : undefined,
@@ -3536,7 +3536,7 @@ export async function interactive(o: Options) {
         status: transferred ? "applied_unconfirmed" : "blocked",
         error: c.clean(String(error)),
       });
-      throw error;
+      throw kind === "board" ? boardFailure(phase, error) : error;
     } finally {
       background = previousBackground;
       team.focus = branch ? previousFocus : "main";
