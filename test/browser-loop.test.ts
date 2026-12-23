@@ -19,6 +19,26 @@ import { Mcp } from "../src/mcp/index.js";
 import { run } from "../src/runner.js";
 
 const chrome = { skip: !process.env.DOVETAIL_CHROME_MCP };
+// End-to-end repairs execute a repository test as an unattended agent.
+// The test supervisor must supply its real isolation image, never host fallback.
+function isolatedWorkspace(t: TestContext) {
+  const prior = process.env.DOVETAIL_SANDBOX_IMAGE;
+  const image = process.env.DOVETAIL_WORKER_TEST_IMAGE || prior;
+  assert.ok(image, "Set DOVETAIL_WORKER_TEST_IMAGE for the isolated UI repair suite");
+  process.env.DOVETAIL_SANDBOX_IMAGE = image;
+  t.after(() => {
+    if (prior === undefined) delete process.env.DOVETAIL_SANDBOX_IMAGE;
+    else process.env.DOVETAIL_SANDBOX_IMAGE = prior;
+  });
+  const f = workspace(t);
+  return {...f, checkSandbox() {
+    const receipts = f.db.events(f.id).filter(e =>
+      e.type === "operation.finished" && e.data.result?.check?.command === "node --test ui.test.cjs");
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].data.result.isolatedUnchanged, true);
+    assert.equal(receipts[0].data.result.check.exitCode, 0);
+  }};
+}
 async function bind(t: TestContext, s: Server) {
   await new Promise<void>((ok, reject) =>
     s.once("error", reject).listen(0, "127.0.0.1", ok),
@@ -153,7 +173,7 @@ test(
   "G11 model contract runs inspect -> read -> edit -> inspect -> suite using real isolated Chrome and Broker",
   chrome,
   async (t) => {
-    const f = workspace(t);
+    const f = isolatedWorkspace(t);
     const html =
       '<!doctype html><meta charset="utf-8"><style>body{margin:0}main{width:850px}</style><main><input><button>Save</button></main><script src="/ui.js"></script>';
     writeFileSync(join(f.root, "index.html"), html);
@@ -314,6 +334,7 @@ test(
     });
     if (errors.length) throw errors[0];
     assert.equal(result.status, "completed", JSON.stringify(result));
+    f.checkSandbox();
     assert.equal(wire.length, 6);
     assert.deepEqual(seen, [
       inspect,
@@ -496,7 +517,7 @@ test(
   "N10 two-file repair on a live loopback app, three viewports and an independent fresh restart",
   chrome,
   async (t) => {
-    const f = workspace(t);
+    const f = isolatedWorkspace(t);
     const initial = {
       "index.html":
         '<!doctype html><link rel="stylesheet" href="/layout.css"><main><button id="submit">LOCAL_MARKER_ONLY</button></main><script src="/actions.js"></script>',
@@ -670,6 +691,7 @@ test(
     if (failure) throw failure;
     assert.equal(outcome.status, "completed", outcome.next);
     assert.deepEqual(outcome.paths.sort(), ["actions.js", "layout.css"]);
+    f.checkSandbox();
     assert.equal(phase, 12);
     assert.equal(
       readFileSync(join(f.root, "index.html"), "utf8"),

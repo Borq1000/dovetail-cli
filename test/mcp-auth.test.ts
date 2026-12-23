@@ -118,6 +118,11 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
       callback.searchParams.set("iss", issuer + "/malicious");
       assert.equal((await fetch(callback)).status, 400);
       callback.searchParams.set("iss", issuer);
+      callback.searchParams.set("state", "unrelated");
+      assert.equal((await fetch(callback)).status, 400);
+      callback.searchParams.append("state", url.searchParams.get("state")!);
+      assert.equal((await fetch(callback)).status, 400);
+      callback.searchParams.set("state", url.searchParams.get("state")!);
       assert.equal((await fetch(callback)).status, 200);
     },
   });
