@@ -17,6 +17,7 @@ export interface DocumentSelection extends TableSelection {
   member?: string;
 }
 export interface QueryOptions extends DocumentSelection {
+  locations?: boolean;
   paths?: string[];
   bytes?: number;
   path?: string;
@@ -26,6 +27,7 @@ export interface QueryOptions extends DocumentSelection {
   authorize: () => boolean;
 }
 export interface Work extends DocumentSelection {
+  locations?: boolean;
   root: string;
   kind: QueryKind;
   query: string;
@@ -203,6 +205,7 @@ export async function queryProject(
     const message: Work = {
       root,
       kind,
+      locations: kind === "symbol" && options.locations === true,
       query,
       path,
       line,

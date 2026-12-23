@@ -30,7 +30,7 @@ export interface Options {
   clean?: (text: string) => string;
   plain?: boolean;
   lang?: "ru" | "en";
-  complete?: (query: string) => Promise<string[]>;
+  complete?: (query: string) => Promise<import("./mentions.js").Completion[]>;
   steer?: (text: string) => void;
   beforeSubmit?: (text: string, busy: boolean) => void;
   goalTarget?: (signal: AbortSignal) => string | undefined;
@@ -75,7 +75,7 @@ export class Terminal {
   private log: string[] = [];
   private saved?: BufferLine;
   private position = 0;
-  private items: { value: string; label: string }[] = [];
+  private items: { value: string; label: string; select?: () => void }[] = [];
   private selected = 0;
   private startIndex = 0;
   private revision = 0;
@@ -657,10 +657,14 @@ export class Terminal {
         .complete(match[1])
         .then((matches) => {
           if (this.revision !== current) return;
-          this.items = matches.slice(0, 100).map((s) => ({
-            value: "@" + s,
-            label: line(s),
-          }));
+          this.items = matches.slice(0, 100).map((s) => {
+            const ref = typeof s === "string" ? s : s.ref;
+            return {
+              value: this.startIndex ? '@"' + ref + '"' : "@" + ref,
+              label: line(ref),
+              select: typeof s === "string" ? undefined : s.select,
+            };
+          });
           this.refresh();
         })
         .catch(() => {});
@@ -798,6 +802,12 @@ export class Terminal {
     } else if (this.items.length && name === "tab") {
       const b = this.buffer;
       const rest = b.text.slice(b.cursor);
+      try { this.items[this.selected].select?.(); }
+      catch (error) {
+        this.hideMenu();
+        this.write(String(error));
+        return;
+      }
       b.replace(
         b.text.slice(0, this.startIndex) +
           this.items[this.selected].value +

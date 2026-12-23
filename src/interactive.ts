@@ -1,3 +1,4 @@
+import { MentionPicker, inlineRefs } from "./tui/mentions.js";
 import { observeHttp, httpStats } from "./store/attempts.js";
 import { allocated } from "./runtime/allocation.js";
 import { checkDeadline } from "./core/deadline.js";
@@ -630,6 +631,8 @@ export async function interactive(o: Options) {
     }
     assertPrompt(db, s.id, line);
   }
+  const picker = new MentionPicker(root, () => canRead() ? c.trustVersion : "",
+    q => broker.files.complete(q), value => c.clean(value));
   const ui: Terminal = new Terminal({
     plain: o.plain,
     lang: c.settings.lang,
@@ -658,7 +661,7 @@ export async function interactive(o: Options) {
       team.send(team.focus, t);
     },
     complete: (q) =>
-      canRead() ? broker.files.complete(q) : Promise.resolve([]),
+      !team.active.size && !selectedThread ? picker.complete(q) : Promise.resolve([]),
     recipient: () => profile()?.baseURL || "demo",
     unavailable: (name) =>
       !c.trusted &&
@@ -1057,6 +1060,7 @@ export async function interactive(o: Options) {
     grants.clear("session");
     references.clear();
     attached.clear();
+    picker.reset();
     team = openTeam();
     board = openBoard();
     useTeam = "single";
@@ -1168,11 +1172,13 @@ export async function interactive(o: Options) {
     trusted();
     const [, path, start, end] =
       ref.match(/^(.*?)(?::(\d+)(?:-(\d+))?)?$/) || [];
-    return broker.files.read("read_file", {
+    const data = broker.files.read("read_file", {
       path,
       start: start ? +start : undefined,
       end: end ? +end : start ? +start : undefined,
     });
+    picker.verify(ref,data);
+    return data;
   }
   function context(taskId?: string) {
     refreshEvidence();
@@ -1521,7 +1527,8 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     goal?: Partial<Goal>,
     mode = s.mode as Mode,
-    { extra = "", reviewScope, hypothesis, checks, suggest = false }: {
+    { extra = "", reviewScope, hypothesis, checks, suggest = false, inline }: {
+      inline?: { text: string; verify: () => void };
       extra?: string;
       reviewScope?: string;
       hypothesis?: string;
@@ -1564,6 +1571,11 @@ export async function interactive(o: Options) {
         trusted();
         assertPrompt(db, s.id, extra);
       }
+    }
+    let firstRequest = true;
+    if (inline) {
+      inline.verify();
+      extra = [extra,inline.text].filter(Boolean).join("\n");
     }
     const generation = c.trustVersion;
     const authorize = () => canRead() && c.trustVersion === generation;
@@ -1705,10 +1717,11 @@ export async function interactive(o: Options) {
         if (impact && mode === "review") show(impact);
       }
       out = await run({
-        verifyScope: checks?.length
+        verifyScope: checks?.length || inline
           ? () => {
-              if (!authorize()) fail("Extension permission revoked", 3);
-              for (const verify of checks) verify();
+              if (!authorize()) fail("Context permission revoked", 3);
+              if (firstRequest) inline?.verify();
+              for (const verify of checks ?? []) verify();
             }
           : undefined,
         accounting: { strategyRun: turn, goalId: goal?.queueId },
@@ -1757,11 +1770,15 @@ export async function interactive(o: Options) {
           );
           presentEvent("tool.result", observation.data);
         },
-        emit: (type, data) =>
+        emit: (type, data) => {
           record(
             side && type === "goal.updated" ? mode + ".updated" : type,
             data,
-          ),
+          );
+          // Keep the preview bound through consent and dispatch. A later
+          // edit by this turn must not invalidate its own initial snapshot.
+          if (type === "tool.started") firstRequest = false;
+        },
         goal,
         limits,
         budget,
@@ -1917,7 +1934,28 @@ export async function interactive(o: Options) {
     } else show(result.text);
   }
   async function promptTask(text: string, signal: AbortSignal) {
-    await task(text, signal, undefined, s.mode as Mode, { suggest: true });
+    const refs = inlineRefs(text);
+    if (!refs.length) {
+      await task(text, signal, undefined, s.mode as Mode, { suggest: true });
+      return;
+    }
+    trusted();
+    const generation = c.trustVersion;
+    const data = refs.map(attachment);
+    if (data.some(body => JSON.parse(body).truncated))
+      fail("Choose a shorter @ range");
+    const preview = data.join("\n");
+    if (Buffer.byteLength(preview) > 24000) fail("Inline attachments exceed 24000 bytes");
+    const verify = () => {
+      signal.throwIfAborted();
+      if(c.trustVersion !== generation || !canRead() ||
+        refs.some((ref,i)=>attachment(ref)!==data[i]))
+        fail("Attachment changed. Review @ references again.", 3);
+    };
+    if (!await approve(tr("Добавить к вопросу", "Attach to this question") +
+      " • " + s.profile + " • " + (profile()?.baseURL ?? "demo") + "\n" + preview)) return;
+    verify();
+    await task(text,signal,undefined,s.mode as Mode,{suggest:true,inline:{text:preview,verify}});
   }
   async function dispatch(line: string, signal: AbortSignal) {
     turn = randomUUID();
@@ -1957,7 +1995,7 @@ export async function interactive(o: Options) {
         fail("Use /agent main to leave the read-only worker session");
     }
     if (!line.startsWith("/") || line.startsWith("//")) {
-      if (line.startsWith("@")) {
+      if (line.startsWith("@") && !line.startsWith('@"')) {
         const ref = line.slice(1).trim();
         const data = attachment(ref);
         show(data);
@@ -2191,6 +2229,7 @@ export async function interactive(o: Options) {
             mcp = undefined;
             broker.extension = undefined;
             attached.clear();
+            picker.reset();
           }
           broker.permission = arg as Permission;
         }
@@ -2311,8 +2350,13 @@ export async function interactive(o: Options) {
         break;
       }
       case "drop":
-        if (arg) attached.delete(arg);
-        else attached.clear();
+        if (arg) {
+          attached.delete(arg);
+          picker.release(arg);
+        } else {
+          attached.clear();
+          picker.reset();
+        }
         show([...attached]);
         break;
       case "context": {

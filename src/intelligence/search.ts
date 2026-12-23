@@ -330,6 +330,7 @@ export async function scanProject(req: Work): Promise<string> {
   const { hits, partial } = text
     ? search(req)
     : await (await import("./language.js")).lookup(req, [...cache.values()]);
+  const locations: {path:string;line:number;hash:string}[] = [];
   const checked = new Map<string, string[]>();
   const result: string[] = [];
   let stale = 0;
@@ -350,6 +351,13 @@ export async function scanProject(req: Work): Promise<string> {
       }
     }
     const line = checked.get(h.path)![h.line - 1];
+    if(req.locations && line !== undefined){
+      if(redact(h.path)===h.path && h.path.length<=512 &&
+        !/[\r\u2028\u2029]/.test(cache.get(h.path)!.text.replaceAll("\r\n","\n"))){
+        locations.push({path:h.path,line:h.line,hash:cache.get(h.path)!.hash});
+      }
+      continue;
+    }
     if (line !== undefined)
       result.push(
         h.path +
@@ -362,6 +370,7 @@ export async function scanProject(req: Work): Promise<string> {
       );
   }
   if (cached && stale) return scanProject(req);
+  if (req.locations) return JSON.stringify(locations.slice(0, 40));
   if (
     !result.length &&
     !partial &&
