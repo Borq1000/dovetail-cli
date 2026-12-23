@@ -9,6 +9,17 @@ type Envelope = {
   error?: ErrorBody;
 };
 
+// Grant checks (including Windows DPAPI) and consent can outlive the peer's
+// idle timeout. Don't leave OAuth sockets in the shared HTTP/1.1 pool for
+// the next operation. A failed POST may already have taken effect.
+export const oauthFetch: typeof fetch = (input, init) => {
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  );
+  headers.set("Connection", "close");
+  return fetch(input, { ...init, headers });
+};
+
 export async function boundedStream(
   body: ReadableStream<Uint8Array> | null,
   bytes: number,
@@ -64,6 +75,7 @@ export async function modernRequest(
   params: Record<string, unknown>,
   signal: AbortSignal,
   authorization?: string,
+  fetchFn: typeof fetch = fetch,
 ) {
   const version = "2026-07-28",
     id = randomUUID(),
@@ -76,7 +88,7 @@ export async function modernRequest(
   };
   if (authorization) headers.Authorization = authorization;
   if (typeof name === "string") headers["Mcp-Name"] = headerName(name);
-  const response = await fetch(url, {
+  const response = await fetchFn(url, {
     method: "POST",
     headers,
     redirect: "error",

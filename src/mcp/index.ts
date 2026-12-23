@@ -18,7 +18,7 @@ import {
   type BrowserSource,
 } from "./browser.js";
 import { BrowserProfile, profileTool } from "./browser-profile.js";
-import { modernRequest } from "./http.js";
+import { modernRequest, oauthFetch } from "./http.js";
 import {
   McpNotDispatched,
   McpSuperseded,
@@ -68,6 +68,7 @@ type Remote = {
   modern?: {
     url: string;
     signal: AbortSignal;
+    fetchFn?: typeof fetch;
     authorization?: (signal: AbortSignal) => Promise<string | undefined>;
   };
   check: () => void;
@@ -288,7 +289,8 @@ async function transport(
         );
         check();
         if (token) headers.set("Authorization", token);
-        return fetch(input, { ...init, headers, redirect: "error" });
+        const fetchFn = s.oauth ? oauthFetch : fetch;
+        return fetchFn(input, { ...init, headers, redirect: "error" });
       },
       reconnectionOptions: {
         maxRetries: 0,
@@ -379,6 +381,7 @@ async function rpc<T>(
           params,
           signal,
           authorization,
+          remote.modern.fetchFn,
         ),
       );
     }
@@ -1412,6 +1415,7 @@ export class Mcp implements Extension {
           url: server.url,
           signal: cancel.signal,
           authorization,
+          fetchFn: oauth ? oauthFetch : undefined,
         };
       else {
         const channel = await transport(

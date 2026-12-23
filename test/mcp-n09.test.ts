@@ -237,7 +237,9 @@ for (const protocol of ["2026-07-28", undefined]) {
     assert.equal(commits, 0);
     assert.deepEqual(mcp.tools, []);
     assert.deepEqual(db.unknown(session), []);
-    await cmd("reconnect lab");
+    // Both transports must reconnect after the peer retires idle sockets.
+    server.closeIdleConnections();
+    assert.equal(await cmd("reconnect lab"), call.name);
     await rejects(
       old.handle(call, signal(), () => {}),
       /registration changed/,

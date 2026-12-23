@@ -8,7 +8,7 @@ import type {
   OAuthTokens,
   OAuthMetadata,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { boundedStream } from "./http.js";
+import { boundedStream, oauthFetch } from "./http.js";
 import { OAuthRequired } from "./errors.js";
 
 export type OAuth = { issuer: string; clientId: string; scopes: string[] };
@@ -185,7 +185,7 @@ export class OAuthSession {
         checkActive();
         const url = new URL(input instanceof Request ? input.url : input);
         check(url.origin === target && !url.username && !url.password);
-        const response = await fetch(input, {
+        const response = await oauthFetch(input, {
           ...init,
           signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
           redirect: "error",

@@ -14,8 +14,10 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
     challenge = "",
     lastToken = "",
     expired = false,
-    failRefresh = false;
+    failRefresh = false,
+    dropRevocationReply = false;
   const requests: string[] = [];
+  const revocations: string[] = [];
   const service = createServer(async (req, res) => {
     const u = new URL(req.url!, issuer);
     const ok = (x: unknown) =>
@@ -68,7 +70,12 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
       });
     }
     if (u.pathname === "/revoke") {
+      const form = new URLSearchParams(body);
+      assert.equal(req.method, "POST");
+      assert.equal(form.get("client_id"), "dovetail-test");
+      revocations.push(form.get("token")!);
       requests.push("revoke");
+      if (dropRevocationReply) return res.destroy();
       return ok({});
     }
     if (u.pathname === "/mcp") {
@@ -133,11 +140,16 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
   expired = true;
   await cmd("auth lab");
   let logoutOnReview = false;
+  let logoutResult: string | undefined;
+  const logout = async () => {
+    service.closeIdleConnections();
+    logoutResult = await cmd("logout lab");
+  };
   const other = new Mcp(
     home,
     async (question) => {
       if (logoutOnReview && question.includes("Release untrusted"))
-        await cmd("logout lab");
+        await logout();
       return true;
     },
     { reviewResults: true },
@@ -182,15 +194,34 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
     await t.test(
       "F115 logout during another session's review blocks release",
       async () => {
-        await other.command("reconnect lab", AbortSignal.timeout(10000));
+        // Simulate the peer retiring idle HTTP connections while the client
+        // was busy unsealing the new grant. No sleeps or timing assumptions.
+        service.closeIdleConnections();
+        const before = requests.length;
+        assert.equal(
+          await other.command("reconnect lab", AbortSignal.timeout(10000)),
+          "mcp_lab__read",
+        );
+        assert.deepEqual(requests.slice(before), ["tools/list"]);
         logoutOnReview = true;
         await assert.rejects(otherCall(), /Reconcile/);
         assert.deepEqual(other.tools, []);
         await assert.rejects(otherCall());
+        assert.deepEqual(requests.slice(before), [
+          "tools/list",
+          "tools/list",
+          "tools/call",
+          "revoke",
+          "revoke",
+        ]);
       },
     );
-  } else await cmd("logout lab");
+  } else await logout();
   assert(requests.includes("revoke"));
+  // Keep the assertion outside review, where a thrown error is intentionally
+  // mapped to a reconciliation warning after a tool has run.
+  assert.equal(logoutResult, "OAuth grants revoked");
+  assert.deepEqual(revocations, ["private_REFRESH", lastToken]);
   await assert.rejects(cmd("connect lab"), /logged out/);
   expired = true;
   await cmd("auth lab");
@@ -202,4 +233,20 @@ test("local MCP OAuth public client with S256, resource binding, issuer check, r
     process.platform === "win32" ? 2 : 1,
   );
   assert.equal(requests.filter((x) => x === "refresh_token").length, 2);
+  await t.test(
+    "F115 lost revocation reply clears local access without replay",
+    async () => {
+      expired = false;
+      await cmd("auth lab");
+      dropRevocationReply = true;
+      const before = requests.length;
+      assert.match(await cmd("logout lab"), /Remote revocation unconfirmed/);
+      assert.deepEqual(mcp.tools, []);
+      await assert.rejects(cmd("connect lab"), /logged out/);
+      await assert.rejects(invoke(), /unavailable/);
+      assert.deepEqual(requests.slice(before), ["revoke"]);
+      assert.equal(revocations.at(-1), "private_REFRESH");
+      assert(!readdirSync(home).some((name) => name.startsWith("oauth-")));
+    },
+  );
 });
