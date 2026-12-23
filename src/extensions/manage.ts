@@ -9,6 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { safePath, readChecked } from "../security/path.js";
+import { authorize } from "../security/index.js";
 import { type Kind, entries, metadata } from "./index.js";
 import type { Broker } from "../broker.js";
 import type { Session } from "../store/index.js";
@@ -56,12 +57,27 @@ export async function author(
   if (existing.length !== (create ? 0 : 1))
     throw Error("Extension already exists, is absent or ambiguous");
   const project = scope === "project";
+  const checkUserPolicy = () => {
+    if (
+      !project &&
+      authorize({
+        mode: s.mode,
+        permission: b.permission,
+        trusted: b.config.trusted,
+        custom: b.config.settings.custom,
+        effect: "protected",
+        sandbox: false,
+      }) === "deny"
+    )
+      throw Error("Protected user extension edit denied");
+  };
   if (
     s.mode !== "build" ||
     b.permission === "read-only" ||
     (b.permission === "custom" && b.config.settings.custom?.write !== "allow")
   )
     throw Error("Editing requires write permission and /build");
+  checkUserPolicy();
   const file =
     existing[0]?.file ??
     join(
@@ -96,6 +112,7 @@ export async function author(
     )
       throw Error("Extension permission changed");
     if (project) safePath(root, file, true);
+    else checkUserPolicy();
     if (
       create
         ? lstatSync(file, { throwIfNoEntry: false })
@@ -169,29 +186,49 @@ export async function author(
       ))
     )
       throw Error("Extension declined");
-    signal.throwIfAborted();
-    trust(b);
     verify();
-    let dir = home;
-    for (const part of relative(home, dirname(file)).split(/[\\/]/)) {
-      dir = join(dir, part);
-      if (!lstatSync(dir, { throwIfNoEntry: false }))
-        mkdirSync(dir, { mode: 0o700 });
-      if (!lstatSync(dir).isDirectory() || realpathSync.native(dir) !== dir)
-        throw Error("Unsafe user extension directory");
-    }
-    if (create)
-      writeFileSync(file, content, { mode: 0o600, flag: "wx", flush: true });
-    else {
-      const tmp = file + randomUUID();
-      writeFileSync(tmp, content, { mode: 0o600, flag: "wx", flush: true });
-      try {
-        verify();
-        renameSync(tmp, file);
-      } finally {
-        rmSync(tmp, { force: true });
-      }
-    }
+    // User configuration belongs to the operator. Project tool hooks must
+    // neither observe this edit nor enqueue work in response to it.
+    await b.effect(
+      { name: create ? "extension.user.create" : "extension.user.edit", kind },
+      async () => {
+        try {
+          verify();
+          let dir = home;
+          if (realpathSync.native(dir) !== dir)
+            throw Error("Unsafe user extension directory");
+          for (const part of relative(home, dirname(file)).split(/[\\/]/)) {
+            dir = join(dir, part);
+            if (!lstatSync(dir, { throwIfNoEntry: false }))
+              mkdirSync(dir, { mode: 0o700 });
+            if (
+              !lstatSync(dir).isDirectory() ||
+              realpathSync.native(dir) !== dir
+            )
+              throw Error("Unsafe user extension directory");
+          }
+          verify();
+          const options = { mode: 0o600, flag: "wx", flush: true };
+          if (create) writeFileSync(file, content, options);
+          else {
+            const tmp = file + randomUUID();
+            writeFileSync(tmp, content, options);
+            try {
+              verify();
+              renameSync(tmp, file);
+            } finally {
+              rmSync(tmp, { force: true });
+            }
+          }
+          return { ok: true };
+        } catch (error) {
+          // Filesystem errors can contain private paths. Don't persist them.
+          if ((error as NodeJS.ErrnoException).path)
+            throw Error("Cannot write user extension");
+          throw error;
+        }
+      },
+    );
   }
   return { id, digest: hash(content) };
 }

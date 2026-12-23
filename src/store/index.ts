@@ -54,6 +54,13 @@ export interface Session {
   readOnly: boolean;
   archived?: boolean;
 }
+// Derive the archive flag only for user-facing session snapshots. Ordinary
+// event writes check ownership frequently and need no history scan.
+const sessionSnapshot = `SELECT *, coalesce((
+  SELECT json_extract(data,'$.archived') FROM events
+  WHERE session=sessions.id AND type='session.archive'
+  ORDER BY seq DESC LIMIT 1
+),0) archived FROM sessions`;
 function alive(pid: number) {
   if (!pid) return false;
   try {
@@ -134,14 +141,18 @@ export class Store {
       throw e;
     }
   }
-  private get(id: string, write = false) {
+  private get(id: string, write = false, details = false) {
+    const projection = details ? sessionSnapshot : "SELECT * FROM sessions";
     const row = this.db
-      .prepare("SELECT * FROM sessions WHERE workspace=? AND id=?")
+      .prepare(projection + " WHERE workspace=? AND id=?")
       .get(this.workspace, id);
     if (!row) throw Error("Unknown session for this workspace");
     if (write && row.owner !== this.owner)
       throw Error("Read-only session. Fork to continue.");
     return row;
+  }
+  private snapshot(id: string) {
+    return this.view(this.get(id, false, true));
   }
   private view(row: any): Session {
     const { id, name, parent, profile, mode, updated, owner, pid } = row;
@@ -159,23 +170,31 @@ export class Store {
   list() {
     return this.db
       .prepare(
-        "SELECT *, (SELECT json_extract(data,'$.archived') FROM events WHERE session=sessions.id AND type='session.archive' ORDER BY seq DESC LIMIT 1) archived FROM sessions WHERE workspace=? ORDER BY updated DESC,rowid DESC",
+        sessionSnapshot + " WHERE workspace=? ORDER BY updated DESC,rowid DESC",
       )
       .all(this.workspace)
       .map((r) => this.view(r));
   }
   archive(id: string, archived: boolean) {
-    this.append(id, "session.archive", { archived });
+    return this.transaction(() => {
+      this.record(id, "session.archive", { archived }, randomUUID());
+      return this.snapshot(id);
+    });
   }
   search(query: string) {
     const text = query.trim().toLowerCase();
     if (!text) return this.list();
     const found = new Set<string>();
-    const messages = this.db.prepare(
-      "SELECT session, data FROM events JOIN sessions ON session=id WHERE workspace=? AND type IN ('message.user','message.assistant','decision') ORDER BY updated DESC",
-    );
+    // Search decoded values. JSON syntax escapes quotes and Windows paths,
+    // and field names such as "content" would match every conversation.
+    const messages = this.db.prepare(`
+      SELECT e.session, j.atom FROM sessions s JOIN events e ON e.session=s.id
+      JOIN json_tree(e.data) j
+      WHERE s.workspace=? AND e.type IN ('message.user','message.assistant','decision')
+        AND j.type='text' AND (e.type='decision' OR j.fullkey='$.content')
+    `);
     for (const row of messages.iterate(this.workspace)) {
-      if (String(row.data).toLowerCase().includes(text))
+      if (String(row.atom).toLowerCase().includes(text))
         found.add(String(row.session));
     }
     return this.list().filter(
@@ -234,7 +253,7 @@ export class Store {
     this.db
       .prepare("INSERT INTO budget_members VALUES(?,?)")
       .run(id, parent ? this.account(parent) : id);
-    return this.view(this.get(id));
+    return this.snapshot(id);
   }
   private account(id: string) {
     const row = this.db
@@ -363,12 +382,14 @@ export class Store {
         prefix === "--last"
           ? this.db
               .prepare(
-                "SELECT * FROM sessions WHERE workspace=? AND meaningful=1 AND NOT coalesce((SELECT json_extract(data,'$.archived') FROM events WHERE session=sessions.id AND type='session.archive' ORDER BY seq DESC LIMIT 1),0) ORDER BY updated DESC,rowid DESC LIMIT 1",
+                sessionSnapshot +
+                  " WHERE workspace=? AND meaningful=1 AND archived=0 ORDER BY updated DESC,rowid DESC LIMIT 1",
               )
               .all(this.workspace)
           : this.db
               .prepare(
-                "SELECT * FROM sessions WHERE workspace=? AND substr(id,1,length(?))=? LIMIT 2",
+                sessionSnapshot +
+                  " WHERE workspace=? AND substr(id,1,length(?))=? LIMIT 2",
               )
               .all(this.workspace, prefix, prefix);
       if (!rows.length) throw Error("No matching session in this workspace");
@@ -392,7 +413,7 @@ export class Store {
       this.db
         .prepare("UPDATE sessions SET name=?, mode=? WHERE id=?")
         .run(this.redact(changes.name ?? s.name), changes.mode ?? s.mode, id);
-      return this.view(this.get(id));
+      return this.snapshot(id);
     });
   }
   release(id: string) {
@@ -640,7 +661,7 @@ export class Store {
         .run(profile, seq, id);
       if (approvedGoal)
         this.record(id, "goal.updated", approvedGoal, randomUUID());
-      return this.view(this.get(id));
+      return this.snapshot(id);
     });
   }
   summary(id: string): Summary | undefined {
@@ -821,7 +842,7 @@ export class Store {
   export(id: string) {
     return this.encode({
       version: 1,
-      session: this.view(this.get(id)),
+      session: this.snapshot(id),
       events: this.events(id),
       summary: this.summary(id),
       usage: this.usage(id),

@@ -201,12 +201,19 @@ function snapshot(entry: Entry, args: string) {
   return { hash, prompt: redact(prompt) };
 }
 
+type ExtensionReview = {
+  kind: Kind;
+  source: string;
+  digest: string;
+  decision: "blocked" | "declined" | "approved";
+};
 export async function template(
   home: string,
   root: string,
   kind: Kind,
   args: string,
   approve: (detail: string) => Promise<boolean>,
+  review?: (receipt: ExtensionReview) => void,
 ) {
   const options = entries(home, root, kind);
   const named = (e: Entry) => e.source + ":" + e.name;
@@ -220,12 +227,24 @@ export async function template(
     );
   const entry = selected[0];
   const { prompt, hash } = snapshot(entry, raw);
-  if (!(await approve(named(entry) + " · SHA256 " + hash + "\n" + prompt)))
-    return { text: "Cancelled", run: false };
-  const current = entries(home, root, kind).find((e) => e.file === entry.file);
-  if (!current || snapshot(current, raw).hash !== hash)
-    throw new Error("Extension changed during approval");
-  return { text: prompt, run: true };
+  const source = named(entry);
+  let decision: ExtensionReview["decision"] = "blocked";
+  try {
+    if (!(await approve(source + " · SHA256 " + hash + "\n" + prompt))) {
+      decision = "declined";
+      return { text: "Cancelled", run: false };
+    }
+    const current = entries(home, root, kind).find(
+      (e) => e.file === entry.file,
+    );
+    if (!current || snapshot(current, raw).hash !== hash)
+      throw new Error("Extension changed during approval");
+    decision = "approved";
+    return { text: prompt, run: true };
+  } finally {
+    // Keep arguments and template contents out of the approval log.
+    review?.({ kind, source, digest: hash, decision });
+  }
 }
 
 /** Accept flat scalar front matter and multiline descriptions. Never interpret

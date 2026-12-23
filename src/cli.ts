@@ -133,6 +133,11 @@ async function main() {
     fail("--schema requires exec and an inline JSON schema");
   if (json && cmd !== "exec") fail("--json requires exec");
   if (
+    (v.last && command !== "resume") ||
+    (cmd === "resume" && (args.length > (v.last ? 0 : 1) || args[0] === ""))
+  )
+    fail("Use resume [ID | --last] or --continue");
+  if (
     cmd &&
     ![
       "resume",

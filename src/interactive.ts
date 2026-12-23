@@ -72,6 +72,7 @@ import {
   discover,
   rules,
   template,
+  type Kind,
   catalog as extensionCatalog,
   assignedSkills,
 } from "./extensions/index.js";
@@ -1205,6 +1206,15 @@ export async function interactive(o: Options) {
     show(result.content);
     return result;
   }
+  async function invokeTemplate(kind: Kind, args: string, signal: AbortSignal) {
+    const result = await template(home, root, kind, args, approve, (review) =>
+      record("extension.review", review),
+    );
+    if (result.run) {
+      trusted();
+      await task(result.text, signal);
+    } else show(result.text);
+  }
   async function dispatch(line: string, signal: AbortSignal) {
     turn = randomUUID();
     const [name, arg] = split(line.slice(1).trim());
@@ -1361,19 +1371,34 @@ export async function interactive(o: Options) {
           show(
             db
               .events(id)
-              .filter((e) => e.type === "permission.decision")
+              .filter(
+                (e) =>
+                  e.type === "permission.decision" ||
+                  e.type === "extension.review",
+              )
               .slice(-100)
-              .map(({ seq, time, data }) => ({
-                seq,
-                time,
-                name: data.name,
-                effect: data.effect,
-                approved: data.approved,
-                decision: data.decision,
-                attempt: data.attempt,
-                risk: data.risk,
-                request: data.request,
-              })),
+              .map(({ seq, time, type, data }) =>
+                type === "extension.review"
+                  ? {
+                      seq,
+                      time,
+                      kind: data.kind,
+                      source: data.source,
+                      digest: data.digest,
+                      decision: data.decision,
+                    }
+                  : {
+                      seq,
+                      time,
+                      name: data.name,
+                      effect: data.effect,
+                      approved: data.approved,
+                      decision: data.decision,
+                      attempt: data.attempt,
+                      risk: data.risk,
+                      request: data.request,
+                    },
+              ),
           );
           break;
         }
@@ -1813,7 +1838,7 @@ export async function interactive(o: Options) {
       }
       case "archive":
         if (arg && !["on", "off"].includes(arg)) fail("/archive on|off");
-        db.archive(id, arg !== "off");
+        s = db.archive(id, arg !== "off");
         show({ id, archived: arg !== "off" });
         break;
       case "rewind":
@@ -2423,11 +2448,7 @@ export async function interactive(o: Options) {
           show(Object.fromEntries(assigned));
           break;
         }
-        const result = await template(home, root, name, arg, approve);
-        if (result.run) {
-          trusted();
-          await task(result.text, signal);
-        } else show(result.text);
+        await invokeTemplate(name, arg, signal);
         break;
       }
       case "mcp": {
@@ -2588,17 +2609,7 @@ export async function interactive(o: Options) {
             (e) => e.name.split(":")[1] === name,
           )
         ) {
-          const t = await template(
-            home,
-            root,
-            "commands",
-            name + " " + arg,
-            approve,
-          );
-          if (t.run) {
-            trusted();
-            await task(t.text, signal);
-          } else show(t.text);
+          await invokeTemplate("commands", name + " " + arg, signal);
         } else show("Unknown command • " + suggest(name).join(" "));
     }
   }
