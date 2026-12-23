@@ -496,6 +496,19 @@ export class Store {
         "Unconfirmed instructions in " + id + " • /mail, /mail cancel ID",
       );
   }
+  saveBoard(id: string, expected: number, jobs: unknown[]) {
+    return this.transaction(() => {
+      const reset = this.get(id, true).reset!;
+      const current = this.db
+        .prepare(
+          "SELECT MAX(seq) AS version FROM events WHERE session=? AND seq>? AND type='runtime.board'",
+        )
+        .get(id, reset)?.version;
+      if (Number(current ?? 0) !== expected)
+        throw Error("Stale task board. Reload before retry");
+      return this.record(id, "runtime.board", { jobs }, randomUUID());
+    });
+  }
   runtimeEvents(id: string): Event[] {
     const session = this.get(id);
     return this.db

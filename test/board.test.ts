@@ -1,0 +1,96 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Store } from "../src/store/index.js";
+import { Board, strategy, type Assignment } from "../src/runtime/board.js";
+function fixture(t: test.TestContext) {
+  const store = new Store(".", ":memory:");
+  t.after(() => store.close());
+  const id = store.create("demo").id;
+  const board = new Board(store, id);
+  return { board, id, store };
+}
+const task = (
+  key: string,
+  after: string[] = [],
+  paths: string[] = [],
+): Assignment => ({
+  key,
+  agent: "reviewer",
+  objective: "Analyse " + key,
+  after,
+  paths,
+});
+test("scheduler prevents cycles, duplicate work and unowned dependencies before dispatch", (t) => {
+  const { board } = fixture(t);
+  for (const entries of [
+    [task("a", ["b"]), task("b", ["a"])],
+    [task("a", ["unknown"])],
+    [task("a"), task("a")],
+    [task("a"), { ...task("b"), objective: "Analyse a" }],
+    [task("a", [], ["../outside"])],
+  ])
+    assert.throws(() => board.plan(entries));
+  assert.equal(board.list().length, 0);
+});
+test("parallel claims respect path ownership, completion fence, rework and interrupted recovery", (t) => {
+  const { board, id, store } = fixture(t);
+  board.plan([
+    task("one", [], ["src"]),
+    task("two", [], ["src/a"]),
+    task("three", [], ["test"]),
+    task("qa", ["one", "two", "three"]),
+  ]);
+  const first = board.claim(3);
+  assert.deepEqual(
+    first.map((x) => x.key),
+    ["one", "three"],
+  );
+  assert.throws(() => board.claim(3));
+  board.report(first[0], {
+    ok: true,
+    summary: "finding",
+    paths: [],
+    checks: [],
+  });
+  assert.throws(() =>
+    board.report(first[0], {
+      ok: true,
+      summary: "again",
+      paths: [],
+      checks: [],
+    }),
+  );
+  const restarted = new Board(store, id);
+  assert.equal(restarted.list()[2].state, "interrupted");
+  restarted.retry("three", "critic", "check again");
+  const next = restarted.claim(3);
+  assert.deepEqual(
+    next.map((x) => x.key),
+    ["two", "three"],
+  );
+  for (const job of next)
+    restarted.report(job, {
+      ok: true,
+      summary: "review",
+      paths: [],
+      checks: [],
+    });
+  const [last] = restarted.claim(1);
+  assert.equal(last.key, "qa");
+  restarted.report(last, {
+    ok: false,
+    summary: "issue",
+    paths: [],
+    checks: [],
+  });
+  restarted.retry("one", "backend", "fix");
+  assert.equal(restarted.list().find((x) => x.key === "qa")?.state, "waiting");
+  assert.equal(restarted.claim(1)[0].agent, "backend");
+});
+test("strategy stays single under insufficient resources and scales with independent work", () => {
+  assert.equal(strategy("fix typo", 10000, 5000), "single");
+  assert.equal(strategy("independent security review", 10000, 5000), "review");
+  assert.equal(strategy("parallel frontend and backend", 10000, 5000), "team");
+  assert.equal(strategy("parallel frontend and backend", 100, 5000), "single");
+  assert.equal(strategy("parallel frontend and backend", 10000, 0), "single");
+});
