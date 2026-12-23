@@ -1,7 +1,7 @@
 import { BudgetError } from "../store/ledger.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Profile } from "./types.js";
+import type { Profile, HttpObserver } from "./types.js";
 
 export class ProtocolError extends Error {}
 // Only explicit refusal before the generation stream can release a reservation.
@@ -68,15 +68,22 @@ export async function request(
   onRetry?: (count: number) => void,
   retry = true,
   beforeDispatch?: () => void,
+  observe?: HttpObserver,
 ) {
   const token = credential(p);
+  const request = randomUUID();
   for (let i = 0; ; i++) {
     let response: Response;
+    const info = { request, number: i + 1, started: Date.now() };
     // The generation may have changed while waiting for the first dispatch
     // or a retry after an explicit HTTP 429. No request has been accepted.
     try {
+      observe?.({ ...info, result: "intent" });
+      // The write may have waited on SQLite. Validate after it.
       beforeDispatch?.();
+      signal.throwIfAborted();
     } catch (error) {
+      observe?.({ ...info, result: "withheld", time: Date.now() });
       if (error instanceof BudgetError)
         throw new RequestRefused(
           "Budget policy changed or provider ceiling expired before dispatch",
@@ -99,17 +106,38 @@ export async function request(
         body: body ? JSON.stringify(body) : undefined,
       });
     } catch {
+      observe?.({
+        ...info,
+        result: signal.aborted
+          ? signal.reason?.name === "TimeoutError"
+            ? "timeout"
+            : "aborted"
+          : "network",
+        time: Date.now(),
+      });
       throw new ProtocolError(
         signal.aborted
           ? "Provider timeout or cancellation"
           : "Network failure, result unknown",
       );
     }
+    const code = response.status;
+    const ms = retryMs(response.headers.get("retry-after"));
+    try {
+      observe?.({
+        ...info,
+        result: "headers",
+        time: Date.now(),
+        status: code,
+        ...(code === 429 || (!body && code >= 500) ? { retryAfterMs: ms } : {}),
+      });
+    } catch (error) {
+      await response.body?.cancel().catch(() => {});
+      throw error;
+    }
     track(p, token, response);
     if (response.ok) return response;
     await response.body?.cancel();
-    const code = response.status;
-    const ms = retryMs(response.headers.get("retry-after"));
     if (
       retry &&
       i === 0 &&

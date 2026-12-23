@@ -2,6 +2,7 @@ import type { ControlTools } from "./runtime/board.js";
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { memoryRecipient, type MemorySnapshot } from "./store/memory.js";
+import { observeHttp } from "./store/attempts.js";
 import { beforeDispatch } from "./providers/protocol.js";
 import { fireHook } from "./extensions/hooks.js";
 import { bindCredential } from "./providers/binding.js";
@@ -381,7 +382,7 @@ async function runInner(o: Run) {
         db.assertDispatch(id, reservation);
         // SQLite may have waited for a prior batch. Recheck the live grant last.
         verifyInput(clean);
-      });
+      },observeHttp(db,id,"generation",p.model,reservation));
       try {
         emit("request.reserved", { recipient, stepId, size });
         broker.files.confirmReads(clean.messages);
@@ -537,6 +538,7 @@ export async function meteredProbe(
         pending.add(key);
         return key;
       },
+      observeHttp: key=>observeHttp(db,id,"probe",p.model,key),
       beforeDispatch(key) {
         db.assertDispatch(id, key);
       },

@@ -77,6 +77,19 @@ async function fixture(t: TestContext) {
     const body = JSON.parse(bytes);
     posts.push(body);
     const model = body.model;
+    if (model === "unavailable") {
+      res.writeHead(401);
+      res.end("DO_NOT_CAPTURE");
+      return;
+    }
+    if (model === "stalled") return;
+    if (model === "truncated") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(
+        'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n',
+      );
+      return;
+    }
     if (posts.filter((p) => p.model === model).length === 1) {
       // Neither process may finish its first request before both arrive.
       if (model === "alpha" || model === "beta") {
@@ -132,10 +145,10 @@ async function fixture(t: TestContext) {
     return {
       ...target,
       provider: "custom",
-      timeoutMs: model === "slow" ? 1500 : 15000,
+      timeoutMs: model === "slow" || model === "stalled" ? 1500 : 15000,
       capabilities: {
         tools: "no",
-        streaming: "no",
+        streaming: model === "truncated" ? "yes" : "no",
         ...(model === "alpha" ? { effort: ["low", "medium"] } : {}),
       },
       tariff: {
@@ -160,7 +173,15 @@ async function fixture(t: TestContext) {
       version: 1,
       defaultProfile: "alpha",
       profiles: Object.fromEntries(
-        ["alpha", "beta", "slow", "broken"].map((id) => [id, profile(id)]),
+        [
+          "alpha",
+          "beta",
+          "slow",
+          "broken",
+          "unavailable",
+          "stalled",
+          "truncated",
+        ].map((id) => [id, profile(id)]),
       ),
     }),
     { mode: 0o600 },
@@ -284,8 +305,17 @@ test("F270 F271 429 then uncertain POST keeps exactly one hold and two HTTP atte
   );
   assert.ok(out.includes(id));
   assert.match(out, /Reconciliation requires interactive confirmation/);
-  const again = await resume().finish("/limits\n/usage\n/cost\n/exit\n");
+  const again = await resume().finish(
+    "/limits\n/usage\n/cost\n/stats http\n/exit\n",
+  );
   for (const field of [
+    '"logicalCalls": 1',
+    '"generation": 2',
+    '"status": 429',
+    '"costMicros": 0',
+    '"status": 503',
+    '"costMicros": null',
+    '"state": "http-error"',
     '"maxSteps": 2',
     '"maxActions": 3',
     '"timeoutMs": 240000',
@@ -298,4 +328,37 @@ test("F270 F271 429 then uncertain POST keeps exactly one hold and two HTTP atte
   ])
     assert.ok(again.includes(field), field + " " + again);
   assert.equal(posts.length, 2);
+});
+
+test("F265 per-model refusal, timeout and missing stream terminator survive real CLI restart", async (t) => {
+  const { exec, posts, start } = await fixture(t);
+  for (const [model, state, status] of [
+    ["unavailable", "http-error", 401],
+    ["stalled", "timeout", undefined],
+    ["truncated", "incomplete", 200],
+  ] as const) {
+    const events = await exec(model, 5);
+    const { budget } = events.at(-1).data;
+    assert.equal(budget.reservedMicros, model === "unavailable" ? 0 : 100000);
+    const report = await start([
+      "resume",
+      events[0].sessionId,
+      "--plain",
+    ]).finish("/stats http\n/exit\n");
+    for (const text of [
+      '"logicalCalls": 1',
+      '"generation": 1',
+      '"request": "',
+      '"started": ',
+      '"time": ',
+      '"model": "' + model + '"',
+      '"state": "' + state + '"',
+      model === "unavailable" ? '"costMicros": 0' : '"reservedMicros": 100000',
+    ]) {
+      assert.ok(report.includes(text), text + " missing in " + report);
+    }
+    if (status) assert.ok(report.includes('"status": ' + status));
+    assert.doesNotMatch(report, /DO_NOT_CAPTURE/);
+  }
+  assert.equal(posts.length, 3);
 });

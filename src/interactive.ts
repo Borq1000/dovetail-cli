@@ -1,3 +1,4 @@
+import { observeHttp, httpStats } from "./store/attempts.js";
 import { assessStrategy, forecastRequest } from "./runtime/strategy.js";
 import { workspaceKey } from "./security/workspace.js";
 import {
@@ -924,7 +925,7 @@ export async function interactive(o: Options) {
     show({ recipient: p.baseURL });
     bindCredential(c.credentialHome, p);
     show({
-      models: await createAdapter(p).listModels(signal),
+      models: await createAdapter(p).listModels(signal, observeHttp(db,s.id,"catalogue",p.model)),
       time: new Date().toISOString(),
     });
   }
@@ -2049,6 +2050,10 @@ export async function interactive(o: Options) {
         break;
       }
       case "stats":
+        if (arg === "http") {
+          show(httpStats(db,id));
+          break;
+        }
         if (arg === "strategy") {
           trusted();
           const { strategies } = await import("./runtime/metrics.js");

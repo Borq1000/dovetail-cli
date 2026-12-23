@@ -16,6 +16,7 @@ import type {
   ModelRequest,
   Probe,
   ProbeHooks,
+  HttpObserver,
   Message,
   Call,
   Usage,
@@ -33,13 +34,26 @@ import {
 } from "./capabilities.js";
 export { cachedModels, capabilityReport } from "./capabilities.js";
 
-async function list(p: Profile, signal: AbortSignal) {
+async function list(p: Profile, signal: AbortSignal, observe?: HttpObserver) {
   const key = scope(p);
   const cached = cachedModels(p);
   signal.throwIfAborted();
   if (cached) return structuredClone(cached.models);
   const fetchList = async (path: string) =>
-    readJson(await request(p, path, signal));
+    readJson(
+      await request(
+        p,
+        path,
+        signal,
+        undefined,
+        undefined,
+        true,
+        () => {
+          if (scope(p) !== key) throw Error("Catalogue recipient changed");
+        },
+        observe,
+      ),
+    );
   const models: ModelDescriptor[] = [];
   try {
     if (p.protocol === "ollama") {
@@ -163,10 +177,14 @@ async function probe(
     if (estimate.input + estimate.output > (cap.contextTokens ?? 32768))
       throw new Error("Probe context exceeds model window");
     const key = hooks?.reserve(estimate);
-    beforeDispatch(r, () => {
-      if (scope(p) !== account) throw Error("Probe recipient changed");
-      if (key !== undefined) hooks?.beforeDispatch?.(key);
-    });
+    beforeDispatch(
+      r,
+      () => {
+        if (scope(p) !== account) throw Error("Probe recipient changed");
+        if (key !== undefined) hooks?.beforeDispatch?.(key);
+      },
+      key === undefined ? undefined : hooks?.observeHttp?.(key),
+    );
     const started = performance.now();
     let firstMs: number | undefined,
       retries = 0;
@@ -258,10 +276,11 @@ async function probe(
 
 type Factory = (profile: Profile) => ProviderAdapter;
 const builtin: Factory = (p) => ({
-  listModels: (signal) =>
+  listModels: (signal, observe) =>
     list(
       p,
       AbortSignal.any([signal, AbortSignal.timeout(p.timeoutMs ?? 15000)]),
+      observe,
     ),
   probe: (model, signal, hooks) => probe({ ...p, model }, signal, hooks),
   generate: (r, signal) => generate(p, r, signal),

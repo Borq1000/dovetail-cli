@@ -3,6 +3,7 @@ import type {
   Call,
   Profile,
   ModelRequest,
+  HttpObserver,
   ModelEvent,
   Usage,
 } from "./types.js";
@@ -22,7 +23,14 @@ import {
 
 // A request-local callback is never serialized or included in a replay.
 const dispatchGuards = new WeakMap<ModelRequest, () => void>();
-export function beforeDispatch(request: ModelRequest, check: () => void) {
+const observers = new WeakMap<ModelRequest, HttpObserver>();
+export function beforeDispatch(
+  request: ModelRequest,
+  check: () => void,
+  observe?: HttpObserver,
+) {
+  if (observe) observers.set(request, observe);
+  else observers.delete(request);
   dispatchGuards.set(request, check);
 }
 export function scope(p: Profile) {
@@ -285,6 +293,7 @@ export async function* generate(
       },
       !r.image,
       dispatchGuards.get(r),
+      observers.get(r),
     );
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";

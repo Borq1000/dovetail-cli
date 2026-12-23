@@ -15,6 +15,7 @@ import {
   type Usage,
 } from "./index.js";
 import { Picture, maxImageBytes, type ImageSource } from "./png.js";
+import { observeHttp } from "../store/attempts.js";
 import { beforeDispatch, prepare, scope } from "./protocol.js";
 
 function allowed(c: Config, b: Broker, s: Session) {
@@ -181,7 +182,7 @@ export async function askImage(
   beforeDispatch(request, () => {
     db.assertDispatch(id, key);
     verifyApproval();
-  });
+  },observeHttp(db,id,"vision",p.model,key));
   const start = performance.now();
   let answer = "",
     usage: Usage | undefined,

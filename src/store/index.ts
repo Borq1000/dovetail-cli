@@ -486,7 +486,7 @@ export class Store {
         const s = this.insert(String(row.profile), String(row.mode), id);
         this.db
           .prepare(
-            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*' AND type<>'session.archive'",
+            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*' AND type NOT IN ('session.archive','provider.http')",
           )
           .run(s.id, id);
         this.db
@@ -667,6 +667,20 @@ export class Store {
       )
       .all(id, session.reset!)
       .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
+  }
+  transportCharges(id: string) {
+    this.display?.fence();
+    this.get(id);
+    return this.db
+      .prepare("SELECT id,finished,cost,reserved,currency,json_extract(meta,'$.completed') AS completed FROM ledger WHERE session=?")
+      .all(id);
+  }
+  transportEvents(id: string) {
+    this.display?.fence();
+    this.get(id);
+    return this.db
+      .prepare("SELECT data FROM events WHERE session=? AND type='provider.http' ORDER BY seq")
+      .all(id).map((r)=>({data:JSON.parse(String(r.data))}));
   }
   events(id: string, afterSeq = 0): Event[] {
     this.display?.fence();

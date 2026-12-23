@@ -111,7 +111,17 @@ interface ProbeTiming {
   completed: boolean;
   retries?: number;
 }
+export type HttpObserver = (receipt: {
+  request: string;
+  number: number;
+  started: number;
+  result: "intent" | "withheld" | "headers" | "timeout" | "aborted" | "network";
+  time?: number;
+  status?: number;
+  retryAfterMs?: number;
+}) => void;
 export interface ProbeHooks {
+  observeHttp?(key: string): HttpObserver;
   beforeDispatch?(key: string): void;
   reserve(estimate: TokenEstimate): string;
   unknown?(key: string, meta: ProbeTiming): void;
@@ -126,7 +136,10 @@ export interface ProbeHooks {
   ): void;
 }
 export interface ProviderAdapter {
-  listModels(signal: AbortSignal): Promise<ModelDescriptor[]>;
+  listModels(
+    signal: AbortSignal,
+    observe?: HttpObserver,
+  ): Promise<ModelDescriptor[]>;
   probe(
     modelId: string,
     signal: AbortSignal,
