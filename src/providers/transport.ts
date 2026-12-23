@@ -66,10 +66,20 @@ export async function request(
   body?: unknown,
   onRetry?: (count: number) => void,
   retry = true,
+  beforeDispatch?: () => void,
 ) {
   const token = credential(p);
   for (let i = 0; ; i++) {
     let response: Response;
+    // The generation may have changed while waiting for the first dispatch
+    // or a retry after an explicit HTTP 429. No request has been accepted.
+    try {
+      beforeDispatch?.();
+    } catch {
+      throw new RequestRefused(
+        "Recipient, memory or permission changed before dispatch",
+      );
+    }
     try {
       signal.throwIfAborted();
       if (i > 0) onRetry?.(i);

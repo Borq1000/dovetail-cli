@@ -20,6 +20,11 @@ import {
   validateControls,
 } from "./capabilities.js";
 
+// A request-local callback is never serialized or included in a replay.
+const dispatchGuards = new WeakMap<ModelRequest, () => void>();
+export function beforeDispatch(request: ModelRequest, check: () => void) {
+  dispatchGuards.set(request, check);
+}
 export function scope(p: Profile) {
   return createHash("sha256")
     .update(
@@ -267,6 +272,7 @@ export async function* generate(
         attempts.retries = count;
       },
       !r.image,
+      dispatchGuards.get(r),
     );
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";

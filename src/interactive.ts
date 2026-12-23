@@ -623,15 +623,13 @@ export async function interactive(o: Options) {
           fragments.map((x) => JSON.parse(x).path),
         )
       : "";
-    const memory = canRead()
-      ? [
-          ...db.memory(),
-          ...db.knowledge.context(s.id, {
-            recipient: memoryRecipient(s.profile, profile()),
-            task: taskId,
-          }),
-        ]
-      : [];
+    const pinned = canRead()
+      ? db.knowledge.snapshot(s.id, {
+          recipient: memoryRecipient(s.profile, profile(), c.trustVersion),
+          task: taskId,
+        })
+      : undefined;
+    const memory = pinned?.lines ?? [];
     const compose = () =>
       [history, project, ...memory, ...fragments].filter(Boolean).join("\n");
     const available = Math.max(
@@ -656,6 +654,7 @@ export async function interactive(o: Options) {
     size = estimate(text);
     return {
       text,
+      pinned,
       capacity: {
         historyBudget: available,
         remainingInput: Math.max(0, available - estimate(history)),
@@ -679,6 +678,7 @@ export async function interactive(o: Options) {
       return;
     }
     const p = c.profile(id);
+    const target = memoryRecipient(id, p, c.trustVersion);
     refreshEvidence();
     const original = db.context(s.id);
     let text = "",
@@ -697,9 +697,9 @@ export async function interactive(o: Options) {
       );
       const [method, ids] = split(choice);
       if (method === "edit")
-        text = await ui.editor(db.summary(s.id)?.text || original);
+        text = await ui.editor(db.handoff(s.id)?.text || original);
       else if (method === "summary") {
-        const summary = db.summary(s.id) || fail("Use /compact or edit");
+        const summary = db.handoff(s.id) || fail("Use /compact or edit");
         text = summary.text;
         const goal = latest("goal.updated");
         if (goal) {
@@ -726,7 +726,6 @@ export async function interactive(o: Options) {
             content: [
               text,
               carry ? fmt(carry) : "",
-              ...(canRead() ? db.memory() : []),
               canRead() ? rules(root, []) : "",
             ].join("\n"),
           },
@@ -749,6 +748,8 @@ export async function interactive(o: Options) {
       ))
     )
       return;
+    if (target !== memoryRecipient(id, c.profile(id), c.trustVersion))
+      fail("Handoff recipient changed during confirmation", 3);
     if (team.inbox().length)
       fail("Resolve pending instructions via /mail before profile transfer");
     if (db.unknown(s.id).length) fail("Reconcile unresolved effects first");
@@ -976,6 +977,7 @@ export async function interactive(o: Options) {
         goal,
         limits,
         budget,
+        pinned: base.pinned,
         context: [base.text, extra, impact].filter(Boolean).join("\n"),
         channel: team.start("main", s.profile, "main", text, signal),
       });
@@ -1333,9 +1335,10 @@ export async function interactive(o: Options) {
         show([...attached]);
         break;
       case "context": {
-        const { bytes, capacity } = context(db.currentGoal(id)?.queueId);
+        const { bytes, capacity, pinned } = context(db.currentGoal(id)?.queueId);
         show({
           attachments: [...attached],
+          pinned: pinned?.refs ?? [],
           bytes,
           capacity,
           window: windowOf(profile()),
@@ -2516,17 +2519,20 @@ export async function interactive(o: Options) {
       approve,
     );
     const inputs: string[] = [];
+    const snapshots: import("./store/memory.js").MemorySnapshot[] = [];
+    const accounts = profiles.map(id => memoryRecipient(id, c.profile(id), granted));
     for (const detail of details ?? []) {
-      const memory = db.knowledge.context(s.id, {
-        recipient: memoryRecipient(detail.profile, c.profile(detail.profile)),
+      const memory = db.knowledge.snapshot(s.id, {
+        recipient: accounts[inputs.length],
         agent: detail.spec.name,
         team: roster || detail.job.board,
         task: detail.agent,
       });
+      snapshots.push(memory);
       inputs.push(
         [
           await assignedSkills(home, root, detail.spec.skills ?? [], approve),
-          ...memory,
+          ...memory.lines,
         ]
           .filter(Boolean)
           .join("\n"),
@@ -2561,6 +2567,8 @@ export async function interactive(o: Options) {
       writer();
       if (!granted || c.trustVersion !== granted)
         fail("Worker permission revoked", 3);
+      if (profiles.some((id, i) => accounts[i] !== memoryRecipient(id, c.profile(id), granted)))
+        fail("Worker recipient changed during approval", 3);
       db.assertResolved();
       if (broker.files.hasPending())
         fail("Interrupted patch • /recover before workers", 3);
@@ -2717,6 +2725,7 @@ export async function interactive(o: Options) {
               },
               budget,
               send: "workspace",
+              pinned: snapshots[index],
               context: [skills, inputs[index]].filter(Boolean).join("\n"),
               accounting: {
                 strategyRun: turn,

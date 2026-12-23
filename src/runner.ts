@@ -2,6 +2,8 @@ import { settlement, strictReservation, cap } from "./store/ledger.js";
 import type { ControlTools } from "./runtime/board.js";
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
+import { memoryRecipient, type MemorySnapshot } from "./store/memory.js";
+import { beforeDispatch } from "./providers/protocol.js";
 import { fireHook } from "./extensions/hooks.js";
 import { bindCredential } from "./providers/binding.js";
 import { revision } from "./evidence.js";
@@ -43,6 +45,7 @@ export type Run = {
   send?: string;
   verifyObjective?: boolean;
   context: string;
+  pinned?: MemorySnapshot;
   accounting?: Attribution;
   userInstructions?: string;
   ledger?: { db: Store; id: string };
@@ -112,12 +115,27 @@ async function runInner(o: Run) {
   if (send && !["prompt", "context", "workspace"].includes(send))
     fail("Invalid egress policy");
   const generation = config.trustVersion;
+  const account = memoryRecipient(profileId, p, generation);
   const restricted =
     broker.permission === "custom" && config.settings.custom?.read !== "allow";
   if (restricted && (o.context || mode !== "ask"))
     fail("Project context blocked by custom read policy", 3);
   const verifyGrant = () => {
     if (generation !== config.trustVersion) fail("Trust revoked during run", 3);
+  };
+  const verifyInput = (request: ModelRequest) => {
+    verifyGrant();
+    if (memoryRecipient(profileId, p, generation) !== account)
+      fail("Model account changed. Retry with a fresh preview.", 3);
+    if (o.pinned) {
+      if (
+        !config.trusted ||
+        (broker.permission === "custom" &&
+          config.settings.custom?.read !== "allow")
+      )
+        fail("Memory read revoked", 3);
+      o.pinned.verify(account, request.messages);
+    }
   };
   const adapter = p ? createAdapter(p) : undefined;
   o.channel?.event("ui.model", {
@@ -263,6 +281,7 @@ async function runInner(o: Run) {
             dst.encrypted_content = item.encrypted_content;
         });
       }
+      verifyInput(clean);
       const added = clean.messages.slice(previous);
       previous = clean.messages.length;
       const contract = JSON.stringify(capabilities(p));
@@ -299,6 +318,7 @@ async function runInner(o: Run) {
                 hash(
                   JSON.stringify([
                     profileId,
+                    account,
                     recipient,
                     mode,
                     config.root,
@@ -313,7 +333,8 @@ async function runInner(o: Run) {
         }
       }
       signal.throwIfAborted();
-      verifyGrant();
+      verifyInput(clean);
+      beforeDispatch(clean, () => verifyInput(clean));
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
       if (contract !== JSON.stringify(capabilities(p)))
         fail(

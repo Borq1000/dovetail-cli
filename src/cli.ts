@@ -295,7 +295,7 @@ async function main() {
         v.send === "workspace" &&
         mode !== "ask" &&
         (permission !== "custom" || config.settings.custom?.read === "allow")
-          ? [rules(root, []), ...db.memory()].filter(Boolean).join("\n")
+          ? rules(root, [])
           : "",
     }).finally(() =>
       fireHook(execStore, execSession, "SessionEnd", { kind: "exec" }),
