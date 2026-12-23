@@ -273,6 +273,16 @@ test("F225 abrupt CLI exit after write: recover, reconcile once, recheck, settle
   assert.equal(crashed.pending.length, 1);
   const op = crashed.pending[0];
   assert.equal(op.args.name, "create_file");
+  // The policy receipt commits before the write. A crash cannot synthesize
+  // a successful outcome, nor can manual reconciliation authorize a retry.
+  const permission = crashed.events.filter(
+    e => e.type === "permission.automatic" && e.data.operationId === op.operationId,
+  );
+  assert.equal(permission.length, 1);
+  assert.equal(permission[0].data.name, op.args.name);
+  assert.equal(permission[0].data.source, "policy");
+  assert.equal(permission[0].data.approved, true);
+  assert.equal(permission[0].data.decision, "allow");
   assert.deepEqual(op.args.paths, [path]);
   assert.equal(crashed.history.done.length, 0);
   const tx = crashed.history.pending!.tx;
@@ -374,6 +384,7 @@ test("F225 abrupt CLI exit after write: recover, reconcile once, recheck, settle
       .filter((e) => e.data.operationId === op.operationId)
       .map((e) => e.type),
     [
+      "permission.automatic",
       "operation.approved",
       "operation.started",
       "operation.finished",
