@@ -1,4 +1,10 @@
 import { ActivityWriter } from "./activity.js";
+import {
+  observation,
+  selectNotes,
+  sourcePreview,
+  type Selection,
+} from "./focus.js";
 import { WorkspaceBinding } from "../security/workspace.js";
 import { fireHook } from "../extensions/hooks.js";
 import { Knowledge } from "./memory.js";
@@ -795,13 +801,61 @@ export class Store {
     updateSummary(preview, { through: preview.to });
     return preview;
   }
-  compact(id: string, focus = "") {
+  private noteText(data: unknown) {
+    const text = observation({
+      type: "tool.result",
+      data: JSON.parse(String(data)),
+    });
+    return text ? (JSON.parse(this.encode(text)) as string) : undefined;
+  }
+  private *observations(id: string) {
+    this.display?.fence();
+    const reset = this.get(id).reset!;
+    const rows = this.db.prepare(
+      "SELECT seq,data FROM events WHERE session=? AND seq>? AND type='tool.result' ORDER BY seq DESC",
+    );
+    for (const row of rows.iterate(id, reset)) {
+      const text = this.noteText(row.data);
+      if (text) yield { seq: Number(row.seq), text };
+    }
+  }
+  compactSources(id: string, query = "") {
+    return sourcePreview(this.observations(id), query);
+  }
+  compact(id: string, focus = "", selection?: Selection) {
     fireHook(this, id, "PreCompact", { kind: "session" });
     const result = this.transaction(() => {
-      this.get(id, true);
+      const reset = this.get(id, true).reset!;
       if (this.unknown(id).length) throw Error("Unresolved operation");
       const { events, prior } = this.working(id);
-      const summary = summarize(events, JSON.parse(this.encode(focus)), prior);
+      let notes = prior?.focusNotes;
+      if (selection) {
+        const row = this.db.prepare(
+          "SELECT data FROM events WHERE session=? AND seq>? AND seq=? AND type='tool.result'",
+        );
+        notes = selectNotes(notes, selection, (seq) => {
+          const event = row.get(id, reset, seq);
+          return event && this.noteText(event.data);
+        });
+        // Removing notes need not wait for another turn. Keep a distinct
+        // version without overwriting the previous summary or its sources.
+        if (!events.length && prior && selection.exclude)
+          events.push(
+            this.record(
+              id,
+              "context.focus",
+              { exclude: selection.exclude },
+              randomUUID(),
+            ),
+          );
+      }
+      const summary = summarize(
+        events,
+        JSON.parse(this.encode(focus)),
+        prior,
+        "compact",
+        notes,
+      );
       const sourceCount = this.db
         .prepare(
           "SELECT count(*) n FROM events WHERE session=? AND seq>=? AND seq IN (SELECT value FROM json_each(?))",

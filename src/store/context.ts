@@ -1,3 +1,5 @@
+import type { FocusNote } from "./focus.js";
+
 export interface Event {
   seq: number;
   time: string;
@@ -25,6 +27,8 @@ export interface Summary {
   proposals?: Record<number, string>;
   experiments?: unknown[];
   highlights?: number[];
+  focusNotes?: FocusNote[];
+  denials?: Record<number, string>;
   next: string;
   sources: number[];
   text: string;
@@ -252,8 +256,10 @@ export function summarize(
   focus: string,
   prior?: Summary,
   purpose: "compact" | "handoff" = "compact",
+  notes = prior?.focusNotes ?? [],
 ): Summary {
   if (!events.length) throw Error("No new events");
+  if (!focus && notes.length && prior) focus = prior.focus;
   const baseline = render(events, prior);
   const summary: Summary = {
     version: (prior?.version ?? 0) + 1,
@@ -261,6 +267,8 @@ export function summarize(
     to: events.at(-1)!.seq,
     focus,
     goal: prior?.goal ?? null,
+    ...(notes.length ? { focusNotes: structuredClone(notes) } : {}),
+    ...(prior?.denials ? { denials: { ...prior.denials } } : {}),
     ...(prior?.handoff ? { handoff: prior.handoff } : {}),
     ...(prior?.initialObjective
       ? { initialObjective: prior.initialObjective }
@@ -276,6 +284,7 @@ export function summarize(
     text: "",
   };
   const sources = new Set(prior?.sources);
+  for (const note of notes) sources.add(note.seq);
   const proposals = summary.proposals!;
   const known = new Set(Object.values(proposals));
   const experiments = summary.experiments!;
@@ -321,6 +330,7 @@ export function summarize(
         }
         break;
       case "tool.result":
+        if (d.denied) (summary.denials ??= {})[seq] = String(d.name ?? "tool");
         if (d.paths?.length) {
           const versions = patchVersions(d);
           for (const path of d.paths)
@@ -344,7 +354,7 @@ export function summarize(
           summary.checks[d.check.command] = { ...d.check };
         }
         if (!d.ok) summary.next = String(d.content).slice(0, 320);
-        keep = Boolean(d.check || d.paths?.length || !d.ok);
+        keep = Boolean(d.check || d.paths?.length || !d.ok || d.denied);
         break;
       case "state.changed":
         summary.next = d.state + " " + d.reason;
@@ -370,7 +380,7 @@ export function summarize(
   )
     throw Error("Missing objective or sources");
   updateSummary(summary);
-  validateCoverage(summary, events, prior);
+  validateCoverage(summary, events, prior, notes);
   if (
     purpose === "compact" &&
     Buffer.byteLength(summary.text) >= Buffer.byteLength(baseline)
@@ -385,6 +395,7 @@ export function validateCoverage(
   summary: Summary,
   events: Event[],
   prior?: Summary,
+  notes = prior?.focusNotes ?? [],
 ) {
   const copy: Summary = JSON.parse(JSON.stringify(summary));
   updateSummary(copy);
@@ -394,6 +405,9 @@ export function validateCoverage(
   const known = new Set([
     ...(prior?.sources ?? []),
     ...events.map((e) => e.seq),
+    // Older notes can be recovered from an earlier raw observation in the
+    // same recipient scope. Store checks every ID against the journal.
+    ...notes.map((n) => n.seq),
   ]);
   if (
     copy.sources.some((id) => !known.has(id)) ||
@@ -417,6 +431,10 @@ export function validateCoverage(
   const expect = (ok: boolean) => {
     if (!ok) throw Error("Summary would lose a pinned observation");
   };
+  expect(JSON.stringify(copy.focusNotes ?? []) === JSON.stringify(notes));
+  for (const n of notes) expect(sources.has(n.seq));
+  for (const [seq, name] of Object.entries(prior?.denials ?? {}))
+    expect(copy.denials?.[Number(seq)] === name);
   if (prior?.handoff) expect(copy.handoff === prior.handoff);
   if (prior?.initialObjective)
     expect(copy.initialObjective === prior.initialObjective);
@@ -444,5 +462,9 @@ export function validateCoverage(
       expect(proposals.has(data.content));
     if (type === "tool.result" && data.check)
       expect(sources.has(seq) && checks.has(checkKey(data.check)));
+    if (type === "tool.result" && data.denied)
+      expect(
+        sources.has(seq) && copy.denials?.[seq] === String(data.name ?? "tool"),
+      );
   }
 }

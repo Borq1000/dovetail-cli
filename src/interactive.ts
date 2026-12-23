@@ -28,6 +28,7 @@ import { type Theme } from "./tui/index.js";
 import { Team } from "./runtime/team.js";
 import type { WorkerApproval } from "./runtime/worker-mcp.js";
 import { memoryRecipient } from "./store/memory.js";
+import { parseCompact } from "./store/focus.js";
 import { knowledgeCommand } from "./store/commands.js";
 import { criteria } from "./obligations.js";
 import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
@@ -1941,10 +1942,17 @@ export async function interactive(o: Options) {
       case "fork":
         await reset(db.fork(id));
         break;
-      case "compact":
+      case "compact": {
+        if (arg.startsWith("--")) trusted();
+        if (first === "--sources") {
+          show(db.compactSources(id, rest));
+          break;
+        }
+        const { focus, selection } = parseCompact(arg);
         refreshEvidence();
-        show(db.compact(id, arg));
+        show(db.compact(id, focus, selection));
         break;
+      }
       case "clear": {
         if (db.outstanding().length)
           show({
