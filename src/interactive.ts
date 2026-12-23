@@ -17,6 +17,8 @@ import { type Goal, type Mode } from "./core/index.js";
 import { Config, fail, hash } from "./config.js";
 import {
   parseProfiles,
+  capabilityReport,
+  lastLimits,
   capabilities,
   presets,
   createAdapter,
@@ -321,7 +323,11 @@ export async function interactive(o: Options) {
         if (s.id !== next.id && !next.readOnly) db.release(next.id);
         fail("Conflicting budget currencies", 4);
       }
-      if (o.budget.maxCost < nextBudget.maxCost) nextBudget = o.budget;
+      nextBudget = {
+        ...nextBudget,
+        maxCost: Math.min(o.budget.maxCost, nextBudget.maxCost),
+        ...(nextBudget.strict || o.budget.strict ? { strict: true } : {}),
+      };
     }
     await mcp?.close();
     mcp = undefined;
@@ -517,7 +523,15 @@ export async function interactive(o: Options) {
       p.baseURL = (await ui.ask("URL [" + p.baseURL + "] ")) || p.baseURL;
     const env = await ui.ask("API key ENV [" + (p.apiKeyEnv || "none") + "] ");
     if (env) p.apiKeyEnv = env;
-    p.model = (await ui.ask("Model [" + p.model + "] ")) || p.model;
+    const model = (await ui.ask("Model [" + p.model + "] ")) || p.model;
+    if (model !== p.model) {
+      delete p.effort;
+      delete p.capabilities;
+      delete p.params;
+      delete p.thinking;
+      delete p.tariff;
+      p.model = model;
+    }
     const id = (await ui.ask("Profile [" + key + "] ")) || key;
     if (c.profiles && Object.hasOwn(c.profiles.profiles, id))
       fail("Choose a new profile ID");
@@ -768,6 +782,7 @@ export async function interactive(o: Options) {
         "help",
         "status",
         "usage",
+        "stats",
         "cost",
         "profile",
         "tasks",
@@ -805,19 +820,39 @@ export async function interactive(o: Options) {
         });
         break;
       case "models":
-        await catalog(arg, signal);
+        if (arg === "favorites")
+          show(
+            Object.entries(c.profiles?.profiles ?? {})
+              .filter(([, p]) => p.favorite)
+              .map(([id, p]) => ({ id, model: p.model, provider: p.provider })),
+          );
+        else await catalog(arg, signal);
         break;
       case "model":
         await switchProfile(arg);
         break;
-      case "profile":
-        show(profile() || "offline demo");
+      case "profile": {
+        const p = profile();
+        if (arg) {
+          writer();
+          if (!p || first !== "favorite" || !["on", "off"].includes(rest))
+            fail("/profile favorite on|off");
+          c.save(s.profile, { ...p, favorite: rest === "on" }, false);
+        }
+        const current = profile();
+        show(
+          current
+            ? { ...current, capabilities: capabilityReport(current) }
+            : "offline demo",
+        );
         break;
+      }
       case "effort": {
         const p = profile() || fail("Demo does not support effort");
         if (!arg) show(capabilities(p).effort);
         else if (capabilities(p).effort.includes(arg)) {
-          p.effort = arg;
+          writer();
+          c.save(s.profile, { ...p, effort: arg }, false);
           show(arg);
         } else fail("Unsupported effort");
         break;
@@ -1162,28 +1197,57 @@ export async function interactive(o: Options) {
         }
         break;
       }
+      case "stats":
+        show(db.stats(id, (arg || "profile") as Parameters<Store["stats"]>[1]));
+        break;
       case "usage":
         show(db.usage(id));
         break;
       case "cost":
-        if (arg) {
+        if (first === "review") {
           writer();
-          const [key, input, output, cached = "0", reasoning = "0", ...other] =
+          if (!tty || !rest)
+            fail("/cost review ID requires interactive confirmation", 3);
+          const evidence = await ui.ask(
+            "Provider evidence for reservation overrun (no secrets) ",
+          );
+          if (
+            evidence.trim() &&
+            (await approve(
+              fmt({
+                charge: rest,
+                evidence,
+                action:
+                  "Confirm actual charge and release the overrun hold without refund",
+              }),
+            ))
+          )
+            db.acknowledgeOverrun(id, rest, c.clean(evidence));
+        } else if (arg) {
+          writer();
+          const [key, input, output, cached, reasoning, ...other] =
             rest.split(/\s+/);
           if (
             first !== "reconcile" ||
             !key ||
             other.length ||
-            [input, output, cached, reasoning].some(
-              (v) => !v || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)),
-            )
+            !input ||
+            !output ||
+            [input, output, cached, reasoning]
+              .filter((v) => v !== undefined)
+              .some(
+                (v) =>
+                  !v || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)),
+              )
           )
             fail("/cost reconcile ID input output [cached reasoning]");
           const actual = {
             input: Number(input),
             output: Number(output),
-            cached: Number(cached),
-            reasoning: Number(reasoning),
+            ...(cached === undefined ? {} : { cached: Number(cached) }),
+            ...(reasoning === undefined
+              ? {}
+              : { reasoning: Number(reasoning) }),
           };
           if (!tty) fail("Reconciliation requires interactive confirmation", 3);
           const evidence = await ui.ask(
@@ -1208,19 +1272,53 @@ export async function interactive(o: Options) {
         show(db.charges(id));
         break;
       case "budget":
-        if (arg) {
+        if (first === "day" || first === "month") {
+          writer();
+          const prior =
+            db.budget(id) ?? fail("Set a linked session budget first");
+          if (!rest || !Number.isFinite(Number(rest)) || Number(rest) < 0)
+            fail("/budget " + first + " AMOUNT");
+          const amount = Number(rest);
+          const next = { ...prior, [first]: amount };
           if (
-            !/^[A-Z]{3}$/.test(rest) ||
+            prior[first] !== undefined &&
+            amount > prior[first] &&
+            !(await approve(
+              fmt({ prior, next, scope: "All linked sessions UTC" }),
+            ))
+          )
+            return;
+          record("budget", next);
+          budget = {
+            ...next,
+            ...(o.budget
+              ? { maxCost: Math.min(o.budget.maxCost, next.maxCost) }
+              : {}),
+            ...(o.budget?.strict ? { strict: true } : {}),
+          };
+        } else if (arg) {
+          const [currency, kind] = split(rest);
+          if (
+            !/^[A-Z]{3}$/.test(currency) ||
+            (kind && kind !== "strict") ||
             !(Number(first) >= 0 && isFinite(Number(first)))
           )
-            fail("/budget 2 EUR");
-          const newBudget = { maxCost: Number(first), currency: rest };
+            fail("/budget 2 EUR [strict]");
+          writer();
           const current = db.budget(id);
-          if (current && current.currency !== rest && db.usage(id).calls)
+          const newBudget = {
+            ...current,
+            maxCost: Number(first),
+            currency,
+            ...(kind === "strict" || o.budget?.strict || current?.strict
+              ? { strict: true }
+              : {}),
+          };
+          if (current && current.currency !== currency && db.usage(id).calls)
             fail("Cannot mix currencies with prior charges", 4);
           if (
             o.budget &&
-            (o.budget.currency !== rest || cap(newBudget) > cap(o.budget))
+            (o.budget.currency !== currency || cap(newBudget) > cap(o.budget))
           )
             fail("Cannot exceed the command-line budget", 4);
           if (
@@ -1251,6 +1349,11 @@ export async function interactive(o: Options) {
           record("limits", { ...limits });
         }
         show(limits);
+        if (profile())
+          show({
+            lastProviderRateLimits: lastLimits(profile()!) ?? "unknown",
+            providerBalance: "unknown",
+          });
         break;
       case "todo":
       case "goals":
@@ -1697,6 +1800,7 @@ export async function interactive(o: Options) {
               budget,
               send: "workspace",
               context: "",
+              accounting: { teamId: turn, taskId: turn, agentId: session.id },
               ledger: { db, id: s.id },
             });
             authorize();

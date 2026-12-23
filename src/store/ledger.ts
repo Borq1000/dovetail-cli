@@ -1,21 +1,25 @@
-export interface Usage {
-  input: number;
-  output: number;
-  cached?: number;
-  reasoning?: number;
+import type { Usage, Tariff } from "../providers/types.js";
+export type { Usage, Tariff };
+export interface Attribution {
+  attemptId?: string;
+  taskId?: string;
+  teamId?: string;
+  agentId?: string;
+  goalId?: string;
+  role?: string;
+  stepId?: string;
+  model?: string;
+  baseURL?: string;
+  protocol?: string;
+  probe?: boolean;
 }
-export interface Tariff {
-  currency: string;
-  input: number;
-  output: number;
-  cached?: number;
-  source?: string;
-  version?: string;
-}
-export interface Limit {
+export type Limit = {
   currency: string;
   maxCost: number;
-}
+  strict?: boolean;
+  day?: number;
+  month?: number;
+};
 
 export class BudgetError extends Error {
   readonly code = 4;
@@ -45,19 +49,54 @@ export function price(
   tariff?: Tariff,
   upper = false,
 ): number | null {
-  const { input, output, cached = 0, reasoning = 0 } = usage;
-  for (const n of [input, output, cached, reasoning]) validate(n);
-  if (cached > input || reasoning > output)
+  const { input, output, cached = 0, reasoning = 0, cacheWrite = 0 } = usage;
+  for (const n of [input, output, cached, reasoning, cacheWrite]) validate(n);
+  if (cached + cacheWrite > input || reasoning > output)
     throw new BudgetError("Inconsistent usage");
   if (!tariff) return null;
+  const write = tariff.cacheWrite ?? tariff.input;
   const p = tariff.cached ?? tariff.input;
-  const [i, di] = decimal(upper ? Math.max(tariff.input, p) : tariff.input);
-  const [c, dc] = decimal(upper ? Math.max(tariff.input, p) : p);
+  const maxInput = Math.max(tariff.input, p, write);
+  const [w, dw] = decimal(upper ? maxInput : write);
+  const [i, di] = decimal(upper ? maxInput : tariff.input);
+  const [c, dc] = decimal(upper ? maxInput : p);
   const [o, do_] = decimal(tariff.output);
-  const den = di * dc * do_;
+  const den = di * dc * do_ * dw;
   const cost =
-    BigInt(input - cached) * i * dc * do_ +
-    BigInt(cached) * c * di * do_ +
-    BigInt(output) * o * di * dc;
+    BigInt(input - cached - cacheWrite) * i * dc * do_ * dw +
+    BigInt(cacheWrite) * w * di * dc * do_ +
+    BigInt(cached) * c * di * do_ * dw +
+    BigInt(output) * o * di * dc * dw;
   return validate(Number((cost + den - 1n) / den));
+}
+
+// A local token estimate cannot guarantee an external spending cap. In
+// strict mode require a dated, user-attested per-request provider ceiling
+// for this deployment. Never derive such a ceiling from an estimated window.
+export function strictReservation(
+  t: Tariff | undefined,
+  estimate: number | null,
+  scope: Attribution,
+) {
+  const b = t?.ceiling;
+  if (
+    !t?.source?.trim() ||
+    !t.version?.trim() ||
+    !b ||
+    !Number.isSafeInteger(b.maxRequestMicros) ||
+    estimate === null ||
+    b.maxRequestMicros < estimate ||
+    !b.model ||
+    b.model !== scope.model ||
+    !b.protocol ||
+    b.protocol !== scope.protocol ||
+    !b.baseURL ||
+    b.baseURL !== scope.baseURL ||
+    !/(Z|[+-]\d{2}:\d{2})$/.test(b.expiresAt) ||
+    !(Date.parse(b.expiresAt) > Date.now())
+  )
+    throw new BudgetError(
+      "Missing or invalid provider ceiling for strict budget",
+    );
+  return b.maxRequestMicros;
 }

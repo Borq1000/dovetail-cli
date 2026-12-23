@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Profile } from "./types.js";
 
@@ -14,6 +15,40 @@ export function credential(p: Profile) {
   return key;
 }
 
+// Do not retain arbitrary headers, URLs or credentials. Rate-limit counters are
+// observations for one response, not an account balance or an enforceable cap.
+const limits = new Map<
+  string,
+  { time: string; headers: Record<string, string> }
+>();
+function limitKey(p: Profile, token: string) {
+  return createHash("sha256")
+    .update(JSON.stringify([p.provider, p.protocol, p.baseURL, p.model, token]))
+    .digest("hex");
+}
+export function lastLimits(p: Profile) {
+  if (p.apiKeyEnv && !process.env[p.apiKeyEnv]) return;
+  return structuredClone(limits.get(limitKey(p, credential(p))));
+}
+function track(p: Profile, token: string, response: Response) {
+  const headers: Record<string, string> = {};
+  for (const kind of ["requests", "tokens"]) {
+    for (const field of ["limit", "remaining", "reset"]) {
+      const name = "x-ratelimit-" + field + "-" + kind;
+      const v = response.headers.get(name);
+      if (
+        v &&
+        v.length <= 64 &&
+        (field === "reset"
+          ? /^(?:[0-9]+(?:[.][0-9]+)?(?:ms|s|m|h|d))+$/.test(v)
+          : /^[0-9]+$/.test(v))
+      )
+        headers[name] = v;
+    }
+  }
+  if (Object.keys(headers).length)
+    limits.set(limitKey(p, token), { time: new Date().toISOString(), headers });
+}
 function retryMs(value: string | null) {
   if (!value) return 300;
   const ms = /^\d+$/.test(value)
@@ -54,6 +89,7 @@ export async function request(
           : "Network failure, result unknown",
       );
     }
+    track(p, token, response);
     if (response.ok) return response;
     await response.body?.cancel();
     const code = response.status;

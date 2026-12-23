@@ -15,19 +15,23 @@ import type {
   Usage,
 } from "./types.js";
 export * from "./types.js";
+export { lastLimits } from "./transport.js";
 export { parseProfiles, presets, capabilities } from "./config.js";
 
-const catalog = new Map<string, { time: number; models: ModelDescriptor[] }>();
-export function cachedModels(p: Profile) {
-  return structuredClone(catalog.get(scope(p)));
-}
+import {
+  cachedModels,
+  cacheModels,
+  observedProbe,
+  requestedOutput,
+  probing,
+} from "./capabilities.js";
+export { cachedModels, capabilityReport } from "./capabilities.js";
 
 async function list(p: Profile, signal: AbortSignal) {
   const key = scope(p);
-  const cached = catalog.get(key);
+  const cached = cachedModels(p);
   signal.throwIfAborted();
-  if (cached && Date.now() - cached.time < 300000)
-    return structuredClone(cached.models);
+  if (cached) return structuredClone(cached.models);
   const fetchList = async (path: string) =>
     readJson(await request(p, path, signal));
   const models: ModelDescriptor[] = [];
@@ -58,7 +62,14 @@ async function list(p: Profile, signal: AbortSignal) {
                   ? "yes"
                   : "no"
                 : "unknown",
-            contextTokens: row.max_context_length,
+            images:
+              typeof row.capabilities?.vision === "boolean"
+                ? row.capabilities.vision
+                  ? "yes"
+                  : "no"
+                : "unknown",
+            contextTokens: row.max_context_length ?? undefined,
+            maxOutputTokens: row.max_output_tokens ?? undefined,
           },
         });
       }
@@ -73,7 +84,9 @@ async function list(p: Profile, signal: AbortSignal) {
       "Invalid model catalogue, specify model ID manually",
     );
   }
-  catalog.set(key, { time: Date.now(), models: structuredClone(models) });
+  if (scope(p) !== key)
+    throw new ProtocolError("Credential changed during catalog request");
+  cacheModels(p, models);
   return models;
 }
 
@@ -82,6 +95,8 @@ async function probe(
   signal: AbortSignal,
   hooks?: ProbeHooks,
 ): Promise<Probe> {
+  const account = scope(p);
+  probing.add(p);
   const start = Date.now();
   const nonce = randomUUID();
   const r: ModelRequest = {
@@ -109,7 +124,17 @@ async function probe(
     maxOutputTokens: 512,
   };
   const cap = capabilities(p);
-  const total: Usage = { input: 0, output: 0, cached: 0, reasoning: 0 };
+  if (cap.tools === "no")
+    throw new ProtocolError(
+      "Model catalogue excludes tools. Choose another profile before probing.",
+    );
+  const total: Usage = {
+    input: 0,
+    output: 0,
+    cached: 0,
+    reasoning: 0,
+    cacheWrite: 0,
+  };
   let metered = true,
     streamed = true;
   let billedMicros = 0;
@@ -161,7 +186,8 @@ async function probe(
       settle(usage, true);
       billedMicros += price(usage, p.tariff) ?? 0;
       for (const k of Object.keys(total) as (keyof Usage)[])
-        total[k] = total[k]! + (usage[k] ?? 0);
+        if (usage[k] === undefined) delete total[k];
+        else total[k] = total[k]! + usage[k]!;
     }
     r.messages.push(msg);
     return { msg, calls };
@@ -181,7 +207,7 @@ async function probe(
   }
   const t = p.tariff,
     micros = metered && t ? billedMicros : null;
-  return {
+  const result: Probe = {
     ...cap,
     tools: ok ? "yes" : "no",
     streamingTools: ok
@@ -195,6 +221,8 @@ async function probe(
     currency: t?.currency,
     cost: micros === null ? undefined : micros / 1e6,
   };
+  if (scope(p) === account) observedProbe(p, result);
+  return result;
 }
 
 type Factory = (profile: Profile) => ProviderAdapter;
@@ -213,10 +241,7 @@ const builtin: Factory = (p) => ({
   generate: (r, signal) => generate(p, r, signal),
   estimate: (r) => ({
     input: Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 64,
-    output: Math.min(
-      r.maxOutputTokens ?? 2048,
-      p.capabilities?.maxOutputTokens ?? Infinity,
-    ),
+    output: requestedOutput(p, r),
   }),
 });
 const factories = new Map<string, Factory>(
@@ -228,7 +253,7 @@ export function registerAdapter(protocol: string, factory: Factory) {
 }
 export function createAdapter(profile: Profile): ProviderAdapter {
   const p = structuredClone(profile);
-  checkProfile(p);
+  checkProfile(p, "profile", true);
   const factory = factories.get(p.protocol);
   if (!factory) throw new Error("Unsupported protocol " + p.protocol);
   return factory(p);

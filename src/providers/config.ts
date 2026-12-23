@@ -1,6 +1,8 @@
 import { Ajv } from "ajv";
 import { readFileSync } from "node:fs";
-import type { Capabilities, Profile, Profiles } from "./types.js";
+import { validateControls } from "./capabilities.js";
+export { capabilities } from "./capabilities.js";
+import type { Profile, Profiles } from "./types.js";
 
 const schema = JSON.parse(
   readFileSync(
@@ -59,20 +61,7 @@ export const presets: Record<string, Profile> = {
   },
 };
 
-export function capabilities(p: Profile): Capabilities {
-  return {
-    tools: "unknown",
-    streaming: "unknown",
-    streamingTools: "unknown",
-    parallelTools: "unknown",
-    images: "unknown",
-    structuredOutput: "unknown",
-    effort: p.provider === "hetzner" ? ["low", "high", "max"] : [],
-    ...p.capabilities,
-  };
-}
-
-export function checkProfile(p: Profile, path = "profile") {
+export function checkProfile(p: Profile, path = "profile", adapter = false) {
   if (!validateProfile(p))
     throw new Error(ajv.errorsText(validateProfile.errors, { dataVar: path }));
   const url = new URL(p.baseURL);
@@ -91,12 +80,9 @@ export function checkProfile(p: Profile, path = "profile") {
       path + ".baseURL requires HTTPS or loopback HTTP without credentials",
     );
   }
-  if (
-    p.effort &&
-    (!capabilities(p).effort.includes(p.effort) ||
-      (p.provider === "hetzner" && !["low", "high", "max"].includes(p.effort)))
-  )
-    throw new Error(path + ".effort unsupported");
+  // Plugin callers can change the protocol or model before generation.
+  // Persisted profiles and serialized requests always validate the full contract.
+  validateControls(p, path, adapter);
   if (p.protocol === "ollama" && /(?:-cloud|:cloud)$/i.test(p.model))
     throw new Error(path + ".model must be local");
 }

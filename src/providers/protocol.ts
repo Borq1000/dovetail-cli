@@ -13,7 +13,12 @@ import {
   credential,
   request,
 } from "./transport.js";
-import { capabilities } from "./config.js";
+import {
+  capabilities,
+  requestedOutput,
+  contextLimit,
+  validateControls,
+} from "./capabilities.js";
 
 export function scope(p: Profile) {
   return createHash("sha256")
@@ -70,7 +75,15 @@ function messages(p: Profile, r: ModelRequest) {
 }
 
 export function prepare(p: Profile, r: ModelRequest) {
+  validateControls(p);
   const cap = capabilities(p);
+  if (
+    r.toolChoice === "required" &&
+    p.capabilities?.tools !== "no" &&
+    (!r.tools?.length || cap.tools === "no")
+  )
+    throw new ProtocolError("Required tools unsupported for model");
+
   const input = messages(p, r);
   const tools =
     cap.tools === "no" || !r.tools?.length
@@ -83,10 +96,11 @@ export function prepare(p: Profile, r: ModelRequest) {
   const stream =
     cap.streaming !== "no" && (!tools || cap.streamingTools !== "no");
   const base = { model: p.model, stream };
-  const limit = Math.min(
-    r.maxOutputTokens ?? 2048,
-    cap.maxOutputTokens ?? Infinity,
-  );
+  const limit = requestedOutput(p, r);
+  const enforceSerial =
+    tools && p.provider === "openai" && cap.parallelTools === "no"
+      ? { parallel_tool_calls: false }
+      : {};
   ensure(Number.isSafeInteger(limit) && limit > 0);
   if (p.protocol === "responses")
     return {
@@ -94,6 +108,7 @@ export function prepare(p: Profile, r: ModelRequest) {
       body: {
         ...p.params,
         ...base,
+        ...enforceSerial,
         store: false,
         input,
         include: ["reasoning.encrypted_content"],
@@ -123,13 +138,21 @@ export function prepare(p: Profile, r: ModelRequest) {
   if (p.protocol === "ollama")
     return {
       suffix: "/api/chat",
-      body: { ...chat, options: { ...p.params, num_predict: limit } },
+      body: {
+        ...chat,
+        think: p.effort ?? p.thinking,
+        options: { ...p.params, num_predict: limit },
+      },
     };
   return {
     suffix: "/chat/completions",
     body: {
       ...p.params,
       ...chat,
+      ...enforceSerial,
+      ...(p.thinking !== undefined
+        ? { thinking: { type: p.thinking ? "enabled" : "disabled" } }
+        : {}),
       reasoning_effort: p.effort,
       ...(p.provider === "openai"
         ? { store: false, max_completion_tokens: limit }
@@ -154,19 +177,29 @@ function normalize(u: any): Usage | undefined {
   const cached =
     u.input_tokens_details?.cached_tokens ??
     u.prompt_tokens_details?.cached_tokens ??
-    0;
+    undefined;
+  const cacheWrite =
+    u.input_tokens_details?.cache_write_tokens ??
+    u.prompt_tokens_details?.cache_write_tokens ??
+    undefined;
   const reasoning =
     u.output_tokens_details?.reasoning_tokens ??
     u.completion_tokens_details?.reasoning_tokens ??
-    0;
+    undefined;
   ensure(
-    [input, output, cached, reasoning].every(
+    [input, output, cached ?? 0, reasoning ?? 0, cacheWrite ?? 0].every(
       (n) => Number.isSafeInteger(n) && n >= 0,
     ) &&
-      cached <= input &&
-      reasoning <= output,
+      (cached ?? 0) + (cacheWrite ?? 0) <= input &&
+      (reasoning ?? 0) <= output,
   );
-  return { input, output, cached, reasoning };
+  return {
+    input,
+    output,
+    ...(cached !== undefined ? { cached } : {}),
+    ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+  };
 }
 
 type Part = { name: string; args: string; id: string };
@@ -185,14 +218,8 @@ export async function* generate(
   try {
     signal.throwIfAborted();
     const { suffix, body } = prepare(p, r);
-    const output = Math.min(
-      r.maxOutputTokens ?? 2048,
-      p.capabilities?.maxOutputTokens ?? Infinity,
-    );
-    if (
-      Buffer.byteLength(JSON.stringify(body)) + 64 + output >
-      (p.capabilities?.contextTokens ?? 32768)
-    )
+    const output = requestedOutput(p, r);
+    if (Buffer.byteLength(JSON.stringify(body)) + 64 + output > contextLimit(p))
       throw new ProtocolError("Serialized request exceeds context window");
     const response = await request(p, suffix, signal, body, (count) => {
       attempts.retries = count;
@@ -374,6 +401,7 @@ export async function* generate(
       calls.push({ id: randomUUID(), name: part.name, arguments: args });
     }
     ensure(calls.length || text);
+    ensure(calls.length <= 1 || capabilities(p).parallelTools !== "no");
     if (!responses)
       items = [
         {

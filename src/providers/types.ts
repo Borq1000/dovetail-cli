@@ -6,6 +6,10 @@ export interface Capabilities {
   parallelTools: Support;
   images: Support;
   structuredOutput: Support;
+  promptCaching?: Support;
+  thinking?: Support;
+  temperature?: Support;
+  parameters?: string[];
   effort: string[];
   contextTokens?: number;
   maxOutputTokens?: number;
@@ -15,6 +19,14 @@ export interface Tariff {
   input: number;
   output: number;
   cached?: number;
+  cacheWrite?: number;
+  ceiling?: {
+    maxRequestMicros: number;
+    expiresAt: string;
+    model: string;
+    baseURL: string;
+    protocol: string;
+  };
   source?: string;
   version?: string;
 }
@@ -24,6 +36,8 @@ export interface Profile {
   model: string;
   baseURL: string;
   apiKeyEnv?: string;
+  favorite?: boolean;
+  thinking?: boolean;
   effort?: string;
   capabilities?: Partial<Capabilities>;
   params?: Record<string, unknown>;
@@ -39,6 +53,7 @@ export interface Usage {
   input: number;
   output: number;
   cached?: number;
+  cacheWrite?: number;
   reasoning?: number;
 }
 export interface Call {

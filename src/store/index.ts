@@ -1,4 +1,5 @@
 import { Knowledge } from "./memory.js";
+import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
 import { randomUUID } from "node:crypto";
 import {
   linkSync,
@@ -27,6 +28,8 @@ import {
 } from "./context.js";
 import {
   BudgetError,
+  strictReservation,
+  type Attribution,
   price,
   cap,
   type Usage,
@@ -250,6 +253,15 @@ export class Store {
       Object.keys(usage.byCurrency).some((c) => c !== limit.currency);
     return {
       ...limit,
+      ...(ceiling?.strict || budget?.strict
+        ? { basis: "declared-provider-ceiling", strict: true }
+        : usage.calls
+          ? { basis: "local-estimate" }
+          : {}),
+      ...(mixed || spentMicros + reservedMicros <= cap(limit)
+        ? {}
+        : { overrunMicros: spentMicros + reservedMicros - cap(limit) }),
+      ...(this.unreviewedOverrun(id) === undefined ? {} : { frozen: true }),
       ...(conflict ? { conflictingCurrency: budget!.currency } : {}),
       spentMicros,
       reservedMicros,
@@ -439,6 +451,9 @@ export class Store {
       const limit = JSON.parse(json) as Limit;
       if (!limit || !limit.currency) throw new BudgetError("Missing currency");
       cap(limit);
+      for (const field of ["day", "month"] as const)
+        if (limit[field] !== undefined)
+          cap({ ...limit, maxCost: limit[field] });
       this.db
         .prepare("INSERT OR REPLACE INTO budget_limits VALUES(?,?)")
         .run(this.account(id), json);
@@ -817,22 +832,81 @@ export class Store {
         status: "unknown",
       }));
   }
+  private unreviewedOverrun(id: string) {
+    return this.db
+      .prepare(
+        "SELECT ledger.id FROM ledger JOIN budget_members USING(session) WHERE account=? AND cost>reserved AND json_extract(meta,'$.overrunReviewed') IS NULL LIMIT 1",
+      )
+      .get(this.account(id))?.id;
+  }
+  acknowledgeOverrun(id: string, key: string, evidence: string) {
+    this.transaction(() => {
+      this.get(id, true);
+      this.assertIdle(id);
+      if (!evidence.trim() || Buffer.byteLength(evidence) > 2048)
+        throw Error("Provide reconciliation evidence");
+      const row = this.db
+        .prepare(
+          "SELECT ledger.meta FROM ledger JOIN budget_members USING(session) WHERE account=? AND ledger.id=? AND cost>reserved AND json_extract(meta,'$.overrunReviewed') IS NULL",
+        )
+        .get(this.account(id), key);
+      if (!row) throw Error("No reservation overrun to review");
+      const meta = {
+        ...JSON.parse(String(row.meta)),
+        overrunReviewed: evidence.trim(),
+      };
+      this.db
+        .prepare("UPDATE ledger SET meta=? WHERE id=?")
+        .run(this.encode(meta), key);
+      this.record(
+        id,
+        "charge.reviewed",
+        { chargeId: key, evidence: evidence.trim() },
+        randomUUID(),
+      );
+    });
+  }
   reserve(
     id: string,
     profile: string,
     usage: Usage,
     tariff?: Tariff,
     limit?: Limit,
+    attribution?: Attribution,
   ) {
-    const estimate = price(usage, tariff, true);
+    const localEstimate = price(usage, tariff, true);
     const key = this.transaction(() => {
       this.get(id, true);
       const ceiling = this.budget(id);
+      const started = Date.now();
+      const active = limit;
+      const strict = !!(limit?.strict || ceiling?.strict);
+      const estimate = strict
+        ? strictReservation(tariff, localEstimate, attribution ?? {})
+        : localEstimate;
+      const outstanding = this.unreviewedOverrun(id);
+      if (outstanding)
+        throw new BudgetError(
+          "Budget exhausted • reconcile reservation overrun with /cost review " +
+            String(outstanding),
+        );
+
       if (ceiling) {
         if (limit && limit.currency !== ceiling.currency)
           throw new BudgetError("Mismatched budget currency");
         if (!limit || cap(ceiling) < cap(limit)) limit = ceiling;
       }
+      if (
+        strict &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM ledger JOIN budget_members USING(session) WHERE account=? AND finished IS NULL AND coalesce(json_extract(meta,'$.strict'),0)<>1 LIMIT 1",
+          )
+          .get(this.account(id))
+      )
+        throw new BudgetError(
+          "Reconcile pending estimates before activating strict budget",
+        );
       if (limit) {
         if (
           !tariff ||
@@ -854,21 +928,53 @@ export class Store {
           throw new BudgetError("Unpriced or mixed currency history");
         if (estimate > cap(limit) - Number(totals.total))
           throw new BudgetError("Budget exhausted");
+        // Request-start UTC windows are shared by all sessions of the account.
+        // Include holds even if they were opened before the period.
+        for (const field of ["day", "month"] as const) {
+          const maximum = Math.min(
+            active?.[field] ?? Infinity,
+            ceiling?.[field] ?? Infinity,
+          );
+          if (maximum === Infinity) continue;
+          const date = new Date(started);
+          date.setUTCHours(0, 0, 0, 0);
+          if (field === "month") date.setUTCDate(1);
+          const period = this.db
+            .prepare(
+              "SELECT sum(CASE WHEN finished IS NULL THEN reserved ELSE cost END) total FROM ledger JOIN budget_members USING(session) WHERE account=? AND (started>=? OR finished IS NULL)",
+            )
+            .get(this.account(id), date.getTime())!;
+          if (
+            estimate >
+            cap({ ...limit, maxCost: maximum }) - Number(period.total)
+          )
+            throw new BudgetError("Budget exhausted for UTC " + field);
+        }
       }
       const key = randomUUID();
       this.db
         .prepare(
-          "INSERT INTO ledger(id,session,profile,started,estimate,tariff,currency,reserved) VALUES(?,?,?,?,?,?,?,?)",
+          "INSERT INTO ledger(id,session,profile,started,estimate,tariff,currency,reserved,meta) VALUES(?,?,?,?,?,?,?,?,?)",
         )
         .run(
           key,
           id,
           profile,
-          Date.now(),
+          started,
           JSON.stringify(usage),
           this.encode(tariff),
           tariff?.currency ?? null,
           estimate,
+          attribution
+            ? this.encode({
+                ...attribution,
+                accountId: this.account(id),
+                projectId: sha(this.root),
+                sessionId: id,
+                strict,
+                localEstimateMicros: localEstimate,
+              })
+            : null,
         );
       return key;
     });
@@ -892,7 +998,17 @@ export class Store {
         .prepare(
           "UPDATE ledger SET finished=?,actual=?,cost=?,meta=? WHERE id=?",
         )
-        .run(Date.now(), JSON.stringify(usage), cost, this.encode(meta), key);
+        .run(
+          Date.now(),
+          JSON.stringify(usage),
+          cost,
+          this.encode({
+            ...JSON.parse(String(row.meta)),
+            ...meta,
+            overrunReviewed: undefined,
+          }),
+          key,
+        );
       return cost;
     });
     this.inFlight.delete(key);
@@ -900,10 +1016,16 @@ export class Store {
   }
   /** Called after transport has ended without usable accounting data.
    * Keep the full reservation until a human verifies the provider statement. */
-  markChargeUnknown(sessionId: string, chargeId: string) {
+  markChargeUnknown(sessionId: string, chargeId: string, timing?: object) {
     this.get(sessionId, true);
     if (this.inFlight.get(chargeId) !== sessionId)
       throw Error("No matching live request");
+    if (timing)
+      this.db
+        .prepare(
+          "UPDATE ledger SET meta=json_patch(coalesce(meta,'{}'),?) WHERE id=? AND session=? AND finished IS NULL",
+        )
+        .run(this.encode(timing), chargeId, sessionId);
     this.inFlight.delete(chargeId);
   }
   reconcileCharge(
@@ -917,7 +1039,7 @@ export class Store {
       this.assertIdle(sessionId);
       const row = this.db
         .prepare(
-          "SELECT tariff FROM ledger WHERE session=? AND id=? AND finished IS NULL AND estimate IS NOT NULL",
+          "SELECT tariff,meta FROM ledger WHERE session=? AND id=? AND finished IS NULL AND estimate IS NOT NULL",
         )
         .get(sessionId, chargeId);
       if (!row) throw Error("No pending reservation for this session");
@@ -939,7 +1061,11 @@ export class Store {
       const { input, output, cached, reasoning } = actualUsage;
       const actual = { input, output, cached, reasoning };
       const cost = price(actual, JSON.parse(String(row.tariff)) ?? undefined);
-      const meta = { manual: true, evidence: evidence.trim() };
+      const meta = {
+        ...JSON.parse(String(row.meta)),
+        manual: true,
+        evidence: evidence.trim(),
+      };
       const updated = this.db
         .prepare(
           "UPDATE ledger SET finished=?,actual=?,cost=?,meta=? WHERE session=? AND id=? AND finished IS NULL",
@@ -978,53 +1104,32 @@ export class Store {
         tariff: JSON.parse(String(row.tariff)),
         actual: JSON.parse(String(row.actual)),
         meta: JSON.parse(String(row.meta)),
+        overrunMicros:
+          row.reserved === null || row.cost === null
+            ? null
+            : Math.max(0, Number(row.cost) - Number(row.reserved)),
       }));
   }
+
   usage(id: string) {
     this.get(id);
-    const byCurrency: Record<
-      string,
-      { spentMicros: number; reservedMicros: number }
-    > = Object.create(null);
-    const result = {
-      calls: 0,
-      pending: 0,
-      unpriced: 0,
-      input: 0,
-      output: 0,
-      cached: 0,
-      reasoning: 0,
-      byCurrency,
-    };
-    for (const row of this.db
-      .prepare(
-        "SELECT currency,reserved,cost,actual,finished FROM ledger JOIN budget_members USING(session) WHERE account=?",
-      )
-      .iterate(this.account(id))) {
-      result.calls++;
-      if (!row.finished) result.pending++;
-      if (!row.currency) result.unpriced++;
-      else {
-        const item = (byCurrency[String(row.currency)] ??= {
-          spentMicros: 0,
-          reservedMicros: 0,
-        });
-        if (row.finished) item.spentMicros += Number(row.cost);
-        else item.reservedMicros += Number(row.reserved);
-      }
-      if (row.actual) {
-        const {
-          input,
-          output,
-          cached = 0,
-          reasoning = 0,
-        } = JSON.parse(String(row.actual));
-        result.input += input;
-        result.output += output;
-        result.cached += cached;
-        result.reasoning += reasoning;
-      }
-    }
-    return result;
+    return usageTotals(
+      this.db
+        .prepare(
+          "SELECT currency,reserved,cost,actual,finished,meta FROM ledger JOIN budget_members USING(session) WHERE account=?",
+        )
+        .iterate(this.account(id)),
+    );
+  }
+  stats(id: string, group: Breakdown = "profile") {
+    this.get(id);
+    return usageBreakdown(
+      this.db
+        .prepare(
+          "SELECT ledger.* FROM ledger JOIN sessions ON sessions.id=ledger.session WHERE workspace=? ORDER BY started",
+        )
+        .iterate(this.root),
+      group,
+    );
   }
 }

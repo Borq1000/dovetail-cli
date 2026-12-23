@@ -11,7 +11,7 @@ import { type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail exec --permissions read-only|ask|workspace|custom --mode ask|plan|build [--send prompt|context|workspace] [--verify-objective] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -104,6 +104,7 @@ async function main() {
       "max-actions": str,
       "max-minutes": str,
       "max-cost": str,
+      "strict-budget": bool,
       currency: str,
       send: str,
       plain: bool,
@@ -184,10 +185,16 @@ async function main() {
     limits.timeoutMs > 2147483647
   )
     fail("Invalid run limits");
+  if (v["strict-budget"] && v["max-cost"] === undefined)
+    fail("--strict-budget requires --max-cost and --currency");
   const budget: Budget | undefined =
     v["max-cost"] === undefined
       ? undefined
-      : { maxCost: Number(v["max-cost"]), currency: v.currency || "" };
+      : {
+          maxCost: Number(v["max-cost"]),
+          currency: v.currency || "",
+          ...(v["strict-budget"] ? { strict: true } : {}),
+        };
   if (
     budget &&
     (!/^[A-Z]{3}$/.test(budget.currency) ||

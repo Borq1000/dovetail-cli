@@ -54,46 +54,22 @@
             "type": "object",
             "properties": {
               "tools": {
-                "enum": [
-                  "yes",
-                  "no",
-                  "unknown"
-                ]
+                "enum": ["yes", "no", "unknown"]
               },
               "streaming": {
-                "enum": [
-                  "yes",
-                  "no",
-                  "unknown"
-                ]
+                "enum": ["yes", "no", "unknown"]
               },
               "streamingTools": {
-                "enum": [
-                  "yes",
-                  "no",
-                  "unknown"
-                ]
+                "enum": ["yes", "no", "unknown"]
               },
               "parallelTools": {
-                "enum": [
-                  "yes",
-                  "no",
-                  "unknown"
-                ]
+                "enum": ["yes", "no", "unknown"]
               },
               "images": {
-                "enum": [
-                  "yes",
-                  "no",
-                  "unknown"
-                ]
+                "enum": ["yes", "no", "unknown"]
               },
               "structuredOutput": {
-                "enum": [
-                  "yes",
-                  "no",
-                  "unknown"
-                ]
+                "enum": ["yes", "no", "unknown"]
               },
               "effort": {
                 "type": "array",
@@ -113,6 +89,27 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 2147483647
+              },
+              "promptCaching": {
+                "enum": ["yes", "no", "unknown"]
+              },
+              "thinking": {
+                "enum": ["yes", "no", "unknown"]
+              },
+              "temperature": {
+                "enum": ["yes", "no", "unknown"]
+              },
+              "parameters": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "top_p",
+                    "seed",
+                    "presence_penalty",
+                    "frequency_penalty"
+                  ]
+                },
+                "uniqueItems": true
               }
             },
             "required": [],
@@ -123,11 +120,13 @@
             "properties": {
               "temperature": {
                 "type": "number",
-                "minimum": 0
+                "minimum": 0,
+                "maximum": 2
               },
               "top_p": {
                 "type": "number",
-                "minimum": 0
+                "minimum": 0,
+                "maximum": 1
               },
               "seed": {
                 "type": "integer"
@@ -136,10 +135,14 @@
                 "type": "boolean"
               },
               "frequency_penalty": {
-                "type": "number"
+                "type": "number",
+                "minimum": -2,
+                "maximum": 2
               },
               "presence_penalty": {
-                "type": "number"
+                "type": "number",
+                "minimum": -2,
+                "maximum": 2
               },
               "stop": {
                 "type": "array",
@@ -186,30 +189,64 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 2048
+              },
+              "cacheWrite": {
+                "type": "number",
+                "minimum": 0
+              },
+              "ceiling": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "maxRequestMicros": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expiresAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "baseURL": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  }
+                },
+                "required": [
+                  "maxRequestMicros",
+                  "expiresAt",
+                  "model",
+                  "baseURL",
+                  "protocol"
+                ]
               }
             },
-            "required": [
-              "currency",
-              "input",
-              "output"
-            ],
+            "required": ["currency", "input", "output"],
             "additionalProperties": false
+          },
+          "favorite": {
+            "type": "boolean"
+          },
+          "thinking": {
+            "type": "boolean"
           }
         },
-        "required": [
-          "provider",
-          "protocol",
-          "model",
-          "baseURL"
-        ],
+        "required": ["provider", "protocol", "model", "baseURL"],
         "additionalProperties": false
       }
     }
   },
-  "required": [
-    "version",
-    "defaultProfile",
-    "profiles"
-  ],
+  "required": ["version", "defaultProfile", "profiles"],
   "additionalProperties": false
 }

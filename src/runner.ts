@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { bindCredential } from "./providers/binding.js";
 import { revision } from "./evidence.js";
 import { type Goal, type Mode, runAgent, demoAdapter } from "./core/index.js";
@@ -16,7 +18,7 @@ export interface Limits {
   maxActions: number;
   timeoutMs: number;
 }
-export type Budget = { maxCost: number; currency: string };
+export type { Budget };
 export type Emit = (type: string, data: Record<string, unknown>) => void;
 export type Run = {
   channel?: import("./runtime/team.js").Channel;
@@ -34,16 +36,13 @@ export type Run = {
   send?: string;
   verifyObjective?: boolean;
   context: string;
+  accounting?: Attribution;
   ledger?: { db: Store; id: string };
 };
 export const estimate = (text: string) => Buffer.byteLength(text, "utf8");
-export const windowOf = (p?: Profile) =>
-  p?.capabilities?.contextTokens || 32768;
-export const outputOf = (p?: Profile) =>
-  Math.min(
-    p?.capabilities?.maxOutputTokens || 4096,
-    Math.floor(windowOf(p) / 4),
-  );
+import { contextLimit, defaultOutput } from "./providers/capabilities.js";
+export const windowOf = contextLimit;
+export const outputOf = defaultOutput;
 export function ensureFits(
   p: Profile,
   request: ModelRequest,
@@ -86,7 +85,8 @@ export async function run(o: Run) {
   }
 }
 async function runInner(o: Run) {
-  const { broker, profile: p, profileId, mode, signal, emit, send } = o;
+  const { broker, profileId, mode, signal, emit, send } = o;
+  const p = structuredClone(o.profile);
   const { config } = broker;
   const { db, id } = o.ledger || broker;
   if (send && !["prompt", "context", "workspace"].includes(send))
@@ -116,6 +116,17 @@ async function runInner(o: Run) {
     registrations.map((entry) => [entry.tool.name, entry.handle]),
   );
   const reservations = new Map<string, string>();
+  const accounting: Attribution = {
+    agentId: broker.id,
+    attemptId: randomUUID(),
+    role: mode,
+    taskId: (o.goal as Goal & { queueId?: string })?.queueId ?? randomUUID(),
+    ...o.accounting,
+    model: p?.model,
+    baseURL: p?.baseURL,
+    protocol: p?.protocol,
+  };
+
   const recipient = p ? p.baseURL + " • " + p.model : "demo";
   if (broker.files.hasPending())
     fail("Interrupted patch • inspect /recover before continuing", 3);
@@ -205,6 +216,7 @@ async function runInner(o: Run) {
       }
       const added = clean.messages.slice(previous);
       previous = clean.messages.length;
+      const contract = JSON.stringify(capabilities(p));
       const size = ensureFits(p, clean, adapter);
       if (send !== "workspace") {
         if (
@@ -254,6 +266,11 @@ async function runInner(o: Run) {
       signal.throwIfAborted();
       verifyGrant();
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
+      if (contract !== JSON.stringify(capabilities(p)))
+        fail(
+          "Model capabilities changed during approval. Review /profile before resuming.",
+          4,
+        );
       o.channel?.dispatch();
       bindCredential(config.credentialHome, p);
       const reservation = db.reserve(
@@ -265,6 +282,7 @@ async function runInner(o: Run) {
         },
         p.tariff,
         o.budget,
+        { ...accounting, stepId },
       );
       reservations.set(stepId, reservation);
       emit("request.reserved", { recipient, stepId, size });
@@ -290,7 +308,7 @@ async function runInner(o: Run) {
             { ...timing, completed: false, rejected: true, recipient, stepId },
           );
         else {
-          db.markChargeUnknown(id, key);
+          db.markChargeUnknown(id, key, { ...timing, completed });
           emit("usage.unknown", {
             recipient,
             stepId,
@@ -330,10 +348,19 @@ export async function meteredProbe(
   budget?: Budget,
 ) {
   const pending = new Set<string>();
+  const attemptId = randomUUID();
   try {
     return (await createAdapter(p).probe(p.model, signal, {
       reserve(estimate) {
-        const key = db.reserve(id, name, estimate, p.tariff, budget);
+        const key = db.reserve(id, name, estimate, p.tariff, budget, {
+          probe: true,
+          model: p.model,
+          baseURL: p.baseURL,
+          protocol: p.protocol,
+          role: "probe",
+          attemptId,
+          stepId: randomUUID(),
+        });
         pending.add(key);
         return key;
       },
