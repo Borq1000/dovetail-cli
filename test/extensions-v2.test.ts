@@ -198,6 +198,41 @@ test("F133–140 authoring, protected paths, local commands and isolated script 
     assignedSkills(home, root, ["project:hello"], async () => true),
   );
 });
+test("F055 skill scripts respect denied tools and exact commands before requesting consent", async (t) => {
+  const { home, root, s, put, broker } = fixture(t);
+  const settings = join(home, "settings.json");
+  let prompted = 0;
+  broker.approve = async () => {
+    prompted++;
+    return false;
+  };
+  const run = () =>
+    skillScript(
+      broker,
+      s,
+      "project:sample check.js",
+      AbortSignal.timeout(10000),
+    );
+  writeFileSync(settings, JSON.stringify({ processRules: [] }));
+  broker.config = new Config(home, root);
+  await assert.rejects(run, /processRules/);
+  const command = {
+    tool: "run_process",
+    decision: "allow",
+    executable: "node",
+    argv: ["-e", "console.log(1)"],
+  };
+  writeFileSync(settings, JSON.stringify({ processRules: [command] }));
+  broker.config = new Config(home, root);
+  put("skills/sample/SKILL.md", "sample");
+  put("skills/sample/scripts/check.js", "console.log(2)");
+  await assert.rejects(run, /processRules/);
+  assert.equal(prompted, 0);
+  put("skills/sample/scripts/check.js", "console.log(1)");
+  await assert.rejects(run, /Script denied/);
+  assert.equal(prompted, 1);
+});
+
 test("F143 workflows order dependency graphs, preserve approved stages and stop on failed checks", async (t) => {
   const { db, s, put, broker } = fixture(t);
   const q = new GoalQueue(db, s.id, () => true);

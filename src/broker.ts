@@ -277,7 +277,7 @@ export class Broker {
   async effect<T>(
     args: unknown,
     run: (operationId: string) => Promise<T>,
-    ambiguous: boolean | "mcp" = false,
+    ambiguous: boolean | "mcp" | (() => boolean) = false,
   ) {
     if (this.files.hasPending())
       fail("Pending patch: reconcile before continuing", 3);
@@ -292,10 +292,13 @@ export class Broker {
       // open until a human reconciles the journal, including after a restart.
       if (this.files.hasPending())
         fail("Pending patch: reconcile before continuing. " + String(error), 3);
-      if (ambiguous === "mcp" && error instanceof McpNotDispatched)
+      if (
+        (ambiguous === "mcp" && error instanceof McpNotDispatched) ||
+        (typeof ambiguous === "function" && !ambiguous())
+      )
         this.db.finish(this.id, op, {
           dispatched: false,
-          error: error.message,
+          error: error instanceof Error ? error.message : String(error),
         });
       else if (!ambiguous)
         this.db.finish(this.id, op, { error: String(error) });
@@ -773,6 +776,8 @@ export class Broker {
       if (background && !this.jobs) return denied;
       const sandbox = await sandboxStatus(signal);
       guard();
+      if (requireIsolation && !sandbox.available)
+        throw Error("Required script isolation unavailable");
       if (
         !sandbox.available &&
         (commands || config.delegated || permission === "custom" || background)
@@ -782,8 +787,6 @@ export class Broker {
           content:
             "This operation requires verified isolation: " + sandbox.reason,
         };
-      if (requireIsolation && !sandbox.available)
-        throw Error("Required script isolation unavailable");
       signal.throwIfAborted();
       const key = sandbox.available
         ? undefined
@@ -835,6 +838,10 @@ export class Broker {
           return { ok: true, content: JSON.stringify(info) };
         });
       }
+      // The isolated executor always checks beforeStart after preparing
+      // its copy and before spawning Docker. A refusal up to that point
+      // cannot have run user code. Keep host and later errors ambiguous.
+      let dispatchPossible = !sandbox.available;
       return this.effect(
         { name, spec, key, before },
         async (operationId) => {
@@ -859,7 +866,11 @@ export class Broker {
               ),
             guard,
             inputs,
-            request?.beforeStart,
+            () => {
+              request?.beforeStart?.();
+              guard();
+              dispatchPossible = true;
+            },
           );
           if ((r.timedOut || r.cancelled) && !sandbox.available)
             throw Error(
@@ -888,7 +899,7 @@ export class Broker {
               : undefined,
           };
         },
-        true,
+        () => dispatchPossible,
       );
     }
     if (external && (await check("external", "MCP • external side effects"))) {

@@ -20,6 +20,8 @@ import {
   type ProcessRule,
 } from "../src/security/process-rules.js";
 import { ApprovalBook } from "../src/security/approvals.js";
+import { replays } from "../src/parallel/verification.js";
+import { revision } from "../src/evidence.js";
 import type { ProcessSpec } from "../src/security/process.js";
 
 const shells: ProcessSpec[] = [
@@ -127,6 +129,70 @@ function fixture(
     answer: (fn: Approval) => (answer = fn),
   };
 }
+
+test("F055 inherited private configuration cannot lose its worker restrictions", (t) => {
+  const f = fixture(t, true, [{ ...rule(shells[0]), worker: "deny" }]);
+  const nested = new Config(join(f.home, "ephemeral"), f.root);
+  nested.inheritConfiguration(f.config);
+  assert(nested.trusted);
+  const broker = new Broker(
+    nested,
+    f.broker.db,
+    f.broker.id,
+    async () => true,
+    "workspace",
+  );
+  assert(
+    !broker.tools("build", false).some((tool) => tool.name === "run_process"),
+  );
+  assert.throws(() => nested.trust(true), /delegated trust/);
+  f.issuer.trust(false);
+  f.issuer.trust(true);
+  assert(!nested.trusted);
+});
+
+test("F057 worker replay preserves the tool that was actually approved", (t) => {
+  const f = fixture(t, true, [rule(suite), rule(suite, "ask", "test")]);
+  const { db, id } = f.broker;
+  const check = {
+    command: "node --test check.cjs",
+    revision: revision(f.root),
+    summary: "ok",
+    exitCode: 0,
+  };
+  for (const name of ["run_process", "test"]) {
+    db.begin(id, name, { name, spec: suite });
+    db.finish(id, name, { ok: true, check, isolatedUnchanged: true });
+  }
+  assert.deepEqual(replays(db, id, f.root, [check], false), [
+    { name: "run_process", arguments: suite },
+    { name: "test", arguments: suite },
+  ]);
+});
+
+test(
+  "F057 revoked pre-launch consent closes the journal without starting a command",
+  docker,
+  async (t) => {
+    const f = fixture(t, false, [rule(suite, "allow", "test")], true);
+    const { db, id } = f.broker;
+    const book = new ApprovalBook(f.home, f.root);
+    f.broker.permission = "ask";
+    f.answer(async (_detail, _scope, request) => {
+      assert(request?.inputs);
+      const saved = book.save("project", f.config.trustVersion, request, []);
+      book.revoke(saved);
+      return true;
+    });
+    await assert.rejects(f.run("test", suite), /Approval revoked/);
+    assert.equal(f.started(), 0);
+    assert.deepEqual(db.unknown(id), []);
+    const receipt = db
+      .events(id)
+      .find((event) => event.type === "operation.finished");
+    assert.equal(receipt?.data.result.dispatched, false);
+  },
+);
 
 test("F055 strict settings reject incomplete rules and attempts to elevate workers", (t) => {
   const f = fixture(t, false, []);

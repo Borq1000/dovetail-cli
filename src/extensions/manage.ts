@@ -10,6 +10,10 @@ import {
 } from "node:fs";
 import { safePath, readChecked } from "../security/path.js";
 import { authorize } from "../security/index.js";
+import {
+  processDecision,
+  processToolAllowed,
+} from "../security/process-rules.js";
 import { type Kind, entries, metadata } from "./index.js";
 import type { Broker } from "../broker.js";
 import type { Session } from "../store/index.js";
@@ -239,8 +243,22 @@ export async function skillScript(
   signal: AbortSignal,
 ) {
   trust(b);
-  if (s.mode !== "build" || b.permission === "read-only")
+  const { config, permission } = b;
+  const generation = config.trustVersion;
+  if (
+    s.mode !== "build" ||
+    authorize({
+      mode: s.mode,
+      permission,
+      trusted: !!generation,
+      effect: "process",
+      sandbox: true,
+      custom: config.settings.custom,
+    }) === "deny"
+  )
     throw Error("Script requires /build and process access");
+  if (!processToolAllowed(config.processRules, config.delegated, "run_process"))
+    throw Error("Script denied by processRules");
   const m = /^(user|project):([\w-]+)\s+([\w-]+\.(js|py))$/.exec(args);
   if (!m) throw Error("/skills run user:NAME script.py");
   const { home, root } = b.config;
@@ -259,6 +277,14 @@ export async function skillScript(
     m[4] === "js"
       ? { executable: "node", argv: ["-e", code] }
       : { executable: "python", argv: ["-c", code] };
+  const allowed = () =>
+    processDecision(
+      config.processRules,
+      config.delegated,
+      "run_process",
+      spec,
+    ) !== "deny";
+  if (!allowed()) throw Error("Script denied by processRules");
   if (
     !(await b.approve(
       JSON.stringify(
@@ -271,6 +297,13 @@ export async function skillScript(
     throw Error("Script denied");
   trust(b);
   signal.throwIfAborted();
+  if (
+    b.config !== config ||
+    generation !== config.trustVersion ||
+    b.permission !== permission ||
+    !allowed()
+  )
+    throw Error("Script permission changed");
   if (load() !== code) throw Error("Script changed");
   return b.execute(
     { name: "run_process", id: randomUUID(), arguments: spec },

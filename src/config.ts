@@ -243,6 +243,9 @@ export class Config {
     }
   }
   inheritConfiguration(parent: Config) {
+    // A private copy of a worker must keep its role and the original
+    // revocable grant. Inheriting settings alone would make it a main agent.
+    if (parent.delegated && !this.lease) parent.bindChild(this);
     this.parent = parent;
     this.profiles = parent.profiles;
     this.settings = parent.settings;

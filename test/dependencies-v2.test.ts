@@ -147,6 +147,32 @@ function fixture(t: TestContext, real = false) {
     run: () => dependencyTest(broker, session, AbortSignal.timeout(60000)),
   };
 }
+test("F057 /deps test enforces the staged worker rule before reading manifests or cache", async (t) => {
+  const f = fixture(t);
+  f.put("package.json", "invalid manifest");
+  const settings = join(f.config.home, "settings.json");
+  const command = {
+    tool: "run_process",
+    executable: "node",
+    argv: ["/input/dt-offline/install.cjs"],
+    timeout: 180000,
+    decision: "allow",
+  };
+  for (const processRules of [
+    [],
+    [{ ...command, worker: "deny" }],
+    [{ ...command, timeout: 100 }],
+  ]) {
+    writeFileSync(settings, JSON.stringify({ processRules }));
+    f.broker.config = new Config(f.config.home, f.root);
+    await assert.rejects(f.run, /processRules/);
+  }
+  writeFileSync(settings, JSON.stringify({ processRules: [command] }));
+  f.broker.config = new Config(f.config.home, f.root);
+  await assert.rejects(f.run, SyntaxError);
+  assert.equal(f.prompts.length, 0);
+});
+
 test("F058 deny precedes reads and consent. Changed access, manifest and cache cannot launch", async (t) => {
   const f = fixture(t);
   f.broker.permission = "custom";

@@ -4,13 +4,16 @@ import type { Check, Goal } from "../core/index.js";
 import { evaluate } from "../obligations.js";
 import { fail } from "../config.js";
 import type { Store } from "../store/index.js";
-import type { ProcessSpec } from "../security/index.js";
+import { processToolNames, type ProcessSpec } from "../security/index.js";
 import { revision } from "../evidence.js";
 import { randomUUID } from "node:crypto";
 
+type ProcessReplay = {
+  name: (typeof processToolNames)[number];
+  arguments: ProcessSpec;
+};
 type Replay =
-  | { name: "test"; arguments: ProcessSpec }
-  | { name: "demo_test"; arguments: Record<string, never> };
+  ProcessReplay | { name: "demo_test"; arguments: Record<string, never> };
 
 // Preserve the actual argv (including spaces, cwd and timeouts). Never parse a
 // display string or accept replacement commands suggested in the worker answer.
@@ -35,11 +38,14 @@ export function replays(
     return [{ name: "demo_test", arguments: {} }];
   }
   const missing = new Set(required.keys());
-  const specs = new Map<string, ProcessSpec>();
+  const specs = new Map<string, ProcessReplay>();
   const verified = new Map<string, Replay>();
   for (const { type, data } of store.events(id)) {
-    if (type === "operation.approved" && data.args.spec)
-      specs.set(data.operationId, data.args.spec);
+    if (type === "operation.approved" && data.args.spec) {
+      const { name, spec } = data.args;
+      if (processToolNames.includes(name))
+        specs.set(data.operationId, { name, arguments: spec });
+    }
     const r = data.result;
     if (
       type !== "operation.finished" ||
@@ -48,14 +54,16 @@ export function replays(
       r.check?.revision !== head
     )
       continue;
-    const spec = specs.get(data.operationId);
-    if (!spec || /\[(secret|redacted)\]/.test(JSON.stringify(spec)))
+    const approved = specs.get(data.operationId);
+    if (!approved || /\[(secret|redacted)\]/.test(JSON.stringify(approved)))
       fail("Missing exact test specification", 6);
+    const spec = approved.arguments;
     const display = [spec.executable, ...spec.argv].join(" ");
     const command = checkCommand(spec, display);
     if (r.check.command !== display || !required.has(command)) continue;
     missing.delete(command);
-    verified.set(JSON.stringify(spec), { name: "test", arguments: spec });
+    // Identical argv under different tool names can carry distinct rules.
+    verified.set(JSON.stringify(approved), approved);
   }
   if (missing.size || !verified.size) fail("Missing isolated verification", 6);
   return [...verified.values()];
@@ -100,7 +108,7 @@ export async function replay(
       !result.ok ||
       !result.check ||
       result.check.exitCode !== 0 ||
-      (check.name === "test" && !result.isolatedUnchanged) ||
+      (check.name !== "demo_test" && !result.isolatedUnchanged) ||
       result.check.revision !== expected
     )
       fail(

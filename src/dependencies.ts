@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createPrivateStateDir } from "./security/acl.js";
+import { processDecision } from "./security/process-rules.js";
 import { Broker } from "./broker.js";
 import { Config, hash } from "./config.js";
 import type { Session } from "./store/index.js";
@@ -161,6 +162,15 @@ export async function dependencyTest(
   const { config: c, permission } = b,
     { root, home } = c;
   const generation = c.trustVersion;
+  // The staged checkout runs under a delegated grant, including when
+  // /deps was requested directly by the user. Check it before any reads.
+  const command = {
+    executable: "node",
+    argv: ["/input/dt-offline/install.cjs"],
+    timeout: 180000,
+  };
+  const allowed = () =>
+    processDecision(c.processRules, true, "run_process", command) !== "deny";
   const custom = JSON.stringify(c.settings.custom);
   const policy = {
     mode: s.mode,
@@ -176,8 +186,10 @@ export async function dependencyTest(
     authorize({ ...policy, effect: "process" }) === "deny"
   )
     throw Error("Requires trusted build, read and isolated process access");
+  if (!allowed()) throw Error("Command denied by processRules");
   const current = () =>
     !signal.aborted &&
+    allowed() &&
     !b.files.hasPending() &&
     c.trustVersion === generation &&
     s.mode === "build" &&
@@ -309,7 +321,7 @@ export async function dependencyTest(
     guard();
     const child = new Config(state, project, c.credentialHome);
     child.inheritConfiguration(c);
-    c.bindChild(child);
+    if (!child.delegated) c.bindChild(child);
     const scoped = new Broker(
       child,
       b.db,
@@ -321,11 +333,7 @@ export async function dependencyTest(
       {
         id: randomUUID(),
         name: "run_process",
-        arguments: {
-          executable: "node",
-          argv: ["/input/dt-offline/install.cjs"],
-          timeout: 180000,
-        },
+        arguments: command,
       },
       "build",
       signal,
