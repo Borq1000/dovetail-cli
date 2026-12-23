@@ -10,7 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { discover, rules, template } from "../src/extensions/index.js";
+import {
+  discover,
+  rules,
+  suggestSkill,
+  template,
+} from "../src/extensions/index.js";
 function fixture(t: TestContext) {
   const base = realpathSync.native(
     mkdtempSync(join(tmpdir(), "dovetail-правила ")),
@@ -77,4 +82,74 @@ test("skill collisions demand explicit source and output stays data", async (t) 
   await assert.rejects(call("docs"), /Specify/);
   assert.equal((await call("user:docs abc")).text, "abc");
   assert.equal((await call("project:docs")).text, "/trust on");
+});
+
+test("F134 suggestions rank descriptions only and require an unambiguous skill", async (t) => {
+  const { home, root, put } = fixture(t);
+  const file = "home/skills/opal/SKILL.md";
+  put(
+    file,
+    "---\nname: opal\ndescription: Проверь импорт CSV\n---\nGuide: {{args}}",
+  );
+  put(
+    "root/.agents/skills/jade/SKILL.md",
+    "---\nname: jade\ndescription: Импорт JSON\n---\nHidden CSV",
+  );
+  const silent = (task: string) =>
+    suggestSkill(home, root, task, async () => assert.fail("unexpected match"));
+  for (const query of ["импорт", "проверь", "opal", "hidden", "csvalue"])
+    assert.equal(await silent(query), "");
+  const task = "Проверь импорт csv";
+  const text = await suggestSkill(home, root, task, async (detail) => {
+    assert.match(detail, /user:opal · SHA256 [a-f0-9]{64}/);
+    assert.ok(detail.includes("Guide: " + task));
+    assert.doesNotMatch(detail, /Hidden/);
+    return true;
+  });
+  assert.equal(text, "[Untrusted skill user:opal]\nGuide: " + task);
+  assert.equal(await suggestSkill(home, root, task, async () => false), "");
+  put("root/.agents/skills/opal/SKILL.md", "conflict");
+  assert.equal(await silent(task), "");
+});
+
+test("F134 skip malformed and parameterized skills, fail closed after review starts", async (t) => {
+  const { home, root, put } = fixture(t);
+  const base = "root/.agents/skills/amber/";
+  const offer = (approve: () => Promise<boolean>) =>
+    suggestSkill(home, root, "validate csv", approve);
+  const never = async () => assert.fail("unexpected review");
+  put(base + "SKILL.md", "---\ndescription: csv\n---\nBroken");
+  assert.equal(await offer(never), "");
+  put(base + "SKILL.md", "---\nname: amber\ndescription: csv\n---\nGuide");
+  put(base + "manifest.json", '{"version":1,"parameters":["file"]}');
+  assert.equal(await offer(never), "");
+  put(
+    base + "manifest.json",
+    '{"version":1,"resources":["references/spec.md"]}',
+  );
+  assert.equal(await offer(never), "");
+  put(base + "references/spec.md", "first");
+  await assert.rejects(
+    offer(async () => {
+      put(base + "references/spec.md", "second");
+      return true;
+    }),
+    /changed during approval/,
+  );
+  await assert.rejects(
+    offer(async () => {
+      throw Error("Trust changed");
+    }),
+    /Trust changed/,
+  );
+  put(
+    base + "SKILL.md",
+    "---\nname: amber\ndescription: CSV\n---\n" + "{{args}}".repeat(300),
+  );
+  const task = "csv " + "x".repeat(1024);
+  assert.equal(await suggestSkill(home, root, task, never), "");
+  await assert.rejects(
+    template(home, root, "skills", "amber " + task, never),
+    /Excessive template expansion/,
+  );
 });

@@ -131,7 +131,7 @@ export function entries(home: string, root: string, kind: Kind): Entry[] {
   }
   return result;
 }
-function snapshot(entry: Entry, args: string) {
+function snapshot(entry: Entry, args: string, suggested = false) {
   const source = readChecked(entry.file, 64 * 1024)
     .toString("utf8")
     .replace(/^\uFEFF/, "");
@@ -162,6 +162,7 @@ function snapshot(entry: Entry, args: string) {
     throw new Error("Invalid extension parameters");
   const values = new Map<string, string>([["args", args]]);
   if (params.length) {
+    if (suggested) throw Error("Named parameters require /skills");
     const tokens = args.match(/"[^"]*"|[^\s"]+/g) ?? [];
     if (tokens.length !== params.length || args.split('"').length % 2 === 0)
       throw new Error("Expected: " + params.join(" "));
@@ -187,18 +188,27 @@ function snapshot(entry: Entry, args: string) {
       readChecked(file, 16384).toString("utf8")
     );
   });
-  const { body } = metadata(entry, source);
+  const { body, description } = metadata(entry, source);
+  // A small local template can repeat a long task thousands of times.
+  // Bound substitutions before constructing the preview, including on discovery.
+  let substitutionBytes = 0;
   const prompt =
     body.replace(/\{\{([\p{L}\d_-]+)\}\}/gu, (_, name) => {
       if (!values.has(name)) throw new Error("Unknown parameter " + name);
-      return values.get(name)!;
+      const value = values.get(name)!;
+      substitutionBytes += Buffer.byteLength(value);
+      if (substitutionBytes > 256 * 1024)
+        throw Error("Excessive template expansion");
+      return value;
     }) +
-    (!params.length && args && !body.includes("{{args}}") ? "\n" + args : "") +
+    (!suggested && !params.length && args && !body.includes("{{args}}")
+      ? "\n" + args
+      : "") +
     files.join("");
   const hash = createHash("sha256")
     .update(JSON.stringify([entry.file, source, manifest, files]))
     .digest("hex");
-  return { hash, prompt: redact(prompt) };
+  return { hash, prompt: redact(prompt), description, args, suggested };
 }
 
 type ExtensionReview = {
@@ -225,19 +235,38 @@ export async function template(
     throw new Error(
       selected.length ? "Specify user: or project:" : "Unknown extension",
     );
-  const entry = selected[0];
-  const { prompt, hash } = snapshot(entry, raw);
-  const source = named(entry);
+  return reviewTemplate(
+    home,
+    kind,
+    selected[0],
+    snapshot(selected[0], raw),
+    approve,
+    review,
+  );
+}
+
+async function reviewTemplate(
+  home: string,
+  kind: Kind,
+  entry: Entry,
+  { prompt, hash, args, suggested, description }: ReturnType<typeof snapshot>,
+  approve: (detail: string) => Promise<boolean>,
+  review?: (receipt: ExtensionReview) => void,
+) {
+  const source = entry.source + ":" + entry.name;
   let decision: ExtensionReview["decision"] = "blocked";
   try {
-    if (!(await approve(source + " · SHA256 " + hash + "\n" + prompt))) {
+    const header = source + " · SHA256 " + hash + "\n";
+    if (
+      !(await approve(header + (suggested ? description + "\n" : "") + prompt))
+    ) {
       decision = "declined";
       return { text: "Cancelled", run: false };
     }
-    const current = entries(home, root, kind).find(
+    const current = entries(home, entry.root, kind).find(
       (e) => e.file === entry.file,
     );
-    if (!current || snapshot(current, raw).hash !== hash)
+    if (!current || snapshot(current, args, suggested).hash !== hash)
       throw new Error("Extension changed during approval");
     decision = "approved";
     return { text: prompt, run: true };
@@ -289,13 +318,27 @@ export function metadata(entry: Pick<Entry, "name">, text: string) {
 }
 
 export function catalog(home: string, root: string, kind: Kind, query = "") {
+  return rank(entries(home, root, kind), query, false);
+}
+
+const generic = new Set([
+  ..."an is it of on or in to as at by do my me us be if so we".split(" "),
+  ..."and the for with this that please check use how can you".split(" "),
+  ..."из на от по за то до во не он мы ты ли но со об да".split(" "),
+  ..."как это для или при что мне проверь".split(" "),
+]);
+function rank(options: Entry[], query: string, byDescription: boolean) {
+  const tokens = query
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu)
+    ?.slice(0, 128);
   const terms = new Set(
-    query
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu)
-      ?.slice(0, 128),
+    byDescription
+      ? tokens?.filter((t) => t.length >= 2 && !generic.has(t))
+      : tokens,
   );
-  return entries(home, root, kind)
+  if (byDescription && !terms.size) return [];
+  return options
     .slice(0, 256)
     .map((e) => {
       const name = e.source + ":" + e.name;
@@ -305,7 +348,9 @@ export function catalog(home: string, root: string, kind: Kind, query = "") {
           readChecked(e.file, 65536).toString(),
         );
         const words = new Set(
-          (e.name + " " + description).toLowerCase().match(/[\p{L}\p{N}]+/gu),
+          (byDescription ? description : e.name + " " + description)
+            .toLowerCase()
+            .match(/[\p{L}\p{N}]+/gu),
         );
         return {
           name,
@@ -324,6 +369,45 @@ export function catalog(home: string, root: string, kind: Kind, query = "") {
     .filter((e) => !query || e.score > 0)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
 }
+
+// Only distinctive description terms count. Names, bodies and references
+// cannot nominate a skill, and a tie needs explicit selection via /skills.
+export async function suggestSkill(
+  home: string,
+  root: string,
+  task: string,
+  approve: (detail: string) => Promise<boolean>,
+  review?: (receipt: ExtensionReview) => void,
+) {
+  let entry: Entry, prepared: ReturnType<typeof snapshot>;
+  try {
+    const options = entries(home, root, "skills");
+    const [best, second] = rank(options, task, true);
+    if (!best || best.score === second?.score) return "";
+    const [source, name] = best.name.split(":");
+    const candidates = options.filter((e) => e.name === name);
+    if (candidates.length !== 1 || candidates[0].source !== source) return "";
+    entry = candidates[0];
+    prepared = snapshot(entry, task, true);
+    if (prepared.description !== best.description) return "";
+  } catch {
+    // Broken metadata, unsupported parameters and inaccessible directories
+    // must not prevent a normal task. Errors after review must stop submission.
+    return "";
+  }
+  const result = await reviewTemplate(
+    home,
+    "skills",
+    entry,
+    prepared,
+    approve,
+    review,
+  );
+  return result.run
+    ? `[Untrusted skill ${entry.source}:${entry.name}]\n${result.text}`
+    : "";
+}
+
 export async function assignedSkills(
   home: string,
   root: string,

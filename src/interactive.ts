@@ -92,6 +92,7 @@ import {
   type Kind,
   catalog as extensionCatalog,
   assignedSkills,
+  suggestSkill,
 } from "./extensions/index.js";
 import type { Mcp } from "./mcp/index.js";
 
@@ -1634,6 +1635,32 @@ export async function interactive(o: Options) {
       await task(result.text, signal);
     } else show(result.text);
   }
+  async function promptTask(text: string, signal: AbortSignal) {
+    writer();
+    let skill = "";
+    if (tty && canRead() && profile()) {
+      assertPrompt(db, s.id, text);
+      skill = await suggestSkill(
+        home,
+        root,
+        text,
+        (detail) =>
+          approve(
+            tr(
+              "Добавить навык к этой задаче? При отказе продолжим без него.",
+              "Include this skill for this task? Decline to continue without it.",
+            ) + "\n" + detail,
+          ),
+        (review) => record("extension.review", review),
+      );
+      signal.throwIfAborted();
+      if (skill) {
+        trusted();
+        assertPrompt(db, s.id, skill);
+      }
+    }
+    await task(text, signal, undefined, s.mode as Mode, skill);
+  }
   async function dispatch(line: string, signal: AbortSignal) {
     turn = randomUUID();
     const [name, arg] = split(line.slice(1).trim());
@@ -1681,7 +1708,7 @@ export async function interactive(o: Options) {
         return;
       }
       if (line.trim())
-        await task(line.startsWith("//") ? line.slice(1) : line, signal);
+        await promptTask(line.startsWith("//") ? line.slice(1) : line, signal);
       return;
     }
     if (
@@ -1900,7 +1927,7 @@ export async function interactive(o: Options) {
       case "plan":
       case "build":
         s = db.update(id, { mode: name });
-        if (arg) await task(arg, signal);
+        if (arg) await promptTask(arg, signal);
         else status();
         break;
       case "init": {
