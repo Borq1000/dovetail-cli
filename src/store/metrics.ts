@@ -11,6 +11,9 @@ type Meta = Attribution & {
   durationMs?: number;
   retries?: number;
   httpAttempts?: number;
+  manual?: boolean;
+  rejected?: boolean;
+  unclassifiedInput?: number;
 };
 const numeric = [
   "input",
@@ -32,6 +35,7 @@ function distribution(samples: number[]) {
 }
 export type Breakdown =
   | "profile"
+  | "model"
   | "session"
   | "agentId"
   | "attemptId"
@@ -44,6 +48,7 @@ export type Breakdown =
   | "month";
 export const breakdowns: Breakdown[] = [
   "profile",
+  "model",
   "session",
   "agentId",
   "attemptId",
@@ -55,20 +60,50 @@ export const breakdowns: Breakdown[] = [
   "day",
   "month",
 ];
-class Summary {
+class Activity {
   calls = 0;
   httpAttempts = 0;
   retries = 0;
   pending = 0;
-  unpriced = 0;
   errors = 0;
+  unknownOutcomes = 0;
+  rejected = 0;
+  add(meta: Meta, attempts: number, pending: boolean) {
+    this.calls++;
+    this.httpAttempts += attempts;
+    this.retries += Math.max(0, attempts - 1);
+    if (pending) this.pending++;
+    if (meta.completed === false) this.errors++;
+    if (meta.completed === undefined) this.unknownOutcomes++;
+    if (meta.rejected) this.rejected++;
+  }
+}
+class Summary {
+  activity = new Activity();
+  activityByCurrency: Record<string, Activity> = Object.create(null);
+  inferredHttpAttempts = 0;
+  unpriced = 0;
   tokenReports = 0;
-  totals: Record<keyof Usage, number | null> = {
+  manualReports = 0;
+  conservativeCharges = 0;
+  unclassifiedInput = 0;
+  pendingEstimate: Pick<Usage, "input" | "output"> | null = {
+    input: 0,
+    output: 0,
+  };
+  missingTokenReports = {
     input: 0,
     output: 0,
     cacheWrite: 0,
     cached: 0,
     reasoning: 0,
+  };
+  knownTokens: Record<keyof Usage, number | null> = {
+    input: null,
+    output: null,
+    cacheWrite: null,
+    cached: null,
+    reasoning: null,
   };
   byCurrency: Record<string, { spentMicros: number; reservedMicros: number }> =
     Object.create(null);
@@ -85,22 +120,43 @@ class Summary {
   timedTokens = 0;
   timedDuration = 0;
   add(row: Receipt, meta: Meta) {
-    this.calls++;
     // Historical and third-party adapters only reported retries.
-    const attempts =
+    let attempts: number;
+    if (
       typeof meta.httpAttempts === "number" &&
       Number.isSafeInteger(meta.httpAttempts) &&
       meta.httpAttempts >= 0
-        ? meta.httpAttempts
-        : typeof meta.retries === "number" &&
-            Number.isSafeInteger(meta.retries) &&
-            meta.retries > 0
+    )
+      attempts = meta.httpAttempts;
+    else {
+      // An open reservation by itself is not evidence of a dispatch.
+      attempts =
+        typeof meta.retries === "number" &&
+        Number.isSafeInteger(meta.retries) &&
+        meta.retries >= 0
           ? 1 + meta.retries
-          : 1;
-    this.httpAttempts += attempts;
-    this.retries += Math.max(0, attempts - 1);
-    if (meta.completed === false) this.errors++;
-    if (row.finished === null) this.pending++;
+          : row.finished === null && meta.completed === undefined
+            ? 0
+            : 1;
+      this.inferredHttpAttempts += attempts;
+    }
+    const currency = String(row.currency ?? "[unpriced]");
+    const perCurrency = (this.activityByCurrency[currency] ??= new Activity());
+    this.activity.add(meta, attempts, row.finished === null);
+    perCurrency.add(meta, attempts, row.finished === null);
+    if (meta.manual) this.manualReports++;
+    if (meta.unclassifiedInput) {
+      this.conservativeCharges++;
+      this.unclassifiedInput += meta.unclassifiedInput;
+    }
+    if (row.finished === null) {
+      const estimate = row.estimate ? JSON.parse(String(row.estimate)) : null;
+      if (!estimate) this.pendingEstimate = null;
+      else if (this.pendingEstimate) {
+        this.pendingEstimate.input += estimate.input;
+        this.pendingEstimate.output += estimate.output;
+      }
+    }
     if (!row.currency) this.unpriced++;
     else {
       const c = (this.byCurrency[String(row.currency)] ??= {
@@ -116,8 +172,8 @@ class Summary {
     if (actual) this.tokenReports++;
     for (const k of numeric) {
       const value = actual?.[k];
-      if (value === undefined) this.totals[k] = null;
-      else if (this.totals[k] !== null) this.totals[k] += value;
+      if (value == null) this.missingTokenReports[k]++;
+      else this.knownTokens[k] = (this.knownTokens[k] ?? 0) + value;
     }
     // A local refusal has a receipt but no provider latency sample.
     if (!attempts) return;
@@ -148,16 +204,27 @@ class Summary {
     }
   }
   report() {
+    const totals = { ...this.knownTokens };
+    for (const k of numeric) {
+      if (!this.activity.calls) totals[k] = 0;
+      else if (this.missingTokenReports[k]) totals[k] = null;
+    }
     return {
-      calls: this.calls,
-      httpAttempts: this.httpAttempts,
-      retries: this.retries,
-      errors: this.errors,
-      pending: this.pending,
+      ...this.activity,
+      inferredHttpAttempts: this.inferredHttpAttempts,
       unpriced: this.unpriced,
       tokenReports: this.tokenReports,
-      ...this.totals,
+      manualReports: this.manualReports,
+      ...totals,
+      knownTokens: this.knownTokens,
+      missingTokenReports: this.missingTokenReports,
+      pendingEstimate: this.pendingEstimate,
+      conservativeCharges: this.conservativeCharges,
+      unclassifiedInput: this.unclassifiedInput,
       byCurrency: this.byCurrency,
+      ...(Object.keys(this.activityByCurrency).length > 1
+        ? { activityByCurrency: this.activityByCurrency }
+        : {}),
       latencyMs: {
         firstEvent: distribution(this.distribution.firstMs),
         firstVisibleText: distribution(this.distribution.firstTextMs),
@@ -176,9 +243,9 @@ class Summary {
       outputPerWallSecond: this.timedDuration
         ? (this.timedTokens * 1000) / this.timedDuration
         : null,
-      tokenSource: "reported or manually reconciled; null means incomplete",
-      costSource:
-        "calculated from local tariff (micros); provider balance unknown",
+      tokenSource:
+        "reported, manually reconciled or zero on refusal. Null means incomplete",
+      costSource: "local tariff estimate (micros). Provider balance unknown",
     };
   }
 }

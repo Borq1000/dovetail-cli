@@ -20,7 +20,7 @@ export function credential(p: Profile) {
 // observations for one response, not an account balance or an enforceable cap.
 const limits = new Map<
   string,
-  { time: string; headers: Record<string, string> }
+  { time: number; httpStatus: number; headers: Record<string, string> }
 >();
 function limitKey(p: Profile, token: string) {
   return createHash("sha256")
@@ -28,10 +28,37 @@ function limitKey(p: Profile, token: string) {
     .digest("hex");
 }
 export function lastLimits(p: Profile) {
-  if (p.apiKeyEnv && !process.env[p.apiKeyEnv]) return;
-  return structuredClone(limits.get(limitKey(p, credential(p))));
+  const token = p.apiKeyEnv ? process.env[p.apiKeyEnv] : "";
+  if (p.apiKeyEnv && (!token || /[\r\n]/.test(token))) return;
+  const last = limits.get(limitKey(p, token ?? ""));
+  if (!last) return;
+  const age = Date.now() - last.time;
+  return {
+    source: "HTTP response headers",
+    httpStatus: last.httpStatus,
+    time: new Date(last.time).toISOString(),
+    ageMs: age >= 0 ? age : null,
+    headers: { ...last.headers },
+  };
 }
-function track(p: Profile, token: string, response: Response) {
+// A duration must cover the entire value, in descending units, with at
+// most one fractional component at the end. Never infer a reset instant.
+const resetUnits = { d: 86400000, h: 3600000, m: 60000, s: 1000, ms: 1 };
+function validReset(value: string) {
+  let offset = 0,
+    prior = Infinity,
+    total = 0;
+  for (const part of value.matchAll(/(\d+(?:\.\d+)?)(ms|[smhd])/g)) {
+    const unit = resetUnits[part[2] as keyof typeof resetUnits];
+    if (part.index !== offset || unit >= prior) return false;
+    offset += part[0].length;
+    if (part[1].includes(".") && offset !== value.length) return false;
+    total += Number(part[1]) * unit;
+    prior = unit;
+  }
+  return offset === value.length && total <= Number.MAX_SAFE_INTEGER;
+}
+function track(key: string, response: Response, time: number) {
   const headers: Record<string, string> = {};
   for (const kind of ["requests", "tokens"]) {
     for (const field of ["limit", "remaining", "reset"]) {
@@ -41,14 +68,20 @@ function track(p: Profile, token: string, response: Response) {
         v &&
         v.length <= 64 &&
         (field === "reset"
-          ? /^(?:[0-9]+(?:[.][0-9]+)?(?:ms|s|m|h|d))+$/.test(v)
-          : /^[0-9]+$/.test(v))
+          ? validReset(v)
+          : /^[0-9]+$/.test(v) && Number.isSafeInteger(Number(v)))
       )
         headers[name] = v;
     }
+    const remaining = "x-ratelimit-remaining-" + kind;
+    if (
+      Number(headers[remaining]) > Number(headers["x-ratelimit-limit-" + kind])
+    )
+      delete headers[remaining];
   }
   if (Object.keys(headers).length)
-    limits.set(limitKey(p, token), { time: new Date().toISOString(), headers });
+    limits.set(key, { time, httpStatus: response.status, headers });
+  else limits.delete(key);
 }
 function retryMs(value: string | null) {
   if (!value) return 300;
@@ -71,6 +104,8 @@ export async function request(
   observe?: HttpObserver,
 ) {
   const token = credential(p);
+  // A mutable profile may point at a different model when headers arrive.
+  const quotaKey = limitKey(p, token);
   const request = randomUUID();
   for (let i = 0; ; i++) {
     let response: Response;
@@ -128,12 +163,13 @@ export async function request(
       );
     }
     const code = response.status;
+    const received = Date.now();
     const ms = retryMs(response.headers.get("retry-after"));
     try {
       observe?.({
         ...info,
         result: "headers",
-        time: Date.now(),
+        time: received,
         status: code,
         ...(code === 429 || (!body && code >= 500) ? { retryAfterMs: ms } : {}),
       });
@@ -141,7 +177,7 @@ export async function request(
       await response.body?.cancel().catch(() => {});
       throw error;
     }
-    track(p, token, response);
+    track(quotaKey, response, received);
     if (response.ok) return response;
     await response.body?.cancel();
     if (

@@ -194,9 +194,9 @@ export class Store {
     this.display.push({ session, turn, time: Date.now(), json });
     return JSON.parse(json) as T;
   }
-  private transaction<T>(fn: () => T) {
+  private transaction<T>(fn: () => T, mode: "write" | "read" = "write") {
     this.display?.fence();
-    this.db.exec("BEGIN IMMEDIATE");
+    this.db.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
     try {
       const result = fn();
       this.db.exec("COMMIT");
@@ -2094,7 +2094,7 @@ export class Store {
     return usageTotals(
       this.db
         .prepare(
-          "SELECT currency,reserved,cost,actual,finished,meta FROM ledger JOIN budget_members USING(session) WHERE account=?",
+          "SELECT currency,reserved,cost,estimate,actual,finished,meta FROM ledger JOIN budget_members USING(session) WHERE account=?",
         )
         .iterate(this.account(id)),
     );
@@ -2104,7 +2104,7 @@ export class Store {
     return usageBreakdown(
       this.db
         .prepare(
-          "SELECT currency,reserved,cost,actual,finished,meta FROM ledger WHERE session=? AND json_extract(meta,'$.goalId')=?",
+          "SELECT currency,reserved,cost,estimate,actual,finished,meta FROM ledger WHERE session=? AND json_extract(meta,'$.goalId')=?",
         )
         .iterate(id, goalId),
       "strategyRun",
@@ -2132,15 +2132,27 @@ export class Store {
       }));
     return {scope:"workspace",basis:"local tariff, includes archived and anonymized history",rows};
   }
+  projectStats(id: string) {
+    // Read both scopes from one snapshot without blocking a concurrent
+    // settlement in WAL mode. Erased families retain only monetary totals.
+    return this.transaction(
+      () => ({
+        ...this.projectSpend(id),
+        group: "project",
+        receiptTotals: usageTotals(this.projectReceipts()),
+      }),
+      "read",
+    );
+  }
+  private projectReceipts() {
+    return this.db
+      .prepare(
+        "SELECT ledger.profile,session,started,currency,reserved,cost,estimate,actual,finished,meta FROM ledger JOIN sessions ON sessions.id=ledger.session WHERE workspace=? ORDER BY started",
+      )
+      .iterate(this.workspace);
+  }
   stats(id: string, group: Breakdown = "profile") {
     this.get(id);
-    return usageBreakdown(
-      this.db
-        .prepare(
-          "SELECT ledger.* FROM ledger JOIN sessions ON sessions.id=ledger.session WHERE workspace=? ORDER BY started",
-        )
-        .iterate(this.workspace),
-      group,
-    );
+    return usageBreakdown(this.projectReceipts(), group);
   }
 }

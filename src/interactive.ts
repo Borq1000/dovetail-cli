@@ -2969,7 +2969,7 @@ export async function interactive(o: Options) {
       }
       case "stats":
         if (arg === "project") {
-          show(db.projectSpend(id));
+          show(db.projectStats(id));
           break;
         }
         if (arg === "http") {
