@@ -14,4 +14,3 @@ dovetail exec --profile lab --mode ask --permissions read-only --send prompt --j
 Общий формат требует корневой объект с перечислением всех обязательных полей и `additionalProperties: false`. Вложение до восьми уровней, до 128 узлов и 16 КиБ. Допускаются объекты, массивы, числа, целые числа, логические значения, строки и строковые перечисления. Произвольные регулярные выражения и внешние ссылки не исполняются.
 
 Сериализация использует [структурированные ответы OpenAI](https://developers.openai.com/api/docs/guides/structured-outputs) с `response_format.json_schema` в Chat и `text.format` в Responses, а также [формат Ollama](https://docs.ollama.com/capabilities/structured-outputs) через `format`. Форма запроса проверяется в test/structured.test.ts. Положительный и отрицательный ответы по локальному HTTP проверяет test/gateway.e2e.ts. Платная проверка не выполнялась.
-

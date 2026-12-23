@@ -14,4 +14,3 @@ const next=old.slice(0,head+1)+rows.join("\n")+"\n"+old.slice(tail);
 if(process.argv.includes("--check"))assert.equal(old,next,"Regenerate with node scripts/command-reference.mjs");
 else writeFileSync(path,next);
 console.log(commands.length+" commands");
-

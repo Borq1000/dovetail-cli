@@ -59,7 +59,7 @@ for (const dir of Object.keys(lock.packages).sort()) {
         (file === "saxes-6.0.0.txt"
           ? read("docs", "licenses", file)
           : read(dir, file)
-        ).trimEnd(),
+        ).replace(/[ \t]+$/gm, "").trimEnd(),
       ].join("\n\n"),
     )
     .join("\n\n");
