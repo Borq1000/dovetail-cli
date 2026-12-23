@@ -1481,6 +1481,16 @@ export class Mcp implements Extension {
         );
       if (
         e instanceof Error &&
+        e.message === "MCP Windows server launch failed"
+      ) {
+        const reason =
+          "MCP Windows server launch failed. Check the executable and working directory.";
+        if (this.links.get(id) === pending)
+          this.failures.set(id, { config: hash(source), reason });
+        throw Error(reason);
+      }
+      if (
+        e instanceof Error &&
         /^(?:MCP tools denied|MCP catalogue contains credentials|Browser MCP is restricted|MCP changed|MCP disabled|Unsupported MCP schema|Oversized MCP schema|MCP catalogue too large|Invalid MCP tool ID)/.test(
           e.message,
         )

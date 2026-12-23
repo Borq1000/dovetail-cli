@@ -341,9 +341,112 @@ test(
   },
 );
 
+test(
+  "F109 Windows cancels Job setup without accepting an early RPC or launching the server",
+  { skip: process.platform !== "win32", timeout: 10000 },
+  async (t) => {
+    const { home } = fixture(t);
+    const transport = new ManagedStdio(
+      {
+        command: process.execPath,
+        args: ["-e", 'require("node:fs").writeFileSync("started","1")'],
+        cwd: home,
+        env: {},
+      },
+      () => {},
+    );
+    t.after(() => transport.close());
+    let closed = 0;
+    transport.onclose = () => closed++;
+    await Promise.all([
+      assert.rejects(transport.start()),
+      assert.rejects(
+        transport.send({ jsonrpc: "2.0", id: 1, method: "echo" }),
+        /MCP disconnected/,
+      ),
+      transport.close(),
+    ]);
+    assert.equal(closed, 1);
+    assert.equal(existsSync(join(home, "started")), false);
+  },
+);
+
+test(
+  "F109 Windows reports a failed executable launch before MCP initialization",
+  { skip: process.platform !== "win32", timeout: 20000 },
+  async (t) => {
+    const approvals: string[] = [];
+    const { home, cmd } = fixture(t, async (question) => {
+      approvals.push(question);
+      return true;
+    });
+    writeFileSync(
+      join(home, "mcp.json"),
+      JSON.stringify({
+        version: 1,
+        servers: { lab: { command: join(home, "missing.exe") } },
+      }),
+    );
+    await assert.rejects(
+      cmd("connect lab"),
+      /MCP Windows server launch failed/,
+    );
+    assert.equal(approvals.length, 1);
+    assert.match(await cmd("doctor lab"), /Executable missing/);
+    assert.equal(await cmd("tools"), "[]");
+  },
+);
+
+test(
+  "F109 Windows preserves immediate server output and releases blocked writes on server exit",
+  { skip: process.platform !== "win32", timeout: 30000 },
+  async (t) => {
+    const { home } = fixture(t);
+    const frame = { jsonrpc: "2.0", method: "notifications/ready" };
+    // Keep stdin unread. Exit on a file signal even if the pipe is full.
+    const script = [
+      "console.log(" + JSON.stringify(JSON.stringify(frame)) + ")",
+      'setInterval(() => { if (require("node:fs").existsSync("stop")) process.exit(1) }, 20)',
+      "setTimeout(() => process.exit(2), 20000)",
+    ].join(";\n");
+    const transport = new ManagedStdio(
+      { command: process.execPath, args: ["-e", script], cwd: home, env: {} },
+      () => {},
+    );
+    t.after(() => transport.close());
+    let closed = 0;
+    const messages: unknown[] = [];
+    transport.onclose = () => closed++;
+    transport.onmessage = (message) => messages.push(message);
+    await transport.start();
+    await until(() => messages.length > 0, "missing first frame");
+    assert.deepEqual(messages, [frame]);
+    const pending = assert.rejects(
+      transport.send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "echo",
+        params: { data: "x".repeat(1024 * 1024) },
+      }),
+    );
+    writeFileSync(join(home, "stop"), "1");
+    await pending;
+    await until(() => closed === 1, "transport still open");
+    await assert.rejects(
+      transport.send({ jsonrpc: "2.0", id: 2, method: "echo" }),
+      /MCP disconnected/,
+    );
+  },
+);
+
 test("F109 stdio preserves literal argv, environment and large UTF-8 frames", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "dt-stdio-"));
   const args = ["", "漢字 😀", "a b\\", 'c\\"d', '"', "x\n$(& %PATH%)"];
+  for (const count of [1, 2, 3, 8]) {
+    const slashes = "\\".repeat(count);
+    args.push(slashes + '"end', "end " + slashes);
+  }
+  args.push("\\".repeat(8192) + "literal");
   const value = "вход 🧪";
   const script = [
     "setTimeout(() => process.exit(), 30000).unref()",

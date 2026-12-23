@@ -61,6 +61,8 @@ public static class McpJob {
         p.EnvironmentVariables.Clear();
         for (int n = r.ReadInt32(); n > 0; --n) p.EnvironmentVariables[Field(r)] = Field(r);
         var child = Process.Start(p);
+        output.WriteByte(2);
+        output.Flush();
         Task.Run(() => Copy(child.StandardError.BaseStream, Stream.Null));
         Task.WaitAny(
             Task.Run(() => Copy(input, child.StandardInput.BaseStream)),
@@ -75,7 +77,13 @@ public static class McpJob {
 
 // Quote one argv element using Windows CRT backslash and double-quote rules.
 function quote(arg: string) {
-  return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, "$&$&") + '"';
+  // Match each run once, even if it is followed by an ordinary character.
+  const escaped = arg.replace(/\\+|"/g, (token, offset: number) => {
+    if (token === '"') return '\\"';
+    const next = arg[offset + token.length];
+    return next === undefined || next === '"' ? token + token : token;
+  });
+  return '"' + escaped + '"';
 }
 
 function int(value: number) {
@@ -128,23 +136,38 @@ export function windowsJob(
       },
     },
   );
-  async function ready() {
+  const deadline = AbortSignal.timeout(15000);
+  async function acknowledge(stage: 1 | 2) {
     const ended = new AbortController();
     const abort = () => ended.abort();
     child.once("exit", abort).once("error", abort);
     try {
-      const [ack] = await once(child.stdout, "data", {
-        signal: AbortSignal.any([ended.signal, AbortSignal.timeout(15000)]),
-      });
-      if (ack.length !== 1 || ack[0] !== 1)
+      // Read only the marker. Server output may share a pipe read with
+      // the launch acknowledgement or arrive before start() resumes.
+      if (!child.stdout.readableLength)
+        await once(child.stdout, "readable", {
+          signal: AbortSignal.any([ended.signal, deadline]),
+        });
+      if (child.stdout.read(1)?.[0] !== stage)
         throw Error("Invalid MCP job response");
     } catch {
-      throw Error("MCP Windows Job unavailable");
+      throw Error(
+        stage === 1
+          ? "MCP Windows Job unavailable"
+          : "MCP Windows server launch failed",
+      );
     } finally {
       child.off("exit", abort).off("error", abort);
     }
   }
   // Keep all user data including credentials out of PowerShell code,
   // command-line arguments and the helper's environment.
-  return { child, ready, launch: () => child.stdin.write(packet) };
+  return {
+    child,
+    ready: () => acknowledge(1),
+    launch: () => {
+      child.stdin.write(packet);
+      return acknowledge(2);
+    },
+  };
 }

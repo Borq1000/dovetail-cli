@@ -47,6 +47,7 @@ export class ManagedStdio implements Transport {
   onclose?: Transport["onclose"];
   onerror?: Transport["onerror"];
   private child?: ChildProcess;
+  private started = false;
   private closing?: Promise<void>;
   private monitor?: NodeJS.Timeout;
   private input = new ReadBuffer({ maxBufferSize: 2 ** 20 });
@@ -94,7 +95,8 @@ export class ManagedStdio implements Transport {
         await job.ready();
         if (this.closing) throw Error("MCP disconnected");
         this.check();
-        job.launch();
+        await job.launch();
+        if (this.closing) throw Error("MCP disconnected");
       } catch (error) {
         await this.close();
         throw error;
@@ -123,11 +125,14 @@ export class ManagedStdio implements Transport {
       }
     }, 500).unref();
     if (!job) await once(child, "spawn");
+    this.started = true;
   }
 
   async send(message: JSONRPCMessage) {
     const input = this.child?.stdin;
-    if (this.closing || !input?.writable) throw Error("MCP disconnected");
+    // On Windows stdin initially carries the binary launch packet.
+    if (!this.started || this.closing || !input?.writable)
+      throw Error("MCP disconnected");
     this.check();
     await new Promise<void>((resolve, reject) =>
       input.write(serializeMessage(message), (error) =>
