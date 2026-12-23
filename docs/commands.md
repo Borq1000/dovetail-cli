@@ -75,7 +75,7 @@
 `/skills [find\|create\|edit\|run\|assign\|name] [args]` | Навыки | Skills and assignments | →
 `/hooks [enable user\|enable project\|log\|off]` | Правила автоматизации | Automation rules | —
 `/instructions [text\|off]` | Предпочтения текущего профиля | Session preferences | —
-`/workflow [start\|status\|next] [id]` | Рабочие процессы | Reviewed workflows | →
+`/workflow [start\|on\|off\|status\|next\|run] [name\|id] [event] [args]` | Рабочие процессы | Reviewed workflows | →
 `/commands [name] [args]` | Шаблоны команд | Browse command templates | →
 `/mcp [action] [server]` | Серверы и инструменты MCP | Manage MCP servers | →
 `/agent ID [open\|pause\|resume\|stop\|log]` | Адресат и управление | Select and control agent | —

@@ -241,7 +241,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "workflow",
-    "[start|status|next] [id]",
+    "[start|on|off|status|next|run] [name|id] [event] [args]",
     "Рабочие процессы",
     "Reviewed workflows",
     true,
