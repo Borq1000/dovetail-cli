@@ -133,6 +133,47 @@ function effectOf(name: string): Effect {
   return fileTools.find((t) => t.name === name)?.effect ?? "external";
 }
 
+function approvalPreview(config: Config, call: Call, detail: string) {
+  return (
+    config.root +
+    "\n" +
+    call.name +
+    " " +
+    JSON.stringify(call.arguments) +
+    "\n" +
+    detail
+  );
+}
+
+// Keep the preview and the actual grant bound to the same command, sandbox,
+// project and policy. A preview never reaches the execution or hooks paths.
+function grantAction(
+  config: Config,
+  preview: string,
+  permission: Permission,
+  grant: string,
+  custom: string | undefined,
+  mode: Mode,
+  launching: boolean,
+  binding: string | null = null,
+  ruleSnapshot?: string,
+) {
+  return hash(
+    JSON.stringify([
+      preview,
+      binding,
+      permission,
+      grant,
+      custom,
+      ...(ruleSnapshot ? [ruleSnapshot] : []),
+      ...(launching
+        ? ["processRules", config.delegated, config.processVersion]
+        : []),
+      mode,
+    ]),
+  );
+}
+
 export class Broker {
   files: FileTools;
   relayPermission?: Relay;
@@ -381,6 +422,64 @@ export class Broker {
       });
     }
   }
+  async previewTestGrant(
+    argv: string[],
+    mode: Mode,
+    signal: AbortSignal,
+  ): Promise<GrantRequest | undefined> {
+    const { config, permission } = this;
+    const grant = config.trustVersion;
+    const custom = JSON.stringify(config.settings.custom);
+    const spec = { executable: argv[0], argv: argv.slice(1) };
+    const call = { name: "test", arguments: spec, id: "preview" };
+    const policy = {
+      mode,
+      permission,
+      custom: config.settings.custom,
+      trusted: !!grant,
+      sandbox: true,
+    };
+    const eligible = () =>
+      grant &&
+      grant === config.trustVersion &&
+      permission === this.permission &&
+      custom === JSON.stringify(config.settings.custom) &&
+      !config.delegated &&
+      !this.approveProcess &&
+      !process.env.DOVETAIL_SANDBOX_RUNTIME &&
+      decide({ ...policy, effect: "read" }) === "allow" &&
+      authorize({ ...policy, effect: "process" }) === "ask" &&
+      !(config.directGitReserved && directGit(spec.executable)) &&
+      processDecision(config.processRules, false, "test", spec) === "allow" &&
+      !config.denials.find(denialKey(call, config.root, "process")) &&
+      !(
+        permission === "auto" &&
+        assessRisk(call, "process", true).level === "high"
+      );
+    if (!eligible()) return;
+    const sandbox = await sandboxStatus(signal);
+    if (!sandbox.available) return;
+    const recheck = () => {
+      signal.throwIfAborted();
+      if (!eligible()) fail("Test preview no longer permitted", 3);
+    };
+    const inputs = await sandboxInputs(config.root, signal, recheck);
+    recheck();
+    return {
+      name: call.name,
+      action: grantAction(
+        config,
+        approvalPreview(config, call, sandbox.reason),
+        permission,
+        grant,
+        custom,
+        mode,
+        true,
+      ),
+      inputs,
+      allowSourceChanges: canVarySource(spec),
+    };
+  }
   private async executeChecked(
     call: Call,
     mode: Mode,
@@ -522,8 +621,7 @@ export class Broker {
         return rule === "allow";
       }
       waiting();
-      const preview =
-        config.root + "\n" + name + " " + JSON.stringify(a) + "\n" + detail;
+      const preview = approvalPreview(config, call, detail);
       const scoped =
         !askOnce &&
         !attempt &&
@@ -534,19 +632,16 @@ export class Broker {
           !!inputs &&
           !process.env.DOVETAIL_SANDBOX_RUNTIME) ||
           effect === "write");
-      const action = hash(
-        JSON.stringify([
-          preview,
-          effect === "write" ? binding : null,
-          permission,
-          grant,
-          custom,
-          ...(ruleSnapshot ? [ruleSnapshot] : []),
-          ...(launching
-            ? ["processRules", config.delegated, config.processVersion]
-            : []),
-          mode,
-        ]),
+      const action = grantAction(
+        config,
+        preview,
+        permission,
+        grant,
+        custom,
+        mode,
+        launching,
+        effect === "write" ? binding : null,
+        ruleSnapshot,
       );
       request = scoped
         ? {

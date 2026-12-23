@@ -8,12 +8,12 @@ import type { ProcessSpec, SandboxInputs } from "./process.js";
 export type GrantRequest = {
   // Hash of normalized arguments, effective permissions, mode, root, active
   // trust generation, environment, sandbox image and limits. Never store argv.
-  audit?: { rule: string; scope: Scope; source: "grant-save" | "grant-use" };
   action: string;
   name: string;
   inputs?: SandboxInputs;
   allowSourceChanges?: boolean;
   beforeStart?: () => void;
+  audit?: { rule: string; scope: Scope; source: "grant-save" | "grant-use" };
 };
 
 type Scope = "task" | "session" | "project";
@@ -69,7 +69,9 @@ function binding(request: GrantRequest, sources: string[]) {
     if (
       mode !== 0o644 ||
       !/^src\/(?:[\w-]+\/)*[\w-]+\.(?:py|ts|tsx|js|jsx|go)$/.test(path) ||
-      /(?:^|\/)(?:__|tests?(?:\/|_|\.)|testdata\/)|_test\./i.test(path)
+      /(?:^|\/)(?:__|test|conftest\.py$)|(?:\/|[_-])(?:specs?|tests?)(?:\/|[_-]|\.)/i.test(
+        path,
+      )
     )
       return;
     hits++;
@@ -96,10 +98,14 @@ export class ApprovalBook {
 
   // Re-read every persistent decision from disk so concurrent CLI instances
   // cannot spend the same final repeat, or reuse a revoked rule after restart.
-  private persistent<T>(fn: (db: DatabaseSync) => T): T {
+  private persistent<T>(fn: (db: DatabaseSync) => T, readOnly = false): T {
     this.workspace.check();
-    const db = new DatabaseSync(this.path);
+    const db = new DatabaseSync(this.path, { readOnly });
     try {
+      if (readOnly) {
+        db.exec("PRAGMA busy_timeout=3000");
+        return fn(db);
+      }
       db.exec(
         "PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, entry TEXT NOT NULL); BEGIN IMMEDIATE",
       );
@@ -163,7 +169,12 @@ export class ApprovalBook {
     );
   }
 
-  private guard(item: Grant, request: GrantRequest) {
+  private guard(
+    item: Grant,
+    request: GrantRequest,
+    source: "grant-save" | "grant-use",
+  ) {
+    request.audit = { rule: item.id, scope: item.scope, source };
     request.beforeStart = () => {
       this.workspace.check();
       const stillExists =
@@ -213,21 +224,33 @@ export class ApprovalBook {
         );
       });
     else this.local.set(item.id, item);
-    this.guard(item, request);
+    this.guard(item, request, "grant-save");
     return item.id;
   }
-  consume(generation: string, request: GrantRequest): string | undefined {
-    this.workspace.check();
-    if (!generation) return;
-    const matches = (item: Grant) =>
+  private matches(generation: string, request: GrantRequest) {
+    return (item: Grant) =>
       this.valid(item, generation) &&
       item.name === request.name &&
       item.action === request.action &&
       item.bound === binding(request, item.sources);
+  }
+  // Advisory only. Never arm a launch guard or reserve a repeat.
+  preview(generation: string, request: GrantRequest) {
+    this.workspace.check();
+    if (!generation) return;
+    const matches = this.matches(generation, request);
+    for (const item of this.local.values()) if (matches(item)) return item.id;
+    if (!existsSync(this.path)) return;
+    return this.persistent((db) => this.read(db).find(matches)?.id, true);
+  }
+  consume(generation: string, request: GrantRequest): string | undefined {
+    this.workspace.check();
+    if (!generation) return;
+    const matches = this.matches(generation, request);
     for (const item of this.local.values())
       if (matches(item)) {
         item.remaining--;
-        this.guard(item, request);
+        this.guard(item, request, "grant-use");
         return item.id;
       }
     if (!existsSync(this.path)) return;
@@ -239,7 +262,7 @@ export class ApprovalBook {
         JSON.stringify(item),
         item.id,
       );
-      this.guard(item, request);
+      this.guard(item, request, "grant-use");
       return item.id;
     });
   }

@@ -651,6 +651,19 @@ export async function interactive(o: Options) {
   }
   const approvals = new Set<string>();
   const grants = new ApprovalBook(home, root);
+  function bindRecipient(request: GrantRequest) {
+    // A project grant made with one recipient may not silently follow a
+    // workspace to another provider, model or account.
+    request.action = hash(
+      JSON.stringify([
+        request.action,
+        s.profile,
+        profile(),
+        process.env[profile()?.apiKeyEnv ?? ""],
+      ]),
+    );
+    return request;
+  }
   let commandSignal: AbortSignal | undefined;
   async function approve(
     text: string,
@@ -678,16 +691,7 @@ export async function interactive(o: Options) {
     };
     if (scope) scope = scope + "@" + generation;
     if (request) {
-      // A project grant made with one recipient may not silently follow a
-      // workspace to another provider, model or account.
-      request.action = hash(
-        JSON.stringify([
-          request.action,
-          s.profile,
-          profile(),
-          process.env[profile()?.apiKeyEnv ?? ""],
-        ]),
-      );
+      bindRecipient(request);
       const used = grants.consume(generation, request);
       if (used) {
         recheck();
@@ -1966,6 +1970,25 @@ export async function interactive(o: Options) {
         } else status();
         break;
       case "approvals":
+        if (first === "match") {
+          trusted();
+          writer();
+          const [tool, command] = split(rest);
+          if (tool !== "test") fail("Use /approvals match test COMMAND");
+          const request = await broker.previewTestGrant(
+            parseCommand(command || "npm test"),
+            s.mode as Mode,
+            signal,
+          );
+          show({
+            match:
+              (request &&
+                grants.preview(c.trustVersion, bindRecipient(request))) ??
+              null,
+            previewOnly: true,
+          });
+          break;
+        }
         if (first === "history") {
           trusted();
           if (rest && !/^[1-9]\d*$/.test(rest))
@@ -1999,6 +2022,7 @@ export async function interactive(o: Options) {
             unblock: "/approvals unblock <id>",
             once: "Однократные решения не переиспользуются",
             history: "/approvals history",
+            match: "/approvals match test COMMAND",
             revoke: "/approvals revoke <id|all>",
           });
         } else fail("Use /approvals list, revoke <id|all> or unblock <id>");
