@@ -1159,7 +1159,7 @@ export async function interactive(o: Options) {
         if (impact && mode === "review") show(impact);
       }
       out = await run({
-        accounting: { strategyRun: turn },
+        accounting: { strategyRun: turn, goalId: goal?.queueId },
         control: management && {
           ...management,
           applied: () => [...integrated],
@@ -2040,7 +2040,7 @@ export async function interactive(o: Options) {
                 notes: db.knowledge.count(),
                 paths,
                 action:
-                  "Delete project history, memory and trust. Local backups remain.",
+                  "Delete project history, anonymous cost totals, memory and trust. Local backups remain.",
               }),
             )
           ) {
@@ -2112,6 +2112,10 @@ export async function interactive(o: Options) {
         break;
       }
       case "stats":
+        if (arg === "project") {
+          show(db.projectSpend(id));
+          break;
+        }
         if (arg === "http") {
           show(httpStats(db,id));
           break;
@@ -3328,6 +3332,7 @@ export async function interactive(o: Options) {
               context: [spec?.readPaths ? "" : skills, inputs[index]].filter(Boolean).join("\n"),
               accounting: {
                 strategyRun: turn,
+                goalId: runningGoal?.id,
                 ...attribution,
                 role: spec?.name ?? role,
                 agentId: channel.member.id,

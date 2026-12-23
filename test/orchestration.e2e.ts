@@ -261,6 +261,10 @@ async function runCoordinator(
     assert.match(last[0], /EDGE_VALIDATED/);
     assert.equal(db.usage(session.id).calls, 10);
     const [stats] = strategies(db, session.id);
+    const grouped = db.stats(session.id,"strategyRun").rows;
+    assert.equal(grouped.length,1);
+    assert.equal(grouped[0].calls,10);
+    assert.equal(grouped[0].byCurrency.USD.spentMicros,900);
     assert.equal(stats.reworkRate, 1);
     assert.equal(stats.completedGoals, 0);
     return;

@@ -1013,7 +1013,7 @@ export class Store {
       notes: this.knowledge.count(id),
       sharedAccounting: linked
         ? "retain anonymized usage for linked sessions"
-        : "delete",
+        : "retain only anonymous workspace cost and call totals by currency",
     };
   }
   forget(id: string) {
@@ -1054,10 +1054,17 @@ export class Store {
             "UPDATE ledger SET session=?, profile='[forgotten]',meta=NULL,tariff=NULL,estimate=NULL WHERE session=?",
           )
           .run(String(peer.session), id);
-      } else
+      } else {
+        this.db.prepare(`INSERT INTO project_spend(workspace,currency,calls,spent)
+          SELECT ?,coalesce(currency,''),count(*),coalesce(sum(cost),0)
+          FROM ledger WHERE session=? GROUP BY coalesce(currency,'')
+          ON CONFLICT(workspace,currency) DO UPDATE SET
+          calls=calls+excluded.calls, spent=spent+excluded.spent`)
+          .run(this.workspace,id);
         this.db
           .prepare("DELETE FROM budget_limits WHERE account=?")
           .run(account);
+      }
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
     });
   }
@@ -1089,6 +1096,7 @@ export class Store {
       this.db
         .prepare("DELETE FROM memory WHERE workspace=?")
         .run(this.workspace);
+      this.db.prepare("DELETE FROM project_spend WHERE workspace=?").run(this.workspace);
       this.knowledge.forgetProject();
     });
   }
@@ -1657,6 +1665,28 @@ export class Store {
         )
         .iterate(this.account(id)),
     );
+  }
+  projectSpend(id: string) {
+    this.get(id);
+    const rows = this.db.prepare(`WITH all_costs(currency,calls,spent,held,pending,anonymous) AS (
+        SELECT coalesce(currency,''),1,coalesce(cost,0),
+          CASE WHEN finished IS NULL THEN coalesce(reserved,0) ELSE 0 END,
+          finished IS NULL, ledger.profile='[forgotten]'
+        FROM ledger JOIN sessions ON sessions.id=ledger.session WHERE workspace=?
+        UNION ALL
+        SELECT currency,calls,spent,0,0,calls FROM project_spend WHERE workspace=?
+      )
+      SELECT currency,sum(calls) AS calls,sum(spent) AS spentMicros,
+        sum(held) AS reservedMicros,sum(pending) AS pending,sum(anonymous) AS anonymizedCalls
+      FROM all_costs GROUP BY currency ORDER BY currency`)
+      .all(this.workspace,this.workspace)
+      .map(row=>({
+        currency:row.currency || null, calls:Number(row.calls),
+        spentMicros:row.currency?Number(row.spentMicros):null,
+        reservedMicros:row.currency?Number(row.reservedMicros):null,
+        pending:Number(row.pending),anonymizedCalls:Number(row.anonymizedCalls),
+      }));
+    return {scope:"workspace",basis:"local tariff, includes archived and anonymized history",rows};
   }
   stats(id: string, group: Breakdown = "profile") {
     this.get(id);

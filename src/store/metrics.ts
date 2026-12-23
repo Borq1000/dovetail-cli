@@ -37,6 +37,7 @@ export type Breakdown =
   | "attemptId"
   | "taskId"
   | "teamId"
+  | "strategyRun"
   | "goalId"
   | "role"
   | "day"
@@ -48,6 +49,7 @@ export const breakdowns: Breakdown[] = [
   "attemptId",
   "taskId",
   "teamId",
+  "strategyRun",
   "goalId",
   "role",
   "day",
@@ -196,7 +198,9 @@ export function usageBreakdown(rows: Iterable<Receipt>, group: Breakdown) {
             .toISOString()
             .slice(0, group === "day" ? 10 : 7)
         : group === "session" || group === "profile"
-          ? String(row[group])
+          ? group === "session" && row.profile === "[forgotten]"
+            ? "[forgotten]"
+            : String(row[group])
           : (meta[group] ?? "[unattributed]");
     const summary = summaries.get(label) ?? new Summary();
     summary.add(row, meta);
