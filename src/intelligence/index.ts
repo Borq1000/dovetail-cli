@@ -13,7 +13,10 @@ export interface TableSelection {
   sheet?: string;
   range?: string;
 }
-export interface QueryOptions extends TableSelection {
+export interface DocumentSelection extends TableSelection {
+  member?: string;
+}
+export interface QueryOptions extends DocumentSelection {
   paths?: string[];
   bytes?: number;
   path?: string;
@@ -22,7 +25,7 @@ export interface QueryOptions extends TableSelection {
   signal?: AbortSignal;
   authorize: () => boolean;
 }
-export interface Work extends TableSelection {
+export interface Work extends DocumentSelection {
   root: string;
   kind: QueryKind;
   query: string;
@@ -68,7 +71,7 @@ export async function queryProject(
   query: string,
   options: QueryOptions,
 ): Promise<string> {
-  const { authorize, signal, line, column, sheet, range } = options;
+  const { authorize, signal, line, column, sheet, range, member } = options;
   function permitted() {
     try {
       return authorize() && !signal?.aborted;
@@ -141,6 +144,15 @@ export async function queryProject(
         /[\x00-\x1f]/.test(text))
     )
       throw Error("Invalid table selection");
+  if (
+    member !== undefined &&
+    (kind !== "document" ||
+      typeof member !== "string" ||
+      !member.trim() ||
+      member.length >= 512 ||
+      /[\x00-\x1f]/.test(member))
+  )
+    throw Error("Invalid archive selection");
   const path = normalize(root, options.path ?? ".");
   const slot = channels.get(root) ?? connect(root);
   if (slot.abandon) throw Error("Intelligence busy, retry after active query");
@@ -197,6 +209,7 @@ export async function queryProject(
       column,
       sheet,
       range,
+      member,
       paths,
       bytes,
     };

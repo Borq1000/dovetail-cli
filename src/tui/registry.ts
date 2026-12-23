@@ -76,7 +76,7 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Определение символа",
     "Resolve definition",
   ],
-  ["document", "file [key]", "Чтение документа", "Inspect a document"],
+  ["document", "file [--member path] [key]", "Чтение документа", "Inspect a document"],
   [
     "voice",
     "[status|[ru|en] [file path.wav]]",

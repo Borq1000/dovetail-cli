@@ -112,13 +112,18 @@ export const fileTools: FileTool[] = [
   ),
   read(
     "read_document",
-    "Extract document text. CSV/TSV and XLSX accept inclusive range A2:D7 or rows 2:7 (header row 1). XLSX accepts a sheet name. Cached values only.",
+    "Extract document text. ZIP, TAR, TGZ and CPIO list entries by default. CSV/TSV and XLSX accept inclusive range A2:D7 or rows 2:7 (header row 1). XLSX accepts a sheet name. Cached values only.",
     {
       path,
       query,
       line: start,
       sheet: { ...query, maxLength: 128 },
       range: { ...query, maxLength: 128 },
+      member: {
+        ...query,
+        maxLength: 511,
+        description: "Exact case-sensitive archive path to read in memory, e.g. docs/notes.txt. No recursive archives.",
+      },
     },
     ["path"],
   ),

@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { Store } from "../src/store/index.js";
-import { sampleBook } from "./fixtures-workbook.js";
+import { sampleBook, zip } from "./fixtures-workbook.js";
 
 const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const apiKey = "controlled-policy-key-14039";
@@ -167,6 +167,37 @@ async function setup(t: TestContext, steps: Invocation[][]) {
   return { root, dir, home, run, seen };
 }
 const read = (path: string): Invocation => ["read_file", { path }];
+test("F190 broker reads exact archive member, redacts before search, denies protected entries", async (t) => {
+  const path = "case.zip";
+  const { root, run, seen } = await setup(t, [
+    [["read_document", { path }]],
+    [["read_document", { path, member: "dir/a.txt", query: "VISIBLE" }]],
+    [["read_document", { path, member: "dir/.env" }]],
+    [["read_document", { path, member: "hidden.txt" }]],
+  ]);
+  writeFileSync(join(root, ".dovetailignore"), "hidden.txt\n");
+  writeFileSync(
+    join(root, path),
+    zip({
+      "dir/a.txt": canary + "\nVISIBLE password=" + canary,
+      "dir/.env": canary,
+      "hidden.txt": canary,
+      "dir/b.txt": canary,
+    }),
+  );
+  const { events, code, stdout } = await run();
+  assert.equal(code, 0, stdout);
+  assert.equal(seen.length, 5);
+  assert.match(seen[1], /dir\/a\.txt \d+ bytes/);
+  assert.doesNotMatch(seen[1], /dir\/\.env|hidden\.txt|VISIBLE/);
+  assert.match(seen[2], /2 VISIBLE password=\[redacted\]/);
+  assert.match(seen[3], /Read unavailable/);
+  assert.deepEqual(
+    events.filter((x) => x.type === "tool.result").map((x) => x.data.ok),
+    [true, true, false, false],
+  );
+  assert.deepEqual(readdirSync(root).sort(), [".dovetailignore", path]);
+});
 test("F188 F189 read_document returns selected typed rows and workbook cells through the CLI broker", async (t) => {
   const { root, run, seen } = await setup(t, [
     [["read_document", { path: "rows.csv", range: "2:2" }]],

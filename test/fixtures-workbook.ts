@@ -1,7 +1,7 @@
 import { crc32, deflateRawSync } from "node:zlib";
 
 // Build a ZIP in memory so tests need neither Office nor filesystem unpacking.
-function zip(parts: Record<string, string>) {
+export function zip(parts: Record<string, string>) {
   const local: Buffer[] = [],
     directory: Buffer[] = [];
   let offset = 0;

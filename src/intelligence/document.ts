@@ -1,7 +1,8 @@
 import { delimited } from "./table.js";
-import type { TableSelection } from "./index.js";
+import type { DocumentSelection } from "./index.js";
+import { posix } from "node:path";
 import { redact } from "../security/path.js";
-import { archive } from "./archive.js";
+import { archive, containers, office, type ArchivePolicy } from "./archive.js";
 import { parseDocument } from "yaml";
 const secret = /pass(word|wd)?|token|key|auth|secret|credential/i;
 function requireValue(ok: unknown): asserts ok {
@@ -85,21 +86,35 @@ export async function extract(
   buf: Buffer,
   q: string,
   start: number,
-  options: TableSelection = {},
+  options: DocumentSelection = {},
   snapshot?: string,
+  policy?: ArchivePolicy,
 ) {
-  if (ext === ".xlsx") return archive(ext, buf, q, start, options, snapshot);
+  let listing: string | undefined;
+  requireValue(options.member === undefined || containers.has(ext));
+  if (containers.has(ext)) {
+    const result = await archive(ext, buf, q, options.member, policy);
+    if (typeof result === "string") listing = result;
+    else {
+      ext = posix.extname(options.member!).toLowerCase();
+      requireValue(
+        !containers.has(ext) && ![".xlsx", ".docx", ".pptx"].includes(ext),
+      );
+      buf = result;
+    }
+  }
+  if (ext === ".xlsx") return office(ext, buf, q, start, options, snapshot);
   if (ext !== ".csv" && ext !== ".tsv")
     requireValue(options.sheet === undefined && options.range === undefined);
+  if (listing === "") return "";
   if (ext === ".pdf") return pdf(buf, q, start);
   if ([".png", ".jpg", ".jpeg", ".gif", ".webp"].includes(ext))
     return (await import("./image.js")).imageInfo(ext, buf);
-  const zipped = [".docx", ".pptx", ".zip", ".tar", ".tgz", ".gz"].includes(
-    ext,
-  );
-  const text = zipped
-    ? await archive(ext, buf, q)
-    : new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  const text =
+    listing ??
+    (ext === ".docx" || ext === ".pptx"
+      ? await office(ext, buf, q)
+      : new TextDecoder("utf-8", { fatal: true }).decode(buf));
   requireValue(!text.includes("\0"));
   if (ext === ".csv" || ext === ".tsv") {
     return delimited(

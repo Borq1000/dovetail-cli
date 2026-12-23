@@ -289,6 +289,7 @@ export class FileTools {
           column: args.column,
           sheet: args.sheet,
           range: args.range,
+          member: args.member,
           signal,
           authorize,
         });

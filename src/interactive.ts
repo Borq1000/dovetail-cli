@@ -1992,6 +1992,7 @@ export async function interactive(o: Options) {
         trusted();
         const { queryProject } = await import("./intelligence/index.js");
         let path: string | undefined,
+          member: string | undefined,
           line: number | undefined,
           column: number | undefined,
           query = arg;
@@ -2001,9 +2002,13 @@ export async function interactive(o: Options) {
           (name === "references" && /:\d+:\d+(?:\s|$)/.test(arg))
         ) {
           const [target, ...parts] = parseCommand(arg);
-          query = parts.join(" ");
-          if (name === "document") path = target;
-          else {
+          if (name === "document") {
+            path = target;
+            if (parts[0] === "--member") {
+              parts.shift();
+              member = parts.shift() || fail("/document file --member path [query]");
+            }
+          } else {
             const pos =
               target.match(/^(.+):(\d+):(\d+)$/) ??
               fail("path:line:column expected");
@@ -2011,9 +2016,11 @@ export async function interactive(o: Options) {
             line = Number(pos[2]);
             column = Number(pos[3]);
           }
+          query = parts.join(" ");
         }
         const result = await queryProject(root, name, query, {
           path,
+          member,
           line,
           column,
           signal,

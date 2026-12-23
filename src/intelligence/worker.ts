@@ -16,15 +16,34 @@ parentPort!.on("message", async (req: Work) => {
         readChecked(safePath(req.root, req.path), 8 * 1024 * 1024);
       const buf = read();
       const { extract } = await import("./document.js");
+      const { archivePolicy, containers } = await import("./archive.js");
       const ext = extname(req.path).toLowerCase();
+      const inner =
+        req.member === undefined ? ext : extname(req.member).toLowerCase();
       const { readPolicy } = await import("./table.js");
       const policy = () =>
-        [".csv", ".tsv", ".xlsx"].includes(ext)
+        [".csv", ".tsv", ".xlsx"].includes(inner)
           ? readPolicy(req.root)
           : undefined;
+      const exclusions = () =>
+        containers.has(ext) ? archivePolicy(req.root) : undefined;
       const snapshot = policy();
-      body = await extract(ext, buf, req.query, req.line ?? 1, req, snapshot);
-      if (sha(buf) !== sha(read()) || snapshot !== policy()) throw Error();
+      const rules = exclusions();
+      body = await extract(
+        ext,
+        buf,
+        req.query,
+        req.line ?? 1,
+        req,
+        snapshot,
+        rules === undefined ? undefined : { path: req.path, rules },
+      );
+      if (
+        sha(buf) !== sha(read()) ||
+        snapshot !== policy() ||
+        rules !== exclusions()
+      )
+        throw Error();
     } else body = await scanProject(req);
     const out = redact(body);
     parentPort!.postMessage({
