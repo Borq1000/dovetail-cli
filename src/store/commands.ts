@@ -11,14 +11,28 @@ function split(text: string) {
 function entry(scope: string, value: string) {
   const [, days, rest] = value.match(/^--days=(\d+)\s+([\s\S]+)$/) ?? [];
   const expiresAt = days ? Date.now() + Number(days) * 86400000 : undefined;
-  const [text, reason, alternative] =
+  const [text, reason, alternative, extra] =
     scope === "decision" ? (rest ?? value).split(/\s+\|\s+/) : [rest ?? value];
+  if (extra !== undefined)
+    throw Error(
+      "Expected one alternative per decision. Use choice | reason | alternative",
+    );
+  const rejected = alternative?.match(/^(?:rejected|отклонено):\s+([\s\S]+)$/i);
+  if (rejected)
+    return {
+      text,
+      reason,
+      alternative: rejected[1],
+      alternativeStatus: "rejected" as const,
+      expiresAt,
+    };
   return { text, reason, alternative, expiresAt };
 }
 const memoryUsage = [
   "/memory add TEXT | save SCOPE [--days=N] TEXT",
   "global · project · session · knowledge · agent:ID · team:ID · task:ID",
   "/memory save decision CHOICE | REASON | ALTERNATIVE",
+  "Prefix the alternative with rejected: to record a rejection",
   "/memory edit ID TEXT | pin ID [PROFILE] | unpin ID | withdraw ID | forget ID",
 ].join("\n");
 export async function knowledgeCommand(

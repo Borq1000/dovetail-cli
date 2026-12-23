@@ -43,9 +43,13 @@ export type Fact = {
   verification: "user-confirmed" | "withdrawn";
   reason?: string;
   alternative?: string;
+  alternativeStatus?: "rejected";
   replaces?: number;
 };
-type Details = Pick<Fact, "reason" | "alternative" | "expiresAt">;
+type Details = Pick<
+  Fact,
+  "reason" | "alternative" | "alternativeStatus" | "expiresAt"
+>;
 export type Audience = {
   recipient?: string;
   agent?: string;
@@ -171,7 +175,7 @@ export class Knowledge {
     id: string,
     scope: string,
     text: string,
-    { reason, alternative, expiresAt }: Details = {},
+    { reason, alternative, alternativeStatus, expiresAt }: Details = {},
   ): Fact {
     return this.atomic(() => {
       this.access(id, true);
@@ -182,6 +186,7 @@ export class Knowledge {
           text,
           reason,
           alternative,
+          alternativeStatus,
           expiresAt,
           version: 1,
           source: "user",
@@ -231,6 +236,11 @@ export class Knowledge {
           text,
           reason,
           alternative,
+          // A replacement alternative needs its own explicit disposition.
+          alternativeStatus:
+            change.alternative === undefined
+              ? old.alternativeStatus
+              : change.alternativeStatus,
           expiresAt,
           verification,
           updated: new Date().toISOString(),

@@ -57,6 +57,7 @@ export function reviewPacket(
         text: f.text,
         reason: f.reason,
         alternative: f.alternative,
+        alternativeStatus: f.alternativeStatus,
         expiresAt: f.expiresAt,
       });
     }
