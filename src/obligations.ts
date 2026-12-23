@@ -153,6 +153,27 @@ export function latestChecks(checks: Check[], revision: string) {
   );
 }
 
+// A profile transfer or a change to the checks can discard old proofs, but
+// must not erase a failing suite. Keep only the negative result per revision
+// without consulting the workspace (reads can be disabled during a handoff).
+export function blockingChecks(checks: Check[]): Check[] {
+  const failed = new Map<string, Check>();
+  for (const { command, revision, exitCode } of checks) {
+    const key = JSON.stringify([command, revision]);
+    if (exitCode === 0) failed.delete(key);
+    else if (revision)
+      failed.set(key, {
+        command,
+        revision,
+        exitCode,
+        summary: "",
+        stale: true,
+        blockingOnly: true,
+      });
+  }
+  return [...failed.values()];
+}
+
 export function evaluate(
   goal: Contract & { doneEvidence: Check[] },
   revision: string,
@@ -220,6 +241,7 @@ export function evaluate(
       const reproduced = goal.doneEvidence.some(
         (old) =>
           old.command === c.command &&
+          !old.blockingOnly &&
           old.exitCode !== 0 &&
           old.revision &&
           old.revision !== revision,

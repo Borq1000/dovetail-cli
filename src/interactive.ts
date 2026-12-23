@@ -33,7 +33,7 @@ import type { WorkerApproval } from "./runtime/worker-mcp.js";
 import { memoryRecipient } from "./store/memory.js";
 import { parseCompact } from "./store/focus.js";
 import { knowledgeCommand } from "./store/commands.js";
-import { criteria } from "./obligations.js";
+import { blockingChecks, criteria } from "./obligations.js";
 import { ApprovalBook, type GrantRequest } from "./security/approvals.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
@@ -813,7 +813,11 @@ export async function interactive(o: Options) {
       },
     };
   }
-  async function switchProfile(id: string, save?: () => void) {
+  async function switchProfile(
+    id: string,
+    signal: AbortSignal,
+    save?: () => void,
+  ) {
     writer();
     if (!id) {
       show(["demo", ...Object.keys(c.profiles?.profiles || {})]);
@@ -842,7 +846,7 @@ export async function interactive(o: Options) {
       } else if (method === "summary") {
         const summary = db.handoff(s.id) || fail("Use /compact or edit");
         text = summary.text;
-        const goal = latest("goal.updated");
+        const goal = db.currentGoal(s.id);
         const queued = goal?.queueId
           ? new GoalQueue(db, s.id, canRead)
               .list()
@@ -851,9 +855,23 @@ export async function interactive(o: Options) {
         if (queued?.state === "cancelled") {
           text += "\nThe previous goal was cancelled. Do not resume it.";
         } else if (goal) {
-          const { queueId, verification, attemptId, failures, ...approved } =
-            goal;
-          carry = { ...approved, doneEvidence: [], artifacts: [] };
+          // A paused task may have been edited after the last kernel save.
+          // Preview exactly the contract the recipient can continue. Retain
+          // failed suites on these bytes, never green checks or tool output.
+          const { objective, constraints, acceptanceChecks } = queued ?? goal;
+          carry = {
+            objective,
+            constraints,
+            acceptanceChecks,
+            mode: goal.mode,
+            plan: goal.plan,
+            runLimits: goal.runLimits,
+            doneEvidence:
+              goal.objective === objective
+                ? blockingChecks(goal.doneEvidence ?? [])
+                : [],
+            artifacts: [],
+          };
         }
       } else if (method === "select") {
         const selected = selectable.filter((e) =>
@@ -896,15 +914,17 @@ export async function interactive(o: Options) {
       ))
     )
       return;
+    signal.throwIfAborted();
     if (target !== memoryRecipient(id, c.profile(id), c.trustVersion))
       fail("Handoff recipient changed during confirmation", 3);
     if (team.inbox().length)
       fail("Resolve pending instructions via /mail before profile transfer");
     if (db.unknown(s.id).length) fail("Reconcile unresolved effects first");
+    db.assertGoalReady(s.id);
     save?.();
     await reset(db.transfer(s.id, id, text, carry));
   }
-  async function connect(arg: string) {
+  async function connect(arg: string, signal: AbortSignal) {
     const key = arg || (await ui.ask(Object.keys(presets).join(" | ") + " "));
     if (!Object.hasOwn(presets, key)) fail("Unknown provider");
     const p = { ...presets[key] };
@@ -931,7 +951,7 @@ export async function interactive(o: Options) {
       profiles: { ...prior?.profiles, [id]: p },
     });
     try {
-      await switchProfile(id, () => c.save(id, p));
+      await switchProfile(id, signal, () => c.save(id, p));
       if (s.profile !== id) c.profiles = prior;
     } catch (e) {
       c.profiles = prior;
@@ -1255,13 +1275,13 @@ export async function interactive(o: Options) {
       fail("Task already closed");
     assertGoal(db, s.id, item);
     if (prior?.queueId !== item.id) prior = queue.previous(item.id);
-    if (
-      prior?.objective !== item.objective ||
+    if (prior?.objective !== item.objective) prior = undefined;
+    else if (
       JSON.stringify(prior?.acceptanceChecks) !==
         JSON.stringify(item.acceptanceChecks) ||
       JSON.stringify(prior?.constraints) !== JSON.stringify(item.constraints)
     )
-      prior = undefined;
+      prior = { doneEvidence: blockingChecks(prior.doneEvidence ?? []) };
     const finish = beginGoal(queue, item.id, signal);
     let completed: Awaited<ReturnType<typeof task>> | false = false;
     try {
@@ -1413,7 +1433,7 @@ export async function interactive(o: Options) {
         await doctor(arg === "--probe", signal);
         break;
       case "connect":
-        await connect(arg);
+        await connect(arg, signal);
         break;
       case "providers":
         show({
@@ -1431,7 +1451,7 @@ export async function interactive(o: Options) {
         else await catalog(arg, signal);
         break;
       case "model":
-        await switchProfile(arg);
+        await switchProfile(arg, signal);
         break;
       case "profile": {
         const p = profile();
@@ -2376,7 +2396,9 @@ export async function interactive(o: Options) {
             if (
               (text || constraints || checks) &&
               (await approve(fmt({ ...edited, criteria: criteria(edited) })))
-            )
+            ) {
+              signal.throwIfAborted();
+              trusted();
               show(
                 queue.edit(
                   target.id,
@@ -2385,6 +2407,7 @@ export async function interactive(o: Options) {
                   edited.acceptanceChecks,
                 ),
               );
+            }
           }
           break;
         }
@@ -2407,6 +2430,7 @@ export async function interactive(o: Options) {
             .map((x) => x.trim())
             .filter(Boolean),
         };
+        signal.throwIfAborted();
         assertGoal(db, id, goal);
         const proposed = criteria(goal);
         const item = queue.add(
@@ -2420,6 +2444,7 @@ export async function interactive(o: Options) {
             fmt({ goal, criteria: proposed, limits, budget, mode: "build" }),
           )
         ) {
+          signal.throwIfAborted();
           trusted();
           if (s.mode !== "build") s = db.update(id, { mode: "build" });
           await startQueued(queue, item, signal);
@@ -2467,9 +2492,11 @@ export async function interactive(o: Options) {
             ))
           )
             return;
+          signal.throwIfAborted();
           const reconciliation = await ui.ask(
             "Проверенный результат для истории (пусто — оставить неизвестным) ",
           );
+          signal.throwIfAborted();
           if (!reconciliation.trim()) return;
           assertPrompt(db, id, reconciliation);
           db.finish(id, op.operationId, {

@@ -722,7 +722,7 @@ export class Store {
     return this.transaction(() => {
       if (this.unknown(id).length)
         throw Error("Resolve incomplete effects first");
-      this.assertResolved();
+      this.assertGoalReady(id);
       this.assertMailHandled(id);
       const board = this.runtimeEvents(id).findLast(
         (e) => e.type === "runtime.board",
@@ -1101,11 +1101,23 @@ export class Store {
   }
   assertGoalReady(id: string) {
     this.assertResolved();
-    if (
-      this.patchHome &&
-      Journal.hasPending(this.patchHome, this.workspace, id)
-    )
-      throw Error("Interrupted patch • inspect /recover before continuing");
+    if (!this.patchHome) return;
+    const workspace = this.workspace;
+    // A legacy manual reconciliation can close the operation without
+    // resolving the patch. A fork still verifies the same workspace bytes.
+    const sessions = this.db.prepare(
+      `SELECT id FROM sessions WHERE workspace=? AND
+       (id=? OR EXISTS (SELECT 1 FROM ops WHERE ops.session=sessions.id))`,
+    );
+    for (const row of sessions.iterate(workspace, id)) {
+      const owner = String(row.id);
+      if (Journal.hasPending(this.patchHome, workspace, owner))
+        throw Error(
+          "Interrupted patch • " +
+            (owner === id ? "" : "/resume " + owner + " and ") +
+            "inspect /recover before continuing",
+        );
+    }
   }
   assertResolved() {
     this.display?.fence();

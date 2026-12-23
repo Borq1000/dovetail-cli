@@ -21,6 +21,8 @@ export interface Check {
   revision: string;
   summary: string;
   stale?: boolean;
+  /** Retained only to block acceptance on the same bytes across a handoff. */
+  blockingOnly?: boolean;
 }
 export interface Goal {
   queueId?: string;

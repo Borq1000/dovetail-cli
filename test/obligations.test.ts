@@ -10,7 +10,7 @@ import fs, {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgent, demoTool } from "../src/core/index.js";
-import { criteria, evaluate } from "../src/obligations.js";
+import { blockingChecks, criteria, evaluate } from "../src/obligations.js";
 import { Store } from "../src/store/index.js";
 import { revision } from "../src/evidence.js";
 import { GoalQueue } from "../src/queue.js";
@@ -126,6 +126,8 @@ test("G03 a reconciled operation cannot hide an interrupted patch from goal appr
   writeFileSync(artifact, "Hello");
   const { task, out } = await run(objective, ["human:review"]);
   const { attemptId, evaluation } = queue.finish(task.id, out).receipt!;
+  const peer = db.fork(id).id;
+  const other = new GoalQueue(db, peer, () => true);
   const journal = new Journal(root, home, id);
   const before = current(root, "report.txt").version!;
   const after = { ...before, hash: sha("new") };
@@ -164,7 +166,13 @@ test("G03 a reconciled operation cannot hide an interrupted patch from goal appr
   assert.equal(queue.list()[0].state, "stale");
   assert.throws(() => queue.approve(task.id, attemptId, evaluation.revision));
   assert.throws(() => queue.start(task.id), /recover/);
+  assert.equal(other.list()[0].state, "stale");
+  assert.throws(() => other.approve(task.id, attemptId, evaluation.revision));
+  assert.throws(() => other.start(task.id), /recover/);
+  assert.throws(() => db.transfer(peer, "new", "handoff"), /recover/);
   journal.recover(journal.inspectRecovery()!);
+  assert.equal(other.list()[0].state, "awaiting_confirmation");
+  assert.equal(db.transfer(peer, "new", "handoff").profile, "new");
   assert.equal(
     db.refreshEvidence(id, () => revision(root)),
     false,
@@ -213,6 +221,23 @@ test("G03 conditions are conjunctive, measurable and scoped to project data", (t
   ]);
   goal.doneEvidence.unshift({ ...check, exitCode: 1, revision: "old" });
   assert.equal(evaluate(goal, "new", () => root).passed.length, 5);
+  const retained = blockingChecks(goal.doneEvidence);
+  assert.deepEqual(
+    evaluate({ ...goal, doneEvidence: [...retained, check] }, "new", () => root)
+      .missing,
+    ["regression: node --test (fail then pass)"],
+  );
+  assert.ok(
+    evaluate(
+      { ...goal, doneEvidence: retained },
+      "old",
+      () => root,
+    ).missing.includes("Failed check: node --test"),
+  );
+  assert.deepEqual(
+    blockingChecks([...retained, { ...check, revision: "old" }]),
+    [],
+  );
   assert.ok(evaluate(goal, "other", () => root).missing.length);
   assert.throws(() =>
     criteria({ ...goal, acceptanceChecks: ["maxBytes:report.txt=-1"] }),

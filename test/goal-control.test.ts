@@ -15,6 +15,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import { GoalQueue } from "../src/queue.js";
+import { revision } from "../src/evidence.js";
+import { evaluate } from "../src/obligations.js";
 import { Terminal } from "../src/tui/index.js";
 import { interactive } from "../src/interactive.js";
 import { registerAdapter } from "../src/providers/index.js";
@@ -142,6 +144,10 @@ for (const scenario of [
   "approval",
   "implicit",
   "handoff",
+  "handoff-abort",
+  "handoff-edit",
+  "handoff-failure",
+  "edit-abort",
   "manual",
   "pause",
   "stop",
@@ -173,8 +179,15 @@ for (const scenario of [
         ? undefined
         : q.add("Review module", ["Preserve API"]);
     const parallel = scenario === "pause" || scenario === "stop";
-    const action =
-      scenario === "approval" || scenario === "pause" ? "pause" : "stop";
+    const action = [
+      "approval",
+      "pause",
+      "handoff-edit",
+      "handoff-failure",
+      "edit-abort",
+    ].includes(scenario)
+      ? "pause"
+      : "stop";
     const expected = action === "pause" ? "paused" : "cancelled";
     const protocol = "control-" + scenario;
     const outstanding: AbortSignal[] = [];
@@ -349,7 +362,44 @@ for (const scenario of [
           if (dialog) assert.equal(await dialog, "AbortError");
           release();
           await io.until(() => !this["active"]);
-          if (scenario === "handoff") {
+          if (scenario === "edit-abort") {
+            io.enter("/goal edit " + target);
+            for (const answer of ["Changed goal", "", "", "y"]) {
+              await io.until(() => !!this["pending"]);
+              io.enter(answer);
+            }
+            io.enter("/stop");
+            await io.until(() => !this["active"]);
+            assert.equal(
+              q.list().find((i) => i.id === target)?.objective,
+              item!.objective,
+            );
+          }
+          if (scenario.startsWith("handoff")) {
+            if (scenario === "handoff-edit")
+              q.edit(target, "Edited goal", ["No writes"], ["npm test"]);
+            if (scenario === "handoff-failure") {
+              const prior = db.currentGoal(session.id)!;
+              const check = {
+                command: "node --test",
+                revision: revision(root),
+                summary: "stderr_omitted_from_contract",
+                exitCode: 1,
+              };
+              db.append(session.id, "goal.updated", {
+                ...prior,
+                doneEvidence: [
+                  check,
+                  { ...check, exitCode: 0 },
+                  {
+                    ...check,
+                    command: "npm test",
+                    stale: true,
+                    argv: ["private"],
+                  },
+                ],
+              });
+            }
             db.append(session.id, "tool.result", {
               name: "read_file",
               ok: true,
@@ -358,13 +408,51 @@ for (const scenario of [
             db.compact(session.id);
             io.enter("/model right");
             await io.until(() => !!this["pending"]);
+            const startPreview = io.output.length;
             io.enter("summary");
             await io.until(() => !!this["pending"] || !this["active"]);
             assert(this["pending"], io.output.slice(-500));
+            const preview = io.output.slice(startPreview);
+            if (scenario === "handoff-edit")
+              assert.match(preview, /Edited goal[\s\S]*No writes[\s\S]*npm test/);
+            if (scenario === "handoff-failure") {
+              // Historical observations are part of the explicit preview.
+              // Only the narrower metadata is used by the new verifier.
+              assert.match(preview, /stderr_omitted_from_contract/);
+              assert.match(preview, /"argv":\["private"\]/);
+              assert.match(preview, /"blockingOnly": true/);
+            }
             io.enter("y");
+            if (scenario === "handoff-abort") io.enter("/stop");
             await io.until(() => !this["active"]);
+            if (scenario === "handoff-abort") {
+              assert.equal(db.resume(session.id).profile, "lead");
+              return;
+            }
             assert.equal(db.resume(session.id).profile, "right");
-            assert.equal(db.currentGoal(session.id), undefined);
+            if (scenario === "handoff-edit") {
+              const goal = db.currentGoal(session.id)!;
+              assert.equal(goal.objective, "Edited goal");
+              assert.deepEqual(goal.constraints, ["No writes"]);
+              assert.deepEqual(goal.acceptanceChecks, ["npm test"]);
+              assert.equal(goal.queueId, undefined);
+            } else if (scenario === "handoff-failure") {
+              const goal = db.currentGoal(session.id)!;
+              assert.deepEqual(goal.doneEvidence, [
+                {
+                  command: "npm test",
+                  revision: revision(root),
+                  exitCode: 1,
+                  stale: true,
+                  summary: "",
+                  blockingOnly: true,
+                },
+              ]);
+              assert.deepEqual(
+                evaluate(goal, revision(root), () => root).missing,
+                ["Failed check: npm test"],
+              );
+            } else assert.equal(db.currentGoal(session.id), undefined);
           }
         } finally {
           release();
@@ -385,6 +473,17 @@ for (const scenario of [
     db = new Store(root, home);
     db.resume(session.id);
     const restored = new GoalQueue(db, session.id, () => true).list();
+    if (scenario === "handoff-failure") {
+      assert.equal(
+        db.currentGoal(session.id)?.doneEvidence[0].command,
+        "npm test",
+      );
+      return;
+    }
+    if (scenario === "handoff-edit") {
+      assert.equal(db.currentGoal(session.id)?.objective, "Edited goal");
+      return;
+    }
     if (scenario === "handoff") {
       assert.equal(db.currentGoal(session.id), undefined);
       return;
