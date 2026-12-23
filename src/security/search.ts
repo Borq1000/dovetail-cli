@@ -1,4 +1,5 @@
 import { redact } from "./path.js";
+import { httpTarget } from "./http.js";
 // SearXNG public GET interface https://docs.searxng.org/dev/search_api.html.
 // Configure a trusted public instance with JSON format enabled. No credentials.
 export const webSearch = {
@@ -13,14 +14,14 @@ export const webSearch = {
   },
 };
 export function searchRequest(endpoint: string, query: string) {
-  const url = new URL(endpoint);
+  const url = httpTarget(endpoint);
   if (
     url.protocol !== "https:" ||
     url.username ||
     url.password ||
-    url.search ||
-    url.hash ||
+    endpoint.includes("?") ||
     !query.trim() ||
+    /[\r\n\t]/.test(query) ||
     query.length > 384 ||
     redact(query) !== query
   )

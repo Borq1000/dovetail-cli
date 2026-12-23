@@ -26,6 +26,7 @@ import { gitWrites, gitAllowed, prepareGit } from "./tools/git-operations.js";
 import {
   httpTool,
   httpGet,
+  httpTarget,
   authorize,
   decide,
   sandboxStatus,
@@ -183,6 +184,13 @@ export class Broker {
   approveFile?: Approval;
   approveProcess?: Approval;
   approveGit?: Approval;
+  // Only an explicitly scoped build specialist may ask its parent to send
+  // a public request. Generic approval callbacks cannot grant this route.
+  network?: {
+    tools: readonly string[];
+    approve: Approval;
+    verify: () => void;
+  };
   // A private worker journal is discarded with the checkout. Forward only
   // the decision receipt to the issuing project, never the arguments.
   onProjectDenial?: (receipt: Record<string, unknown>) => void;
@@ -232,6 +240,14 @@ export class Broker {
       (!!this.approveGit && (name !== "git_push_local" || !!this.publishGit))
     );
   }
+  private networkAvailable(name: string) {
+    return (
+      (!this.config.delegated ||
+        (["ask", "workspace"].includes(this.permission) &&
+          !!this.network?.tools.includes(name))) &&
+      (name !== webSearch.name || !!process.env.DOVETAIL_SEARCH_URL)
+    );
+  }
   tools(mode: Mode, demo: boolean): Tool[] {
     if (!this.config.trusted || mode === "ask") return [];
     const write = mode === "build" && this.permission !== "read-only";
@@ -259,8 +275,7 @@ export class Broker {
       if (demo) tools.push(demoTool);
       else
         tools.push(
-          httpTool,
-          ...(process.env.DOVETAIL_SEARCH_URL ? [webSearch] : []),
+          ...[httpTool, webSearch].filter((t) => this.networkAvailable(t.name)),
           ...(this.jobs ? jobTools : []),
           ...processToolNames.map((name) => ({
             name,
@@ -293,6 +308,8 @@ export class Broker {
       const { name } = tool;
       const effect = effectOf(name);
       const grant = this.config.trustVersion;
+      const network = this.network;
+      const endpoint = process.env.DOVETAIL_SEARCH_URL;
       // Include startup and cleanup in the outer deadline. The executor also
       // applies narrower limits to network I/O and the actual child process.
       const timeoutMs = effect === "process" ? 720000 : 120000;
@@ -307,6 +324,8 @@ export class Broker {
         handle: async (call, signal, waiting) => {
           if (
             call.name !== name ||
+            (effect === "network" && this.network !== network) ||
+            (name === webSearch.name && process.env.DOVETAIL_SEARCH_URL !== endpoint) ||
             (effect === "external" && !this.extension?.tools.includes(tool)) ||
             this.permission !== policy.permission ||
             this.config.trustVersion !== grant
@@ -503,6 +522,10 @@ export class Broker {
     const gitWrite = gitWrites.find((t) => t.name === name);
     const gitPolicy = gitWrite && config.gitPolicy();
     const { approveGit, publishGit } = this;
+    const network = config.delegated ? this.network : undefined;
+    const endpoint = process.env.DOVETAIL_SEARCH_URL;
+    const outbound = name === webSearch.name || name === httpTool.name;
+    if (outbound && !this.networkAvailable(name)) return denied;
     const gitSnapshot =
       gitWrite && JSON.stringify([gitPolicy, config.fileRules]);
     const writing = action?.effect === "write";
@@ -553,6 +576,10 @@ export class Broker {
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
+      (!outbound ||
+        (this.networkAvailable(name) &&
+          (!config.delegated || network === this.network) &&
+          (name !== webSearch.name || endpoint === process.env.DOVETAIL_SEARCH_URL))) &&
       (!gitWrite ||
         (approveGit === this.approveGit &&
           publishGit === this.publishGit &&
@@ -573,6 +600,7 @@ export class Broker {
     };
     const guard = () => {
       requireCurrent();
+      if (outbound) network?.verify();
       if (blocked()) fail(denied.content, 3);
     };
     const policy = (effect: Effect, sandbox = false) => ({
@@ -664,6 +692,7 @@ export class Broker {
       // Internal replays and delegated extension calls never get an editor.
       const fixed =
         !!gitWrite ||
+        (effect === "network" && !!network) ||
         effect === "read" ||
         requireIsolation ||
         !!this.approveFile ||
@@ -685,7 +714,9 @@ export class Broker {
                 (rulesAtStart || (permission === "ask" && config.delegated)) &&
                 this.approveFile
               ? this.approveFile
-              : this.approve;
+              : effect === "network" && network
+                ? network.approve
+                : this.approve;
       const approved = await approval(
         recommendation + preview,
         scoped ? hash(JSON.stringify([action, binding, inputs])) : undefined,
@@ -949,19 +980,22 @@ export class Broker {
         false, audit.id,
       );
     }
-    if (name === httpTool.name || name === webSearch.name) {
-      if (name === webSearch.name && !process.env.DOVETAIL_SEARCH_URL)
-        return denied;
-      const url =
+    if (outbound) {
+      validateAmendedCall(name === webSearch.name ? webSearch : httpTool, call);
+      const args = JSON.stringify(a);
+      if (config.clean(args) !== args) fail("Unreviewable HTTP request", 3);
+      const url = httpTarget(
         name === webSearch.name
-          ? searchRequest(process.env.DOVETAIL_SEARCH_URL!, String(a.query))
-          : String(a.url);
+          ? searchRequest(endpoint!, String(a.query))
+          : String(a.url),
+        (text) => config.clean(text),
+      ).href;
       if (
         !(await check("network", "External HTTP GET • no credentials • " + url))
       )
         return denied;
       guard();
-      return this.effect({ name, url }, async () => {
+      return this.effect({ name, request: hash(url) }, async () => {
         const raw = await httpGet(url, signal, guard);
         const content = name === webSearch.name ? parseSearch(raw) : raw;
         guard();

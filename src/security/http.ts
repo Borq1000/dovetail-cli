@@ -41,32 +41,68 @@ publicV6.addSubnet("2000::", 3, "ipv6");
 reserved.addSubnet("2001::", 23, "ipv6");
 reserved.addSubnet("2001:db8::", 32, "ipv6");
 reserved.addSubnet("2002::", 16, "ipv6");
+
+function requirePublicAddress(address: string, family: number) {
+  if (
+    family !== isIP(address) ||
+    (family === 4
+      ? reserved.check(address)
+      : family !== 6 ||
+        !publicV6.check(address, "ipv6") ||
+        reserved.check(address, "ipv6"))
+  )
+    throw Error("Local HTTP destinations prohibited");
+}
+
+// Syntactic checks run before approval. DNS belongs after approval.
+export function httpTarget(url: string, clean = redact): URL {
+  const invalid = () =>
+    Error("Expected explicit public HTTP(S) URL without credentials");
+  if (
+    url.length > 2048 ||
+    !/^https?:\/\/[^/]/i.test(url) ||
+    /[\s\\#]/.test(url)
+  )
+    throw invalid();
+  let target: URL, decoded: string;
+  try {
+    target = new URL(url);
+    decoded = decodeURIComponent(url);
+  } catch {
+    throw invalid();
+  }
+  if (
+    !["http:", "https:"].includes(target.protocol) ||
+    target.href.length > 2048 ||
+    target.username ||
+    target.password ||
+    /[\r\n\t]/.test(decoded) ||
+    clean(url) !== url ||
+    clean(decoded) !== decoded ||
+    clean(target.href) !== target.href
+  )
+    throw invalid();
+  const hostname = target.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(hostname);
+  if (family) requirePublicAddress(hostname, family);
+  else if (
+    !hostname.includes(".") ||
+    /\.(local|internal|localhost|home|lan)\.?$/i.test(hostname)
+  )
+    throw Error("Local HTTP destinations prohibited");
+  return target;
+}
+
 export async function httpGet(
   url: string,
   signal: AbortSignal,
   guard?: () => void,
 ): Promise<string> {
-  const target = new URL(url);
-  if (
-    !["http:", "https:"].includes(target.protocol) ||
-    url.length > 2048 ||
-    target.username ||
-    target.password ||
-    target.hash ||
-    redact(decodeURIComponent(url)) !== decodeURIComponent(url) ||
-    /[\s\\]/.test(url)
-  )
-    throw Error("Expected explicit public HTTP(S) URL without credentials");
+  const target = httpTarget(url);
   const abort = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
   abort.throwIfAborted();
   guard?.();
   const hostname = target.hostname.replace(/^\[|\]$/g, "");
-  if (
-    !isIP(hostname) &&
-    (!hostname.includes(".") ||
-      /\.(local|internal|localhost|home|lan)\.?$/i.test(hostname))
-  )
-    throw Error("Local HTTP destinations prohibited");
   const { address, family } = await new Promise<{
     address: string;
     family: number;
@@ -77,12 +113,7 @@ export async function httpGet(
       .then(ok, fail)
       .finally(() => abort.removeEventListener("abort", stop));
   });
-  if (
-    family === 4
-      ? reserved.check(address)
-      : !publicV6.check(address, "ipv6") || reserved.check(address, "ipv6")
-  )
-    throw Error("Local HTTP destinations prohibited");
+  requirePublicAddress(address, family);
   abort.throwIfAborted();
   guard?.();
   // Pin the validated address. Keep the original URL host for TLS verification.
@@ -91,6 +122,7 @@ export async function httpGet(
     const req = request(
       target,
       {
+        method: "GET",
         agent: false,
         signal: abort,
         family,
@@ -99,6 +131,8 @@ export async function httpGet(
       },
       async (res) => {
         try {
+          abort.throwIfAborted();
+          guard?.();
           if (res.statusCode !== 200)
             throw Error("HTTP " + res.statusCode + "; redirects disabled");
           if (
@@ -114,6 +148,8 @@ export async function httpGet(
             if (length > 65536) throw Error("HTTP response exceeds 64 KiB");
             chunks.push(chunk);
           }
+          abort.throwIfAborted();
+          guard?.();
           ok(
             "Untrusted HTTP data\n" +
               redact(Buffer.concat(chunks).toString("utf8")),
@@ -125,6 +161,22 @@ export async function httpGet(
       },
     );
     req.once("error", fail);
-    req.end();
+    // With agent:false each request owns a fresh socket. Calling end() while
+    // connecting queues the URL and search terms beyond the consent guard.
+    req.once("socket", (socket) => {
+      socket.once(
+        target.protocol === "https:" ? "secureConnect" : "connect",
+        () => {
+          try {
+            abort.throwIfAborted();
+            guard?.();
+            req.end();
+          } catch (error) {
+            req.destroy();
+            fail(error);
+          }
+        },
+      );
+    });
   });
 }

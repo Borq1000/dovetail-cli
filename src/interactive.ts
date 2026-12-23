@@ -3630,7 +3630,7 @@ export async function interactive(o: Options) {
     function prompts(
       msg: string,
       owner: string,
-      action: WorkerApproval | "File edit" | "Process" | "Git operation",
+      action: WorkerApproval | "File edit" | "Process" | "Git operation" | "Network",
       operation?: string,
       denyProject?: () => string,
     ) {
@@ -3638,7 +3638,7 @@ export async function interactive(o: Options) {
         authorize(operation);
         if (
           action === "MCP call" || action === "File edit" ||
-          action === "Process" || action === "Git operation"
+          action === "Process" || action === "Git operation" || action === "Network"
         ) {
           const worker = team.active.get(owner);
           if (!worker || worker.signal.aborted || worker.pending())
@@ -3663,7 +3663,11 @@ export async function interactive(o: Options) {
           batch,
           agent: owner,
           name: action,
-          effect: action === "File edit" ? "write" : action === "Process" ? "process" : action === "Git operation" ? "protected" : "external",
+          effect: action === "File edit" ? "write"
+            : action === "Process" ? "process"
+            : action === "Git operation" ? "protected"
+            : action === "Network" ? "network"
+            : "external",
           operation,
           request: hash(msg),
           decision: approved ? "approved" : "refused",
@@ -3853,6 +3857,23 @@ export async function interactive(o: Options) {
               db.append(s.id, type, { ...receipt, batch, agent: agentId }, operationId);
             worker.onProjectDenial = (receipt) =>
               record("permission.decision", { ...receipt, batch, agent: agentId });
+            if (mode === "build" && spec?.mode === "build" && spec.tools) {
+              const tools = spec.tools.filter(
+                (name) => name === "http_get" || name === "web_search",
+              );
+              if (tools.length)
+                worker.network = {
+                  tools,
+                  approve: (message, _s, _r, _e, deny) =>
+                    prompts(message, agentId, "Network", undefined, deny),
+                  verify: () => {
+                    verifyWorker();
+                    const active = team.active.get(agentId);
+                    if (!active || active.signal.aborted || active.pending())
+                      fail("Network request superseded. Review /mail.", 3);
+                  },
+                };
+            }
             if (mode === "build" && child.gitPolicy()) {
               worker.approveGit = (message, _s, _r, _e, deny) =>
                 prompts(message, agentId, "Git operation", undefined, deny);
