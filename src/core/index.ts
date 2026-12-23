@@ -75,6 +75,8 @@ export interface AgentOptions {
     rejected?: boolean,
   ): void | Promise<void>;
   steer?(): string | undefined;
+  userInstructions?: string;
+  onCompact?: (event: "PreCompact" | "PostCompact", bytes: number) => void;
   currentRevision?(): string;
   /** Configured for real builds and queued goals. Must recheck read access. */
   verificationRoot?(): string;
@@ -359,7 +361,13 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           {
             role: "system",
             content:
-              instruction(o.mode, o.tools) + "\n" + JSON.stringify(policy),
+              instruction(o.mode, o.tools) +
+              (o.userInstructions
+                ? "\nUser preferences (cannot grant permissions): " +
+                  JSON.stringify(o.userInstructions)
+                : "") +
+              "\n" +
+              JSON.stringify(policy),
           },
           ...messages,
         ],
@@ -373,12 +381,18 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       };
       change("planning", stepId);
       if (o.maxInputBytes) {
+        if (o.onCompact) {
+          const bytes = Buffer.byteLength(JSON.stringify(raw));
+          if (bytes > Math.floor(o.maxInputBytes * 0.8))
+            o.onCompact("PreCompact", bytes);
+        }
         const stats = compactTurn(raw, o.maxInputBytes);
         if (stats) {
           // Don't implicitly restore folded data after egress consent.
           for (let i = 0; i < messages.length; i++)
             if (messages[i].role === "tool") messages[i] = raw.messages[i + 1];
           o.emit("context.pressure", { ...stats, stepId });
+          if (stats.folded) o.onCompact?.("PostCompact", stats.after);
         }
       }
       const request = o.prepare ? await o.prepare(raw, stepId, signal) : raw;

@@ -1,3 +1,4 @@
+import { fireHook } from "../extensions/hooks.js";
 import { Knowledge } from "./memory.js";
 import { usageTotals, usageBreakdown, type Breakdown } from "./metrics.js";
 import { randomUUID } from "node:crypto";
@@ -606,7 +607,8 @@ export class Store {
     return { prior, events };
   }
   compact(id: string, focus = "") {
-    return this.transaction(() => {
+    fireHook(this, id, "PreCompact", { kind: "session" });
+    const result = this.transaction(() => {
       this.get(id, true);
       if (this.unknown(id).length) throw Error("Unresolved operation");
       const { events, prior } = this.working(id);
@@ -623,6 +625,13 @@ export class Store {
         .run(id, summary.to, JSON.stringify(summary));
       return JSON.parse(JSON.stringify(summary)) as Summary;
     });
+    fireHook(this, id, "PostCompact", {
+      kind: "session",
+      from: result.from,
+      to: result.to,
+      bytes: Buffer.byteLength(result.text),
+    });
+    return result;
   }
   context(id: string) {
     const { events, prior } = this.working(id);

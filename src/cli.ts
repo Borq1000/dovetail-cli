@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { attachHooks, fireHook } from "./extensions/hooks.js";
 import { Transcript } from "./output.js";
 import { rules } from "./extensions/index.js";
 import { parseArgs } from "node:util";
@@ -250,6 +251,8 @@ async function main() {
       async () => false,
       permission,
     );
+    attachHooks(config, db, session.id);
+    fireHook(db, session.id, "SessionStart", { kind: "exec" });
     emit("run.started", { root, mode, permission, profile: id });
     emit("limits", { ...limits });
     if (budget) emit("budget", budget);
@@ -263,6 +266,8 @@ async function main() {
         emit("workspace.initial", { git: false });
       }
     }
+    const execStore = db,
+      execSession = session.id;
     const out = await run({
       broker,
       profile: p,
@@ -285,7 +290,9 @@ async function main() {
         (permission !== "custom" || config.settings.custom?.read === "allow")
           ? [rules(root, []), ...db.memory()].filter(Boolean).join("\n")
           : "",
-    });
+    }).finally(() =>
+      fireHook(execStore, execSession, "SessionEnd", { kind: "exec" }),
+    );
     end(out.code, out.next, out.status, out.paths, out.checks);
     return;
   }

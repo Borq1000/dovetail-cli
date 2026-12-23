@@ -1,4 +1,5 @@
 import { canVarySource, type GrantRequest } from "./security/approvals.js";
+import { fireHook } from "./extensions/hooks.js";
 import { rules } from "./extensions/index.js";
 import { revision, suite } from "./evidence.js";
 import { randomUUID } from "node:crypto";
@@ -169,6 +170,36 @@ export class Broker {
     mode: Mode,
     signal: AbortSignal,
     waiting = () => {},
+    requireIsolation = false,
+  ): Promise<Result> {
+    const info = { tool: call.name, callId: call.id };
+    fireHook(this.db, this.id, "PreToolUse", info);
+    const start = performance.now();
+    let status = "error";
+    try {
+      const result = await this.executeChecked(
+        call,
+        mode,
+        signal,
+        waiting,
+        requireIsolation,
+      );
+      status = result.ok ? "ok" : result.denied ? "denied" : "failed";
+      return result;
+    } finally {
+      fireHook(this.db, this.id, "PostToolUse", {
+        ...info,
+        status,
+        durationMs: Math.round(performance.now() - start),
+      });
+    }
+  }
+  private async executeChecked(
+    call: Call,
+    mode: Mode,
+    signal: AbortSignal,
+    waiting: () => void,
+    requireIsolation: boolean,
   ): Promise<Result> {
     // Do not let an async consent callback substitute different arguments.
     call = structuredClone(call);
@@ -351,6 +382,9 @@ export class Broker {
           content:
             "Custom policy requires verified isolation: " + sandbox.reason,
         };
+      if (requireIsolation && !sandbox.available)
+        throw Error("Required script isolation unavailable");
+      signal.throwIfAborted();
       const key = sandbox.available
         ? undefined
         : fingerprint(config.root, spec);

@@ -153,7 +153,32 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Собирать состояние проекта",
     "Track local project status",
   ],
-  ["skills", "[name] [args]", "Навыки", "Inspect skills", true],
+  [
+    "skills",
+    "[find|create|edit|run|assign|name] [args]",
+    "Навыки",
+    "Skills and assignments",
+    true,
+  ],
+  [
+    "hooks",
+    "[enable user|enable project|log|off]",
+    "Правила автоматизации",
+    "Automation rules",
+  ],
+  [
+    "instructions",
+    "[text|off]",
+    "Предпочтения текущего профиля",
+    "Session preferences",
+  ],
+  [
+    "workflow",
+    "[start|status|next] [id]",
+    "Рабочие процессы",
+    "Reviewed workflows",
+    true,
+  ],
   [
     "commands",
     "[name] [args]",

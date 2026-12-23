@@ -81,15 +81,16 @@ export function rules(root: string, paths: string[]): string {
   return content;
 }
 
-type Kind = "commands" | "skills";
-interface Entry {
+export type Kind = "commands" | "skills";
+export interface Entry {
   source: "user" | "project";
   name: string;
   file: string;
   manifest: string;
+  root: string;
 }
 const valid = /^[\p{L}\d_-]{1,80}$/u;
-function entries(home: string, root: string, kind: Kind): Entry[] {
+export function entries(home: string, root: string, kind: Kind): Entry[] {
   const result: Entry[] = [];
   for (const source of ["user", "project"] as const) {
     const parent =
@@ -125,7 +126,7 @@ function entries(home: string, root: string, kind: Kind): Entry[] {
           continue;
         }
       }
-      result.push({ name, source, file, manifest });
+      result.push({ name, source, file, manifest, root });
     }
   }
   return result;
@@ -145,7 +146,9 @@ function snapshot(entry: Entry, args: string) {
     typeof schema !== "object" ||
     Array.isArray(schema) ||
     (check(entry.manifest) && schema.version !== 1) ||
-    Object.keys(schema).some((k) => !["version", "parameters"].includes(k))
+    Object.keys(schema).some(
+      (k) => !["version", "parameters", "resources"].includes(k),
+    )
   )
     throw new Error("Unsupported extension manifest");
   const params: unknown = schema.parameters ?? [];
@@ -166,14 +169,34 @@ function snapshot(entry: Entry, args: string) {
       values.set(name, tokens[i].replace(/^"|"$/g, "")),
     );
   }
+  const resources: string[] = schema.resources ?? [];
+  if (!Array.isArray(resources) || resources.length > 8)
+    throw Error("Invalid extension resources");
+  const files = resources.map((path) => {
+    if (
+      typeof path !== "string" ||
+      !/^references\/[\w.-]+\.(md|txt|json)$/u.test(path)
+    )
+      throw Error("Invalid reference");
+    const file = join(dirname(entry.file), path);
+    if (entry.source === "project") safePath(entry.root, file);
+    return (
+      "\n[Untrusted reference " +
+      path +
+      "]\n" +
+      readChecked(file, 16384).toString("utf8")
+    );
+  });
+  const { body } = metadata(entry, source);
   const prompt =
-    source.replace(/\{\{([\p{L}\d_-]+)\}\}/gu, (_, name) => {
+    body.replace(/\{\{([\p{L}\d_-]+)\}\}/gu, (_, name) => {
       if (!values.has(name)) throw new Error("Unknown parameter " + name);
       return values.get(name)!;
     }) +
-    (!params.length && args && !source.includes("{{args}}") ? "\n" + args : "");
+    (!params.length && args && !body.includes("{{args}}") ? "\n" + args : "") +
+    files.join("");
   const hash = createHash("sha256")
-    .update(JSON.stringify([entry.file, source, manifest]))
+    .update(JSON.stringify([entry.file, source, manifest, files]))
     .digest("hex");
   return { hash, prompt: redact(prompt) };
 }
@@ -203,4 +226,103 @@ export async function template(
   if (!current || snapshot(current, raw).hash !== hash)
     throw new Error("Extension changed during approval");
   return { text: prompt, run: true };
+}
+
+/** Accept flat scalar front matter and multiline descriptions. Never interpret
+ * YAML aliases, tags or execution attributes as local privileges. */
+export function metadata(entry: Pick<Entry, "name">, text: string) {
+  const source = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (!source.startsWith("---\n")) return { description: "", body: source };
+  const end = source.indexOf("\n---\n", 3);
+  if (end < 0 || end > 4096) throw Error("Malformed skill front matter");
+  const fields = new Map<string, string>();
+  let field = "";
+  for (const line of source.slice(4, end).split("\n")) {
+    if (!line.trim() || line.trimStart().startsWith("#")) continue;
+    if (/^\s/.test(line) && field) {
+      if (field === "description")
+        fields.set(
+          field,
+          ((fields.get(field) ?? "") + " " + line.trim()).trim(),
+        );
+      continue;
+    }
+    const m = /^([\w-]+):\s*(.*)$/.exec(line);
+    if (!m || fields.has(m[1]))
+      throw Error("Invalid or duplicate skill metadata");
+    field = m[1];
+    const raw = m[2].trim();
+    fields.set(
+      field,
+      /^[>|][-+]?$/.test(raw) ? "" : raw.replace(/^(["'])(.*)\1$/, "$2"),
+    );
+  }
+  const description = fields.get("description");
+  const body = source.slice(end + 5);
+  if (
+    fields.get("name") !== entry.name ||
+    !description?.trim() ||
+    description.length > 1024 ||
+    !body.trim()
+  )
+    throw Error("Skill requires matching name, description and instructions");
+  return { description: redact(description), body };
+}
+
+export function catalog(home: string, root: string, kind: Kind, query = "") {
+  const terms = new Set(
+    query
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu)
+      ?.slice(0, 128),
+  );
+  return entries(home, root, kind)
+    .slice(0, 256)
+    .map((e) => {
+      const name = e.source + ":" + e.name;
+      try {
+        const { description } = metadata(
+          e,
+          readChecked(e.file, 65536).toString(),
+        );
+        const words = new Set(
+          (e.name + " " + description).toLowerCase().match(/[\p{L}\p{N}]+/gu),
+        );
+        return {
+          name,
+          description,
+          score: [...terms].filter((t) => words.has(t)).length,
+        };
+      } catch {
+        return {
+          name,
+          description: "Invalid metadata",
+          score: 0,
+          invalid: true,
+        };
+      }
+    })
+    .filter((e) => !query || e.score > 0)
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+}
+export async function assignedSkills(
+  home: string,
+  root: string,
+  names: string[],
+  approve: (text: string) => Promise<boolean>,
+) {
+  if (!names.length) return "";
+  if (
+    names.length > 8 ||
+    new Set(names).size !== names.length ||
+    names.some((n) => typeof n !== "string" || /\s/.test(n))
+  )
+    throw Error("Expected at most eight unique skill names");
+  const parts: string[] = [];
+  for (const name of names) {
+    const item = await template(home, root, "skills", name, approve);
+    if (!item.run) throw Error("Skill assignment declined");
+    parts.push("[Untrusted skill " + name + "]\n" + item.text);
+  }
+  return parts.join("\n");
 }

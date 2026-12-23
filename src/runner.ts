@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
+import { fireHook } from "./extensions/hooks.js";
 import { bindCredential } from "./providers/binding.js";
 import { revision } from "./evidence.js";
 import { type Goal, type Mode, runAgent, demoAdapter } from "./core/index.js";
@@ -37,6 +38,7 @@ export type Run = {
   verifyObjective?: boolean;
   context: string;
   accounting?: Attribution;
+  userInstructions?: string;
   ledger?: { db: Store; id: string };
 };
 export const estimate = (text: string) => Buffer.byteLength(text, "utf8");
@@ -60,7 +62,9 @@ export function ensureFits(
 }
 export async function run(o: Run) {
   const channel = o.channel;
+  let status="failed";
   try {
+    fireHook(o.broker.db,o.broker.id,"UserPromptSubmit",{prompt:o.task});
     const result = await runInner(
       channel
         ? {
@@ -74,6 +78,7 @@ export async function run(o: Run) {
           }
         : o,
     );
+    status=result.status;
     channel?.finish(result.status, result.answer);
     return result;
   } catch (error) {
@@ -82,7 +87,7 @@ export async function run(o: Run) {
       String(error),
     );
     throw error;
-  }
+  }finally{fireHook(o.broker.db,o.broker.id,"Stop",{status:o.signal.aborted?"cancelled":status})}
 }
 async function runInner(o: Run) {
   const { broker, profileId, mode, signal, emit, send } = o;
@@ -172,7 +177,15 @@ async function runInner(o: Run) {
         o.goal?.doneEvidence?.map((c) => ({ ...c, stale: true })) || [],
       runLimits: o.limits,
     },
-    steer: o.steer,
+    userInstructions: o.userInstructions,
+    onCompact: (event, bytes) =>
+      fireHook(broker.db, broker.id, event, { kind: "turn", bytes }),
+    steer: () => {
+      const prompt = o.steer?.();
+      if (prompt)
+        fireHook(broker.db, broker.id, "UserPromptSubmit", { prompt });
+      return prompt;
+    },
     messages: o.context
       ? [
           {

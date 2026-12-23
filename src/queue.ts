@@ -1,4 +1,5 @@
-﻿import { randomUUID } from "node:crypto";
+﻿import { fireHook } from "./extensions/hooks.js";
+import { randomUUID } from "node:crypto";
 import { revision } from "./evidence.js";
 import { criteria, type Evaluation } from "./obligations.js";
 import type { Check, Goal, Outcome } from "./core/index.js";
@@ -95,7 +96,17 @@ export class GoalQueue {
   }
   private persist(item: QueueItem): QueueItem {
     criteria(item);
-    return this.db.append(this.session, "task.queue", item).data;
+    const stored: QueueItem = this.db.append(
+      this.session,
+      "task.queue",
+      item,
+    ).data;
+    if (stored.state === "completed" && stored.receipt)
+      fireHook(this.db, this.session, "TaskCompleted", {
+        taskId: item.id,
+        revision: stored.receipt.evaluation.revision,
+      });
+    return stored;
   }
   add(
     objective: string,

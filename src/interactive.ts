@@ -35,7 +35,22 @@ import {
   type Budget,
 } from "./runner.js";
 import { sandboxStatus, type Permission, safePath } from "./security/index.js";
-import { discover, rules, template } from "./extensions/index.js";
+import {
+  attachHooks,
+  hookCommand,
+  fireHook,
+  inheritHooks,
+  assertPrompt,
+} from "./extensions/hooks.js";
+import { author, skillScript } from "./extensions/manage.js";
+import { workflowCommand } from "./extensions/workflow.js";
+import {
+  discover,
+  rules,
+  template,
+  catalog as extensionCatalog,
+  assignedSkills,
+} from "./extensions/index.js";
 import type { Mcp } from "./mcp/index.js";
 
 interface Options {
@@ -268,6 +283,7 @@ export async function interactive(o: Options) {
     if (scope && answer === "edit") {
       const update = await ui.editor();
       if (update) {
+        assertPrompt(db, s.id, update);
         record("message.user", { content: update });
         show("Уточнение сохранено • /continue");
       }
@@ -276,6 +292,8 @@ export async function interactive(o: Options) {
   }
   const output = new Transcript((t) => c.clean(t), show);
   let broker = new Broker(c, db, s.id, approve, o.permission);
+  let systemPreferences = "";
+  const assigned = new Map<string, string[]>();
   function record(type: string, data: Record<string, unknown>) {
     if (type === "text.delta") return output.push(String(data.text));
     db.append(s.id, type, data, turn);
@@ -359,7 +377,16 @@ export async function interactive(o: Options) {
     }
     await mcp?.close();
     mcp = undefined;
-    if (s.id !== next.id) db.release(s.id);
+    if (s.id !== next.id) {
+      if (!s.readOnly) fireHook(db, s.id, "SessionEnd", { kind: "switch" });
+      db.release(s.id);
+      if (!next.readOnly) {
+        attachHooks(c, db, next.id);
+        fireHook(db, next.id, "SessionStart", { kind: "switch" });
+      }
+    }
+    assigned.clear();
+    systemPreferences = "";
     ui.clearHistory();
     s = next;
     budget = nextBudget;
@@ -628,6 +655,7 @@ export async function interactive(o: Options) {
   ) {
     writer();
     if (!text.trim()) fail("Task required");
+    assertPrompt(db, s.id, text);
     const p = profile();
     if (canRead()) {
       try {
@@ -664,6 +692,7 @@ export async function interactive(o: Options) {
         verifyObjective: o.verifyObjective,
         mode,
         task: text,
+        userInstructions: systemPreferences,
         signal,
         emit: (type, data) =>
           record(
@@ -785,6 +814,8 @@ export async function interactive(o: Options) {
     const [name, arg] = split(line.slice(1).trim());
     const [first, rest] = split(arg);
     const id = s.id;
+    if (!["hooks", "exit"].includes(name) || !line.startsWith("/"))
+      assertPrompt(db, id, line);
     if (!line.startsWith("/") || line.startsWith("//")) {
       if (line.startsWith("@")) {
         const ref = line.slice(1).trim();
@@ -1669,12 +1700,75 @@ export async function interactive(o: Options) {
       case "autostatus":
         show(await knowledgeCommand(name, arg, s, broker, signal));
         break;
+      case "hooks":
+        show(await hookCommand(broker, arg));
+        break;
+      case "workflow": {
+        trusted();
+        if (first === "next" && s.mode !== "build") fail("/build required", 3);
+        const queue = new GoalQueue(db, id, canRead);
+        show(
+          await workflowCommand(broker, arg, queue, (item) =>
+            startQueued(queue, item, signal),
+          ),
+        );
+        break;
+      }
+      case "instructions": {
+        if (!arg) show(systemPreferences || "No preferences for this session");
+        else if (arg === "off") systemPreferences = "";
+        else if (
+          estimate(arg) <= 8192 &&
+          (await approve("System preferences for current profile only\n" + arg))
+        )
+          systemPreferences = c.clean(arg);
+        else fail("Instructions declined or too long");
+        break;
+      }
       case "skills":
       case "commands": {
         trusted();
+        if (!arg || first === "find") {
+          show(extensionCatalog(home, root, name, rest));
+          if (name === "skills" && assigned.size)
+            show({ assigned: Object.fromEntries(assigned) });
+          break;
+        }
+        if (first === "create" || first === "edit") {
+          show(
+            await author(
+              broker,
+              s,
+              name,
+              first,
+              rest,
+              (seed) => ui.editor(seed),
+              signal,
+            ),
+          );
+          break;
+        }
+        if (name === "skills" && first === "run") {
+          show(await skillScript(broker, s, rest, signal));
+          break;
+        }
+        if (name === "skills" && first === "assign") {
+          const [role, names] = split(rest);
+          if (!role || !names) fail("/skills assign ROLE NAME[,NAME] | off");
+          if (names === "off") assigned.delete(role);
+          else {
+            const list = names.split(",");
+            await assignedSkills(home, root, list, approve);
+            assigned.set(role, list);
+          }
+          show(Object.fromEntries(assigned));
+          break;
+        }
         const result = await template(home, root, name, arg, approve);
-        if (result.run) await task(result.text, signal);
-        else show(result.text);
+        if (result.run) {
+          trusted();
+          await task(result.text, signal);
+        } else show(result.text);
         break;
       }
       case "mcp": {
@@ -1735,7 +1829,24 @@ export async function interactive(o: Options) {
         await workers(name, first, rest, signal);
         break;
       default:
-        show("Unknown command • " + suggest(name).join(" "));
+        if (
+          canRead() &&
+          extensionCatalog(home, root, "commands").some(
+            (e) => e.name.split(":")[1] === name,
+          )
+        ) {
+          const t = await template(
+            home,
+            root,
+            "commands",
+            name + " " + arg,
+            approve,
+          );
+          if (t.run) {
+            trusted();
+            await task(t.text, signal);
+          } else show(t.text);
+        } else show("Unknown command • " + suggest(name).join(" "));
     }
   }
 
@@ -1769,6 +1880,13 @@ export async function interactive(o: Options) {
     if (s.mode === "ask" || broker.permission === "custom")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
+    const skills = await assignedSkills(
+      home,
+      root,
+      assigned.get(role) ?? [],
+      approve,
+    );
+    trusted();
     const recipients = profiles.map((id) => ({
       id,
       model: c.profile(id)?.model,
@@ -1778,6 +1896,7 @@ export async function interactive(o: Options) {
       !(await approve(
         fmt({
           recipients,
+          skills,
           mode,
           text,
           root,
@@ -1836,7 +1955,10 @@ export async function interactive(o: Options) {
           c.bindChild(child);
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
+          let workerStatus = "failed";
           try {
+            inheritHooks(db, s.id, store, session.id);
+            fireHook(db, s.id, "SubagentStart", { agent: session.id, role });
             const worker = new Broker(
               child,
               store,
@@ -1869,7 +1991,7 @@ export async function interactive(o: Options) {
               limits,
               budget,
               send: "workspace",
-              context: "",
+              context: skills,
               accounting: {
                 teamId: turn,
                 taskId: turn,
@@ -1877,6 +1999,7 @@ export async function interactive(o: Options) {
               },
               ledger: { db, id: s.id },
             });
+            workerStatus=out.status;
             authorize();
             if (out.code === 0 && out.paths.length)
               tests.set(
@@ -1908,7 +2031,9 @@ export async function interactive(o: Options) {
               },
             });
           } finally {
-            store.close();
+            try{fireHook(db, s.id, "SubagentStop", {
+              agent: session.id,role,status: signal.aborted ? "cancelled" : workerStatus,
+            });}finally{store.close()}
           }
         },
         async choose(previews, drafts) {
@@ -2088,6 +2213,24 @@ export async function interactive(o: Options) {
     const found =
       broker.permission === "custom" && !canRead() ? [] : discover(root);
     if (found.length) show(found);
+    if (!s.readOnly) {
+      attachHooks(c, db, s.id);
+      fireHook(db, s.id, "SessionStart", {
+        kind: o.cmd === "resume" ? "resume" : "new",
+      });
+    }
+    if (canRead())
+      try {
+        const skills = extensionCatalog(home, root, "skills"),
+          commands = extensionCatalog(home, root, "commands");
+        if (skills.length || commands.length)
+          show({
+            skills: skills.map((e) => e.name),
+            commands: commands.map((e) => e.name),
+          });
+      } catch {
+        show("Extension discovery failed • /skills or /commands");
+      }
     if (o.cmd === "resume") await reset(s);
     if (canRead()) show("Сводка Git • /status");
     await ui.run(async (line, signal) => {
@@ -2106,6 +2249,7 @@ export async function interactive(o: Options) {
       }
     });
   } finally {
+    if (!s.readOnly) fireHook(db, s.id, "SessionEnd", { kind: "close" });
     ui.close();
     await mcp?.close();
   }
