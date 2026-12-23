@@ -58,7 +58,7 @@ function verify(packets: Packet[], role: Role, allowed: string | undefined) {
       /\b(?:run_process|start_process|start_pty|test|build|lint|typecheck|write_file|edit_file|team_message|team_consult)\b|\bmcp_/,
     );
   }
-  for (const name of ["read_file", "list_files", "search_text"])
+  for (const name of ["read_file", "list_files", "search_text", "git_show"])
     assert.ok(tools(initial).includes(name), name);
   const results = reply.messages.filter((m) => m.role === "tool");
   function result(id: string) {
@@ -73,22 +73,21 @@ function verify(packets: Packet[], role: Role, allowed: string | undefined) {
   const listing = result("listing");
   const search = result("search");
   assert.ok(listing.ok && search.ok);
-  for (const response of [
-    listing,
-    search,
-    ...(tools(initial).includes("git_show") ? [result("head")] : []),
-  ]) {
+  for (const response of [listing, search, result("head")]) {
     assert.ok(!response.content.includes(paths[other(role)]), response.content);
     assert.doesNotMatch(
       response.content,
       /report\.txt\.bak|rightside|AGENTS\.md/,
     );
   }
+  const head = result("head");
   if (allowed === undefined) {
+    assert.ok(!head.content.includes(paths[role]));
     assert.doesNotMatch(wire, /SCOPE_ALPHA|SCOPE_BRAVO/);
     assert.ok(!listing.content.includes(paths[role]));
     assert.ok(!search.content.includes(paths[role]));
   } else {
+    assert.ok(head.ok && head.content.includes(paths[role]), head.content);
     assert.equal(JSON.parse(own.content).content, allowed);
     assert.ok(listing.content.includes(paths[role]), listing.content);
     assert.ok(search.content.includes(allowed.trim()), search.content);

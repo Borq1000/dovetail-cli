@@ -94,6 +94,8 @@ export interface AgentOptions {
   machineContract?: boolean;
   /** A worker patch must be replayable before becoming a proposal. */
   requireReplay?: boolean;
+  /** Serialize synchronous revision reads behind active sibling effects. */
+  withEvidence?<T>(verify: () => T): Promise<T>;
 }
 export type State =
   | "idle"
@@ -332,6 +334,12 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     return finish(2, "blocked", "Invalid run limits");
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(timeoutMs)]);
   const failures = new Map(Object.entries(goal.failures ?? {}));
+  function serialized<T>(verify: () => T): Promise<T> {
+    return o.withEvidence!(() => {
+      signal.throwIfAborted();
+      return verify();
+    });
+  }
   function assess(): Evaluation {
     if (!o.currentRevision || !o.verificationRoot)
       throw fault(6, "Verification unavailable");
@@ -339,24 +347,34 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     if (!revision) throw fault(6, "Missing verification revision");
     for (const c of goal.doneEvidence)
       if (c.revision !== revision) c.stale = true;
-    const result = evaluate(goal, revision, o.verificationRoot,
-      o.mode === "build" && !goal.queueId && o.machineContract === true);
+    const result = evaluate(
+      goal,
+      revision,
+      o.verificationRoot,
+      o.mode === "build" && !goal.queueId && o.machineContract === true,
+    );
     if (
-      o.requireReplay && o.mode === "build" && paths.size &&
-      !goal.doneEvidence.some(c => !c.stale && c.revision === revision && c.exitCode === 0)
-    ) result.missing.push("Worker changes require a current successful test");
+      o.requireReplay &&
+      o.mode === "build" &&
+      paths.size &&
+      !goal.doneEvidence.some(
+        (c) => !c.stale && c.revision === revision && c.exitCode === 0,
+      )
+    )
+      result.missing.push("Worker changes require a current successful test");
     if (result.artifacts.length && o.currentRevision() !== revision)
       throw fault(6, "Workspace changed during verification");
     return result;
   }
   // Artifact and output criteria cannot be matched to a command name. Use
   // the same verifier as completion, including its workspace revision check.
-  function readyForReview() {
+  async function readyForReview() {
     if (!strict) return !missingChecks(goal).length;
     const passing = () =>
       goal.doneEvidence.some((c) => !c.stale && c.exitCode === 0);
     if (!passing()) return false;
-    const result = assess();
+    const result = o.withEvidence ? await serialized(assess) : assess();
+    signal.throwIfAborted();
     return !result.missing.length && !result.pending.length && passing();
   }
   const observations = new Observations();
@@ -400,29 +418,36 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         !requestedEvidence &&
         !correcting &&
         !regression?.missing &&
-        readyForReview()
+        (await readyForReview())
       )
         messages.push({
           role: "user",
           content:
             "Runtime reminder: final turn. If all requirements have been met, give the final report now. Skip optional inspections. If work remains, identify what is incomplete and why.",
         });
+      // Live instructions already travel as user turns. Keep their durable
+      // goal constraints for restart/verification without duplicating them
+      // in the system prompt. compactTurn preserves user turns.
+      const userTurns = new Set(
+        messages.filter((m) => m.role === "user").map((m) => m.content),
+      );
       const policy = {
         mode: o.mode,
         objective: goal.objective === o.task ? undefined : goal.objective,
-        constraints: goal.constraints,
+        constraints: goal.constraints.filter((text) => !userTurns.has(text)),
         required: goal.acceptanceChecks,
         plan: goal.plan,
       };
-      const pivot = step < maxSteps - 1 && !correcting && !requestedEvidence
-        ? observations.next(o.tools)
-        : undefined;
+      const pivot =
+        step < maxSteps - 1 && !correcting && !requestedEvidence
+          ? observations.next(o.tools)
+          : undefined;
       const offered = pivot?.tools ?? o.tools;
       if (pivot) {
         o.emit("strategy.pivot", {
           stepId,
           repeated: pivot.repeated,
-          alternatives: offered.map(t => t.name),
+          alternatives: offered.map((t) => t.name),
         });
         messages.push({
           role: "user",
@@ -625,7 +650,18 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           for (const check of goal.doneEvidence)
             if (check.revision !== revision) check.stale = true;
         }
-        const result = strict ? assess() : undefined;
+        const result = strict
+          ? o.withEvidence
+            ? await serialized(assess)
+            : assess()
+          : undefined;
+        if (strict && o.withEvidence) {
+          signal.throwIfAborted();
+          if (receive()) {
+            observations.clear();
+            continue;
+          }
+        }
         const missing =
           result?.missing ?? (o.mode === "build" ? missingChecks(goal) : []);
         if (regression?.missing) missing.push(regressionReason);
@@ -700,7 +736,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           }
         }
         if (result.check) {
-          result.check = { ...result.check, command: checkCommand(actualArgs,result.check.command) };
+          result.check = {
+            ...result.check,
+            command: checkCommand(actualArgs, result.check.command),
+          };
           if (!result.ok && result.check.exitCode === 0)
             result.check = {
               ...result.check,
@@ -746,8 +785,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         save();
         signal.throwIfAborted();
         if (seen >= 4)
-          return finish(6, "paused",
-            "Repeated read without new evidence. Supply a new lead or revise the scope before /continue.");
+          return finish(
+            6,
+            "paused",
+            "Repeated read without new evidence. Supply a new lead or revise the scope before /continue.",
+          );
         if (result.denied)
           return finish(3, "blocked", "Permission required: " + call.name);
         if (!result.ok || (result.check && result.check.exitCode !== 0)) {
@@ -762,7 +804,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             .update(key)
             .update(
               strict && !result.check && o.currentRevision
-                ? o.currentRevision()
+                ? o.withEvidence
+                  ? await serialized(o.currentRevision)
+                  : o.currentRevision()
                 : "",
             )
             .digest("hex");
@@ -788,7 +832,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         !reviewRequested &&
         o.mode === "build" &&
         !adapt &&
-        readyForReview()
+        (await readyForReview())
       ) {
         reviewRequested = true;
         change(
@@ -820,7 +864,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         });
     }
     if (strict) {
-      const assessment = assess();
+      const assessment = o.withEvidence ? await serialized(assess) : assess();
       if (regression?.missing) assessment.missing.push(regressionReason);
       const pending = [...assessment.missing, ...assessment.pending];
       return finish(

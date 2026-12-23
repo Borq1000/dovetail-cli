@@ -51,6 +51,16 @@ test("F012 only narrower read-only recipients in the same profile can be offered
     tools: ["team_consult", "read_file"],
   };
   const child = { ...lead, name: "child", tools: ["read_file", "search_text"] };
+  for (const readPaths of [[], ["docs"]]) {
+    assert.deepEqual(
+      consultants([child], [{ ...lead, readPaths }], "demo"),
+      [],
+    );
+    assert.deepEqual(
+      consultants([{ ...child, readPaths }], [lead], "demo"),
+      [],
+    );
+  }
   const roster: Specialist[] = [
     lead,
     child,

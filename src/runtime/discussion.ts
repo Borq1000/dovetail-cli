@@ -10,6 +10,7 @@ type Receipt = {
   profile: string;
   role: string;
   specialist?: string;
+  registryRevision?: number;
   recipient: string;
   taskId: string;
   teamId: string;
@@ -47,6 +48,7 @@ export function bindDiscussion(
   task: { objective: string; teamId: string; taskId: string },
   spec?: Specialist,
   previous?: Discussion,
+  registryRevision?: number,
 ) {
   const { id, attempt, profile, role } = member;
   const record: Receipt = {
@@ -56,12 +58,17 @@ export function bindDiscussion(
     profile,
     role,
     specialist: spec?.name,
+    registryRevision,
     origin: previous?.origin ?? attempt,
     recipient: recipient(c, profile, role, spec),
   };
+  if (spec && registryRevision === undefined)
+    throw Error("Missing roster revision");
   if (
     previous &&
-    (record.id !== previous.id || record.recipient !== previous.recipient)
+    (record.id !== previous.id ||
+      record.recipient !== previous.recipient ||
+      record.registryRevision !== previous.registryRevision)
   )
     throw Error("Agent recipient changed");
   db.append(session, "runtime.discussion", record, attempt);
@@ -75,7 +82,10 @@ export function validateDiscussion(
   const spec = receipt.specialist
     ? registry.get(receipt.specialist)
     : undefined;
-  if (receipt.recipient !== recipient(c, receipt.profile, receipt.role, spec))
+  if (
+    (spec && receipt.registryRevision !== registry.revision()) ||
+    receipt.recipient !== recipient(c, receipt.profile, receipt.role, spec)
+  )
     throw Error(
       "Agent policy, model or account changed. Start another assignment.",
     );

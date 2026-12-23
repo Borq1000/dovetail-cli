@@ -36,12 +36,25 @@ const mandatory = {
     "G01/G09 workers honor revocation",
   ],
   G02: [
+    "F048 CLI restricts independent reviewer snapshots",
+    "F048 each restricted worker",
+    "F048 bounded read scopes",
+    "F048 revocation during dispatch",
     "N02 custom policy keeps",
     "G02 custom denies indirect",
     "G02 same disposable Docker fixture",
     "G02 an ask read",
   ],
   G03: [
+    "G03 an edited incidental artifact",
+    "G03 plan honors specialist criteria",
+    "G03 review honors specialist criteria",
+    "G03 ask honors specialist criteria",
+    "G03 witnesses and artifacts",
+    "G03 / I06 replay rechecks",
+    "strategy success follows live queue receipts",
+    "task queue priority, FIFO ties",
+    "Live harness contract only",
     "G03 unrelated smoke never creates",
     "G03 unconnected smoke output",
     "G03 compound product goal stays pending",
@@ -49,6 +62,7 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "N06 mail superseding an approved worker",
     "G04 account rotation fences",
     "N11 journal write failure",
     "G04 durable mailbox survives",
@@ -82,6 +96,9 @@ const mandatory = {
     "G08 partial provider totals",
   ],
   G09: [
+    "N07 provider process dies, retain the successful patch",
+    "N07 provider process dies, retain the successful review",
+    "I06 two real writers",
     "G09 candidate failures",
     "G01/G09 workers honor revocation",
     "G09 A22/A18 blocked host tests",
@@ -107,6 +124,11 @@ const mandatory = {
 };
 const suites = [
   "access",
+  "core",
+  "metrics",
+  "queue",
+  "registry-v2",
+  "integration-criteria",
   "activity",
   "browser-profile",
   "continuity-policy",
@@ -137,6 +159,10 @@ const suites = [
   .concat(
     [
       "identity",
+      "live",
+      "scoped-worker",
+      "merge-recovery",
+      "integration-v2",
       "agent-open",
       "cost-qa",
       "hierarchy",
@@ -227,6 +253,36 @@ try {
     error: String(error).slice(0, 480),
   });
   report.gates.G04.push("ConPTY");
+}
+report.mail = {};
+for (const variant of ["default", "both", "supersede"]) {
+  try {
+    const stdout = execFileSync(
+      "python",
+      [
+        "-X",
+        "utf8",
+        "test/mail_conpty.py",
+        ...(variant === "default" ? [] : ["--" + variant]),
+      ],
+      { timeout: 180000, windowsHide: true, encoding: "utf8" },
+    );
+    const result = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+    assert.equal(result.recovered, true);
+    assert.equal(result.decisions, variant === "default" ? 7 : 8);
+    assert.equal(result.calls.length, variant === "default" ? 1 : 2);
+    assert.equal(
+      result.receipts.filter((r) => r === "accepted").length,
+      variant === "supersede" ? 2 : 1,
+    );
+    report.mail[variant] = result;
+  } catch (error) {
+    report.failures.push({
+      name: "N06 " + variant,
+      error: String(error).slice(0, 480),
+    });
+    report.gates.G04.push("N06 " + variant);
+  }
 }
 report.elapsedMs = Date.now() - before;
 report.passed = report.tests.length;

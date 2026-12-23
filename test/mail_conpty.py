@@ -18,7 +18,7 @@ repo = Path(__file__).resolve().parents[1]
 node = repo / "node_modules/node/bin/node.exe"
 cli = repo / "dist/src/cli.js"
 names = ("alpha", "bravo", "charlie")
-marker = "STEER_CHARLIE_901"
+marker = "Do not read source.txt STEER_CHARLIE_901"
 new_instruction = "STEER_BRAVO_902"
 tool = "mcp_lab__observe"
 release = {name: threading.Event() for name in names}
@@ -78,6 +78,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.close_connection = True
             dropped.set()
             return
+        elif name == "charlie" and len(sent[name]) == 3:
+            # Exercise a separate, permitted observation after recovery. Do
+            # not rely on an extra turn asking for an irrelevant failing test.
+            message = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "request_recovery", "type": "function", "function": {
+                    "name": "read_file", "arguments": '{"path":"recovery.txt"}'}}]}
         else:
             message = {"role": "assistant", "content": "DONE_" + name}
         self.reply({"choices": [{"index": 0, "message": message,
@@ -88,6 +94,7 @@ class Fixture(BaseHTTPRequestHandler):
 def seed(root, home, env, port):
     subprocess.run(["git", "init", "--template=", "-q"], cwd=root, env=env, check=True)
     (root / "source.txt").write_text("STALE_READ", encoding="utf-8")
+    (root / "recovery.txt").write_text("POST_RESTART_OBSERVATION", encoding="utf-8")
     (home / "mcp.json").write_text(json.dumps({"version": 1, "servers": {"lab": {
         "url": f"http://127.0.0.1:{port}/mcp", "agents": ["alpha", "bravo"]}}}), encoding="utf-8")
     setup = r"""
@@ -217,14 +224,18 @@ def check(home, board, recovered, both, supersede):
         assert "Result withheld by user" in str(sent["bravo"])
     assert "STALE_READ" not in str(sent)
     assert marker not in str(sent["alpha"] + sent["bravo"] + calls)
-    assert len(sent["charlie"]) == (4 if recovered else 2)
+    assert len(sent["charlie"]) == (4 if recovered else 2), len(sent["charlie"])
+    assert "POST_RESTART_OBSERVATION" not in str(sent["alpha"] + sent["bravo"] + sent["charlie"][:3])
+    if recovered:
+        observed = [m for m in sent["charlie"][3]["messages"] if m.get("tool_call_id") == "request_recovery"]
+        assert len(observed) == 1 and "POST_RESTART_OBSERVATION" in observed[0]["content"], observed
     # Chat Completions replays prior messages for the follow-up step too.
     for i, packet in enumerate(sent["charlie"]):
         copies = [m["role"] for m in packet["messages"] if marker in str(m)]
         assert copies == (["user"] if i else []), copies
     print(json.dumps({"requests": {name: len(data) for name, data in sent.items()},
                       "decisions": len(decisions), "calls": calls,
-                      "receipts": expected, "recovered": recovered}))
+                      "receipts": [r["state"] for r in receipts], "recovered": recovered}))
 
 
 def exercise(temp, port, both, supersede):

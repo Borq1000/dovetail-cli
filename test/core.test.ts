@@ -617,6 +617,12 @@ test("peer observations cannot amend a goal or impersonate durable user turns", 
   assert.doesNotMatch(JSON.stringify(messages), /UNTRUSTED_304/);
   assert.doesNotMatch(JSON.stringify(result.goal.constraints), /UNTRUSTED_304/);
   assert.ok(result.goal.constraints.includes("only read files"));
+  assert.deepEqual(
+    requests[0].messages
+      .filter((m) => m.content.includes("only read files"))
+      .map((m) => m.role),
+    ["user"],
+  );
 });
 
 test("F236 repeated searches pivot to an alternative observation, then restore the original tools", async () => {
@@ -767,3 +773,51 @@ for (const mode of ["plan", "review", "ask"] as const) {
     },
   );
 }
+
+test("N06 verify only after sibling review, respect cancellation and genuine unknown effects", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-verify-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "ok.txt"), "valid");
+  for (const action of ["confirm", "lost", "stop"]) {
+    const abort = new AbortController();
+    let release!: () => void;
+    let entered!: () => void;
+    const queued = new Promise<void>((r) => {
+      entered = r;
+    });
+    const wait = new Promise<void>((r) => {
+      release = r;
+    });
+    let checked = false;
+    const result = setup([ready], {
+      task: "Create ok.txt containing the exact text valid",
+      signal: abort.signal,
+      tools: [],
+      verificationRoot: () => root,
+      currentRevision() {
+        checked = true;
+        if (action === "lost") throw Error("An effect is unknown");
+        return "v1";
+      },
+      async withEvidence<T>(verify: () => T) {
+        entered();
+        await wait;
+        return verify();
+      },
+    }).run();
+    await Promise.race([
+      queued,
+      result.then(() => assert.fail("returned before sibling review")),
+    ]);
+    assert.equal(checked, false);
+    if (action === "stop") abort.abort();
+    release();
+    const out = await result;
+    assert.equal(checked, action !== "stop");
+    if (action === "lost") {
+      assert.notEqual(out.code, 0);
+      assert.match(out.next, /effect is unknown/);
+    } else
+      assert.equal(out.status, action === "stop" ? "cancelled" : "completed");
+  }
+});

@@ -33,6 +33,7 @@ export type Run = {
 
   channel?: import("./runtime/team.js").Channel;
   verifyScope?: () => void;
+  withEvidence?<T>(verify: () => T): Promise<T>;
   broker: Broker;
   profile?: Profile;
   profileId: string;
@@ -231,6 +232,7 @@ async function runInner(o: Run) {
     outputSchema: o.outputSchema,
     mode,
     requireReplay: !!o.ledger,
+    withEvidence: o.withEvidence,
     machineContract: o.machineContract,
     ...(o.verifyObjective ? { verifyObjective: true } : {}),
     maxInputBytes: p ? windowOf(p) - outputOf(p) - 512 : undefined,

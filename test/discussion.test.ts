@@ -99,6 +99,8 @@ test("F030 a reassignment, role edit and session transfer fence earlier discussi
       channel.member,
       { teamId: "b", taskId: id, objective },
       registry.get(role),
+      undefined,
+      registry.revision(),
     );
     channel.event("tool.result", {
       content: "peer transcript",
@@ -116,6 +118,15 @@ test("F030 a reassignment, role edit and session transfer fence earlier discussi
     'edit reviewer2 {"instructions":"Changed authority"}',
     auth,
   );
+  assert.throws(open, /changed/);
+  await registry.command('edit reviewer2 {"instructions":"Read parser"}', auth);
+  assert.throws(open, /changed/);
+  await registry.command('edit reviewer2 {"readPaths":["docs"]}', auth);
+  start("reviewer2", "scoped");
+  assert.match(open().context, /scoped answer/);
+  await registry.command('edit reviewer2 {"readPaths":[]}', auth);
+  assert.throws(open, /changed/);
+  await registry.command('edit reviewer2 {"readPaths":["docs"]}', auth);
   assert.throws(open, /changed/);
   start("reviewer", "new");
   assert.match(open().context, /new answer/);

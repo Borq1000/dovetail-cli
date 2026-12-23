@@ -2673,7 +2673,7 @@ export async function interactive(o: Options) {
     if (!text) fail("Worker task required");
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
-    const revisionAtStart = jobs ? registry.revision() : undefined;
+    const revisionAtStart = jobs ? registry.revision() : thread?.registryRevision;
     const specs = jobs?.map((j) => branch?.spec ?? specialist(j.agent));
     const supervisors = branch?.supervisors ?? [];
     const parentId = supervisors.at(-1)?.channel.member.id;
@@ -3091,7 +3091,7 @@ export async function interactive(o: Options) {
               detail?.task ?? text,
               signal,
               parentId,
-              spec ? hash(JSON.stringify(spec)) : undefined,
+              spec ? hash(JSON.stringify([spec, revisionAtStart])) : undefined,
             );
             const attribution = {
               teamId: detail?.job.board ?? thread?.teamId ?? turn,
@@ -3123,6 +3123,7 @@ export async function interactive(o: Options) {
                   },
                   spec,
                   thread,
+                  revisionAtStart,
                 );
             } catch (error) {
               channel.finish("failed", "Session binding failed");
@@ -3130,6 +3131,12 @@ export async function interactive(o: Options) {
             }
             const out = await run({
               broker: worker,
+              // The parent journal can legitimately contain a sibling MCP
+              // operation until its result has been reviewed. Do not waive
+              // assertResolved. Take the snapshot after that review instead.
+              withEvidence: async (verify) => db.outstanding().length
+                ? exclusive(async () => verify())
+                : verify(),
               verifyScope: () => {
                 if (hierarchical) authorize();
                 else verifyWorker();

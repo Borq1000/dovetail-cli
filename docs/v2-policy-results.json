@@ -46,14 +46,14 @@
     "src/security/index.ts prerequisites и authorize, src/broker.ts Broker.registry",
     "test/security.test.ts, test/access.test.ts G02, матрица Broker",
     "Deny чтения перекрыл разрешённые запись, процесс и расширение до доступа. Docker-тест прошёл после возврата чтения",
-    "Шесть классов эффектов. CLI запрещает workers и подключение MCP в custom, нет отдельных правил для каждого метода"
+    "В custom шесть классов эффектов. Для специалистов доски отдельно разрешены readPaths в plan и review. Подключение MCP и workers из custom запрещено"
   ],
   "F048": [
     "Частично",
-    "src/security/path.ts safePath, src/tools/index.ts FileTools.read и confirmReads, src/broker.ts executeChecked",
-    "test/access.test.ts G02 и G10, test/policy.e2e.ts A09, матрица Broker",
-    "Чтение marker прошло в обеих ролях. Проверены запрет косвенного чтения и отбрасывание скрытых диапазонов",
-    "Нет пользовательского набора правил чтения по конкретному агенту и пути с отдельным отзывом"
+    "src/security/path.ts safePath, src/parallel/index.ts readScopes, src/runtime/registry.ts checkAgent, src/interactive.ts workers, src/runtime/discussion.ts validateDiscussion",
+    "test/scoped-worker.e2e.ts, test/parallel.test.ts, test/registry-v2.test.ts, test/discussion.test.ts, test/access.test.ts",
+    "Раздельные Git и чтение по путям для двух исполнителей. Проверены поиск, HEAD, память, обновление файла, смена правил и повтор с пустым снимком. При возврате прежних прав переписка не открылась",
+    "Ограниченные пути только у plan и review на доске и в их обсуждениях. Предварительный анализ всего проекта выполняет координатор. Нет ограничения автора по чтению отдельных путей"
   ],
   "F049": [
     "Частично",
@@ -128,9 +128,9 @@
   "F059": [
     "Частично",
     "src/security/http.ts httpGet, src/security/search.ts searchRequest и parseSearch, src/broker.ts executeChecked",
-    "test/security.test.ts, test/job-tools.test.ts F178, test/policy.e2e.ts A03",
-    "Отклонены локальные и служебные адреса, данные доступа в URL и файловые схемы. Контракт поиска исключил недопустимые ссылки",
-    "Правила HTTP не изолируют произвольный stdio и хост. Реальные публичные GET и SearXNG в этом прогоне пропущены"
+    "test/security.test.ts, test/job-tools.test.ts F178 F179, test/policy.e2e.ts A03",
+    "Отклонены локальные и служебные адреса, данные доступа в URL и файловые схемы. Контракт поиска исключил недопустимые ссылки. Публичный GET example.com в Windows прошёл",
+    "Правила HTTP не изолируют произвольный stdio и хост. Отдельный живой SearXNG не подключён"
   ],
   "F060": [
     "Частично",
