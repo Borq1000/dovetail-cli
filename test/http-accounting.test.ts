@@ -64,7 +64,20 @@ test("F264 F266 catalogue, probe and retry have distinct observations, not dupli
   for (let i = 0; i < 2; ++i)
     assert.equal((await adapter.listModels(signal, observe))[0].id, "fixture");
   await meteredProbe(db, id, "test", p, signal);
-  const charge = db.reserve(id, "test", { input: 100, output: 100 }, p.tariff);
+  const owner = {
+    goalId: "goal-257",
+    strategyRun: "run-259",
+    taskId: "board-left",
+    teamId: "board",
+  };
+  const charge = db.reserve(
+    id,
+    "test",
+    { input: 100, output: 100 },
+    p.tariff,
+    undefined,
+    owner,
+  );
   const response = await request(
     p,
     "/chat/completions",
@@ -76,7 +89,16 @@ test("F264 F266 catalogue, probe and retry have distinct observations, not dupli
     observeHttp(db, id, "generation", p.model, charge),
   );
   await response.json();
-  db.settle(charge, { input: 25, output: 10 }, { retries: 1, completed: true });
+  db.settle(
+    charge,
+    { input: 25, output: 10 },
+    {
+      retries: 1,
+      completed: true,
+      goalId: null,
+      strategyRun: "wrong-run",
+    },
+  );
   await assert.rejects(
     request(
       p,
@@ -113,6 +135,10 @@ test("F264 F266 catalogue, probe and retry have distinct observations, not dupli
     [3, 4, 1, 1, 1, 2, 1],
   );
   const [get, probe, refusal, retry, withheld] = stats.latest;
+  for (const field of ["goalId", "strategyRun", "taskId", "teamId"] as const) {
+    for (const row of [refusal, retry]) assert.equal(row[field], owner[field]);
+    for (const row of [get, probe, withheld]) assert.equal(row[field], null);
+  }
   assert.equal(get.state, "headers");
   assert.equal(probe.costMicros, 45);
   assert.equal(refusal.status, 429);

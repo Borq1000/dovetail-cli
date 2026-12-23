@@ -703,6 +703,10 @@ export class Store {
     return this.db
       .prepare(`SELECT id,finished,cost,reserved,currency,
         json_extract(meta,'$.completed') AS completed,
+        json_extract(meta,'$.goalId') AS goalId,
+        json_extract(meta,'$.strategyRun') AS strategyRun,
+        json_extract(meta,'$.taskId') AS taskId,
+        json_extract(meta,'$.teamId') AS teamId,
         json_extract(meta,'$.agentId') AS agentId,
         json_extract(meta,'$.attemptId') AS attemptId,
         json_extract(meta,'$.role') AS role

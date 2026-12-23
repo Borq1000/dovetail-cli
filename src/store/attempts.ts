@@ -82,6 +82,10 @@ export function httpStats(db: Store, id: string) {
     return {
       ...a,
       state,
+      goalId: row?.goalId ?? null,
+      strategyRun: row?.strategyRun ?? null,
+      taskId: row?.taskId ?? null,
+      teamId: row?.teamId ?? null,
       agentId: row?.agentId ?? null,
       attemptId: row?.attemptId ?? null,
       role: row?.role ?? null,
