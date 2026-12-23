@@ -17,7 +17,7 @@ import { Config } from "../src/config.js";
 import { GoalQueue } from "../src/queue.js";
 import { Store } from "../src/store/index.js";
 
-for (const scenario of ["failure", "alternating", "fresh"]) {
+for (const scenario of ["failure", "alternating", "fresh", "pause", "stop"]) {
   test("F235 F236 CLI crash and resume during " + scenario, async (t) => {
     const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-stall-")));
     const root = join(tmp, "repo"),
@@ -105,12 +105,14 @@ for (const scenario of ["failure", "alternating", "fresh"]) {
       import {Store} from "${new URL("../src/store/index.js", import.meta.url).href}";
       import assert from "node:assert/strict";
       const append=Store.prototype.append;
+      const controller=new AbortController();
       let seen=0;
       Store.prototype.append=function(...args){
         const result=append.apply(this,args);
         if(args[1]==="tool.result") seen++;
-        if(args[1]==="goal.updated" && seen && seen===Number(process.env.DT_AFTER) &&
-          (!process.env.DT_FAILED || Object.values(args[2].failures||{}).includes(2))) process.exit(93);
+        if(args[1]==="goal.updated" && seen && seen===Number(process.env.DT_AFTER)) process.exit(93);
+        if(args[1]==="state.changed" && args[2].state==="generating" && process.env.DT_INTERRUPT)
+          controller.abort(process.env.DT_INTERRUPT);
         return result;
       };
       for(const s of [process.stdin,process.stdout]) Object.defineProperty(s,"isTTY",{value:true});
@@ -118,17 +120,19 @@ for (const scenario of ["failure", "alternating", "fresh"]) {
       Terminal.prototype.run=async function(dispatch){
         const [cmd,...answers]=JSON.parse(process.env.DT_INPUT);
         this.ask=async label=>{assert(answers.length,"Unexpected prompt "+label);return answers.shift()};
-        await dispatch(cmd,new AbortController().signal);
+        await dispatch(cmd,controller.signal);
         assert.equal(answers.length,0);
       };
     `,
     );
     const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
-    async function launch(id?: string, after = 0) {
+    async function launch(id?: string, after = 0, interrupt = "") {
       const answers = id
         ? [
-            "/continue",
-            "workspace",
+            interrupt ? "/goal resume" : "/continue",
+            ...(scenario === "stop" && !after && !interrupt
+              ? []
+              : ["workspace"]),
             ...(scenario === "fresh" && !after ? ["workspace"] : []),
           ]
         : [
@@ -166,7 +170,7 @@ for (const scenario of ["failure", "alternating", "fresh"]) {
               DOVETAIL_HOME: home,
               DT_INPUT: JSON.stringify(answers),
               DT_AFTER: String(after),
-              DT_FAILED: failure ? "yes" : "",
+              DT_INTERRUPT: interrupt,
             },
           },
         );
@@ -202,15 +206,35 @@ for (const scenario of ["failure", "alternating", "fresh"]) {
       assert.match(await launch(id), /Repeated failure/);
       assert.equal(packets.length, 3);
       assert.deepEqual(Object.values(inspect().goal!.failures!), [3]);
+      assert(
+        packets[2].messages.some((m) => m.content?.includes("Change approach")),
+      );
     } else {
       await launch(id, 1);
       assert.equal(packets.length, 5);
+      if (scenario === "pause" || scenario === "stop") {
+        await launch(id, 0, scenario);
+        const interrupted = inspect();
+        assert.equal(packets.length, 5);
+        assert.equal(interrupted.item.id, item.id);
+        assert.equal(
+          interrupted.item.state,
+          scenario === "pause" ? "paused" : "cancelled",
+        );
+        if (scenario === "stop") {
+          assert.match(await launch(id), /already closed/);
+          assert.equal(packets.length, 5);
+          assert.equal(inspect().item.state, "cancelled");
+          return;
+        }
+        assert.equal(interrupted.goal?.readProgress?.pivot, "read_file");
+      }
       if (scenario === "fresh") writeFileSync(join(root, "new.txt"), "NEW");
       const out = await launch(id);
       const diagnostics = inspect().events.filter(
         (e) => e.type === "strategy.pivot",
       );
-      assert.equal(diagnostics.length, 1, out);
+      assert.equal(diagnostics.length, scenario === "pause" ? 2 : 1, out);
       assert.equal(diagnostics[0].data.repeated, "read_file");
       assert.ok(
         packets[5].messages.some((m) => m.content?.includes("Diagnostic turn")),

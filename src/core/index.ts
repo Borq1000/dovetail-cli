@@ -1,5 +1,9 @@
 import { RequestClock } from "../providers/timing.js";
-import { Observations, type ReadProgress } from "./observations.js";
+import {
+  Observations,
+  orderedArguments,
+  type ReadProgress,
+} from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
 import { evaluate, type Evaluation } from "../obligations.js";
@@ -413,6 +417,12 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     const validate = registry(o.tools);
     save();
     user(o.task);
+    if ([...failures.values()].some((count) => count >= 2))
+      messages.push({
+        role: "user",
+        content:
+          "A previous approach failed repeatedly. Change approach unless the cause has been resolved. Repeating the same failure will pause the task.",
+      });
     while (step < maxSteps) {
       signal.throwIfAborted();
       if (receive()) observations.clear();
@@ -457,12 +467,12 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         required: goal.acceptanceChecks,
         plan: goal.plan,
       };
-      const pivot =
-        step < maxSteps - 1 && !correcting && !requestedEvidence
-          ? observations.next(o.tools)
-          : undefined;
+      const pivot = observations.next(
+        o.tools,
+        step < maxSteps - 1 && !correcting && !requestedEvidence,
+      );
       const offered = pivot?.tools ?? o.tools;
-      if (pivot) {
+      if (pivot && !correcting) {
         o.emit("strategy.pivot", {
           stepId,
           repeated: pivot.repeated,
@@ -663,6 +673,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         o.emit("message.assistant", { content });
       }
       if (!calls.length) {
+        observations.completeDiagnostic();
         change("verifying", "Check goal evidence");
         if (receive()) {
           observations.clear();
@@ -799,6 +810,41 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             content: clipped,
           }),
         });
+        // The first goal snapshot after a failed result must carry its count.
+        // A restart may occur immediately after that journal entry commits.
+        let count = 0;
+        if (
+          !result.denied &&
+          (!result.ok || (result.check && result.check.exitCode !== 0))
+        ) {
+          let revision = "";
+          if (strict && !result.check && o.currentRevision) {
+            signal.throwIfAborted();
+            revision = o.withEvidence
+              ? await serialized(o.currentRevision)
+              : o.currentRevision();
+          }
+          const key = result.check
+            ? JSON.stringify([
+                result.check.command,
+                result.check.exitCode,
+                result.check.revision,
+              ])
+            : JSON.stringify([
+                call.name,
+                orderedArguments(actualArgs),
+                clipped.slice(0, 1024),
+              ]);
+          const fingerprint = createHash("sha256")
+            .update(key)
+            .update(revision)
+            .digest("hex");
+          count = (failures.get(fingerprint) ?? 0) + 1;
+          failures.set(fingerprint, count);
+          if (failures.size > 100)
+            failures.delete(failures.keys().next().value!);
+          goal.failures = Object.fromEntries(failures);
+        }
         save();
         signal.throwIfAborted();
         if (seen === "pause")
@@ -809,40 +855,15 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           );
         if (result.denied)
           return finish(3, "blocked", "Permission required: " + call.name);
-        if (!result.ok || (result.check && result.check.exitCode !== 0)) {
-          const key = result.check
-            ? JSON.stringify([
-                result.check.command,
-                result.check.exitCode,
-                result.check.revision,
-              ])
-            : JSON.stringify([call.name, actualArgs, clipped.slice(0, 1024)]);
-          const fingerprint = createHash("sha256")
-            .update(key)
-            .update(
-              strict && !result.check && o.currentRevision
-                ? o.withEvidence
-                  ? await serialized(o.currentRevision)
-                  : o.currentRevision()
-                : "",
-            )
-            .digest("hex");
-          const count = (failures.get(fingerprint) ?? 0) + 1;
-          failures.set(fingerprint, count);
-          if (failures.size > 100)
-            failures.delete(failures.keys().next().value!);
-          goal.failures = Object.fromEntries(failures);
-          save();
-          if (count >= 3)
-            return finish(
-              6,
-              "paused",
-              "Repeated failure: " +
-                (result.check?.command ?? call.name) +
-                ". Change approach.",
-            );
-          adapt ||= count === 2;
-        }
+        if (count >= 3)
+          return finish(
+            6,
+            "paused",
+            "Repeated failure: " +
+              (result.check?.command ?? call.name) +
+              ". Change approach.",
+          );
+        adapt ||= count === 2;
       }
       if (
         o.verifyObjective &&

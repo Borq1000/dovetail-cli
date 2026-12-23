@@ -23,6 +23,15 @@ export interface ReadProgress {
   pivot?: string;
 }
 
+// Named arguments have no order. Keep array values (such as argv) intact.
+export function orderedArguments(args: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.keys(args)
+      .sort()
+      .map((key) => [key, args[key]]),
+  );
+}
+
 // Keep only bounded fingerprints. No file contents or arguments are logged.
 // A repeated result on a different path is independent evidence.
 export class Observations {
@@ -53,36 +62,47 @@ export class Observations {
       };
   }
   clear() {
-    this.diagnosing = false;
+    this.completeDiagnostic();
     this.frequency.clear();
+  }
+  completeDiagnostic() {
+    this.diagnosing = false;
     this.pivot = undefined;
   }
-  observe(tool: string, args: unknown, output: string) {
+  observe(tool: string, args: Record<string, unknown>, output: string) {
     if (!sources.has(tool)) {
       this.clear();
       return "fresh";
     }
     const key = createHash("sha256")
-      .update(JSON.stringify([tool, args]))
+      .update(JSON.stringify([tool, orderedArguments(args)]))
       .update(output)
       .digest("hex");
-    const exhausted = this.diagnosing && (this.frequency.get(key) ?? 0) >= 2;
-    if (this.diagnosing && !this.frequency.has(key)) this.frequency.clear();
-    this.diagnosing = false;
     const count = (this.frequency.get(key) ?? 0) + 1;
+    const exhausted = this.diagnosing && count >= 3;
+    if (this.diagnosing) {
+      if (count === 1) this.frequency.clear();
+      this.completeDiagnostic();
+    }
     this.frequency.set(key, count);
     if (this.frequency.size > 16)
       this.frequency.delete(this.frequency.keys().next().value!);
-    this.pivot = count === 3 && !exhausted ? tool : undefined;
     // A -> B -> A -> B -> A must not get a fresh diagnostic budget
     // just because the next round starts with B.
-    if (exhausted || count >= 4) return "pause";
+    if (exhausted || count >= 4) {
+      this.completeDiagnostic();
+      return "pause";
+    }
+    // A further repeated call in the same batch does not resolve a pending pivot.
+    if (count === 3) this.pivot ??= tool;
+    if (count === 1) this.pivot = undefined;
     return count >= 2 ? "repeat" : "fresh";
   }
-  next(available: Tool[]) {
+  next(available: Tool[], allowNew: boolean) {
+    // Offering a diagnostic is not evidence. Preserve it through cancellation,
+    // transport failure and schema correction until a valid answer or result.
     const repeated = this.pivot;
-    this.pivot = undefined;
-    if (!repeated) return;
+    if (!repeated || (!allowNew && !this.diagnosing)) return;
     const tools = available.filter(
       (t) => sources.has(t.name) && t.name !== repeated,
     );

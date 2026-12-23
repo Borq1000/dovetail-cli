@@ -661,6 +661,108 @@ test("F236 repeated searches pivot to an alternative observation, then restore t
   );
 });
 
+test("F235 cancellation retains completed failed checks and stops the rest of the batch", async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const cancelled = await setup(
+    [[call("a"), call("b"), call("c"), done]],
+    {
+      signal: controller.signal,
+      async execute(c) {
+        calls.push(c.id);
+        if (c.id === "b") controller.abort();
+        return checked(1);
+      },
+    },
+  ).run();
+  assert.equal(cancelled.status, "cancelled");
+  assert.deepEqual(calls, ["a", "b"]);
+  assert.deepEqual(Object.values(cancelled.goal.failures!), [2]);
+  const resumed = await setup([[call("d"), done]], {
+    goal: cancelled.goal,
+    execute: async () => checked(1),
+  }).run();
+  assert.equal(resumed.status, "paused");
+  assert.match(resumed.next, /Repeated failure/);
+});
+
+test("F236 another repeated read in the same batch cannot cancel a pending pivot", async () => {
+  const runner = setup(
+    [
+      [call("a", "references"), call("b", "symbols"), done],
+      [call("c", "references"), done],
+      [call("d", "references"), call("e", "symbols"), done],
+      [call("f", "symbols"), done],
+    ],
+    {
+      mode: "plan",
+      tools: ["references", "symbols", "edit"].map((name) => ({
+        ...demoTool,
+        name,
+      })),
+      execute: async () => ({ ok: true, content: "same" }),
+    },
+  );
+  const result = await runner.run();
+  assert.equal(result.status, "paused");
+  assert.match(result.next, /Repeated read/);
+  assert.deepEqual(
+    runner.requests[3].tools?.map((t) => t.name),
+    ["symbols"],
+  );
+});
+
+test("F236 a rejected diagnostic call cannot restore the original tools during correction", async () => {
+  const runner = setup(
+    [
+      ...[1, 2, 3].map((n) => [call(String(n), "references"), done]),
+      [call("bad", "symbols", { unexpected: true }), done],
+      [call("retry", "edit"), done],
+    ],
+    {
+      mode: "plan",
+      tools: ["references", "symbols", "edit"].map((name) => ({
+        ...demoTool,
+        name,
+      })),
+      execute: async () => ({ ok: true, content: "same" }),
+    },
+  );
+  const outcome = await runner.run();
+  assert.equal(outcome.code, 5);
+  assert.match(outcome.next, /not offered/);
+  assert.deepEqual(
+    runner.requests[4].tools?.map((t) => t.name),
+    ["symbols"],
+  );
+  assert.equal(outcome.goal.readProgress?.pivot, "references");
+});
+
+test("F235 F236 argument key order cannot disguise repeated reads or failures", async () => {
+  for (const ok of [true, false]) {
+    const runner = setup(
+      [
+        { path: "a", start: 1, end: 5 },
+        { start: 1, path: "a", end: 5 },
+        { end: 5, path: "a", start: 1 },
+      ].map((args, i) => [call(String(i), "read_file", args), done]),
+      {
+        mode: "plan",
+        tools: [...fileTools],
+        execute: async () => ({ ok, content: "same" }),
+      },
+    );
+    const result = await runner.run();
+    if (ok) {
+      assert.equal(result.status, "completed");
+      assert.ok(runner.events.some((e) => e.type === "strategy.pivot"));
+    } else {
+      assert.equal(result.status, "paused");
+      assert.match(result.next, /Repeated failure/);
+    }
+  }
+});
+
 test("F236 new arguments, new content and user corrections reset repeated-read detection", async () => {
   for (const reason of ["args", "content", "user"]) {
     let count = 0,
