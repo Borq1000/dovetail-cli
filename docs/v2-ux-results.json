@@ -63,18 +63,18 @@
     "Нет сверки с кабинетом и автоматической конвертации валют"
   ],
   "F025": [
-    "Частично",
-    "ui.usage, Team.metrics, Dashboard.rows",
-    "test/team-review.test.ts, test/dashboard.test.ts",
-    "Проверены 1000 и 2000 входных токенов на окно 10000. 90% и 80% свободны до учёта ответа. Новый запрос сбрасывает предыдущий показатель",
-    "До получения usage показывается консервативная оценка. Контекст текущей генерации не измерен поминутно"
+    "Полностью",
+    "src/runtime/context-metrics.ts requestContext, src/tui/dashboard.ts, src/runner.ts",
+    "test/context-indicator.test.ts, test/context_conpty.py, test/context-pressure.e2e.ts, docs/context42.md",
+    "В двух параллельных запросах ConPTY сначала ~43% и ~19%, после отчёта 4400/40000 и 18800/92000. Смена запроса не переносит измерение предыдущего.",
+    "Статистика локального сервера. До получения usage оценка по размеру запроса."
   ],
   "F026": [
-    "Частично",
-    "contextLabel выводит разность локального порога compact и размера запроса с подписью B",
-    "test/terminal-extras.test.ts",
-    "Для контрольных 8000 и 1200 получено 6800 B до порога",
-    "Порог эвристический, число байтов не равно гарантированному запасу токенов"
+    "Полностью",
+    "src/runtime/context-metrics.ts requestContext, src/tui/dashboard.ts, src/runner.ts, src/core/context.ts compactTurn",
+    "test/context-indicator.test.ts, test/context_conpty.py, test/context-pressure.e2e.ts, docs/context42.md",
+    "При одинаковом наблюдении 30000 байт сжат только малый профиль. Проверенный запас в ConPTY после сжатия 11722 и 23957 байт соответственно.",
+    "Запас до локального порога описывает отправленный запрос. Следующий вызов может не поместиться."
   ],
   "F027": [
     "Частично",
