@@ -54,7 +54,7 @@ export class FileTools {
   read(name: string, args: Args): string {
     check(name, args, "read");
     if (name.startsWith("git_")) return cap(git(this.root, name, args));
-    const path = normalize(this.root, String(args.path ?? "."));
+    const path = normalize(this.root, String(args.path || "."));
     if (name === "read_file") {
       const { text, version } = current(this.root, path);
       if (!version) throw Error("File not found");

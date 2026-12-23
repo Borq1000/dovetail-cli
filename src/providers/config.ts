@@ -82,7 +82,10 @@ export function checkProfile(p: Profile, path = "profile") {
     url.search ||
     url.hash ||
     (url.protocol !== "https:" &&
-      !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))
+      !(
+        url.protocol === "http:" &&
+        ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+      ))
   ) {
     throw new Error(
       path + ".baseURL requires HTTPS or loopback HTTP without credentials",

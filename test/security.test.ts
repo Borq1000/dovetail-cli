@@ -288,3 +288,131 @@ test("Explicit HTTP policy rejects metadata, loopback aliases, credentials, file
     );
   }
 });
+test(
+  "Isolated Linux toolchain runs TypeScript and Go without exposing a writable SDK",
+  {
+    skip:
+      !process.env.DOVETAIL_TEST_PYTHON_IMAGE ||
+      !process.env.DOVETAIL_SANDBOX_RUNTIME,
+  },
+  async (t) => {
+    const { root } = workspace(t);
+    const old = process.env.DOVETAIL_SANDBOX_IMAGE;
+    const sdk = process.env.DOVETAIL_SANDBOX_RUNTIME!;
+    process.env.DOVETAIL_SANDBOX_IMAGE = process.env.DOVETAIL_TEST_PYTHON_IMAGE;
+    try {
+      writeFileSync(
+        join(root, "go.mod"),
+        "module example.test/eval\n\ngo 1.21\n",
+      );
+      writeFileSync(
+        join(root, "public_test.go"),
+        'package eval\nimport "testing"\nfunc TestAnswer(t *testing.T){ if 6*7!=42 { t.Fatal("wrong") } }',
+      );
+      writeFileSync(
+        join(root, "public.test.ts"),
+        [
+          "import { test } from 'node:test'",
+          "import { writeFileSync } from 'node:fs'",
+          "import assert from 'node:assert/strict'",
+          "const value: number = 6 * 7",
+          "test('answer',()=>{assert.equal(value,42);assert.throws(()=>writeFileSync('/opt/toolchain/no-write','!'),{code:'EROFS'})})",
+        ].join("\n"),
+      );
+      for (const [executable, ...argv] of [
+        ["node", "--test", "public.test.ts"],
+        ["go", "test", "./..."],
+      ]) {
+        if (executable === "go" && process.env.DOVETAIL_TEST_GO_RUNTIME)
+          process.env.DOVETAIL_SANDBOX_RUNTIME =
+            process.env.DOVETAIL_TEST_GO_RUNTIME;
+        const r = await runProcess(
+          root,
+          { executable, argv },
+          new AbortController().signal,
+          true,
+        );
+        assert.equal(r.code, 0, JSON.stringify(r));
+        assert.match(
+          r.stdout,
+          executable === "node" ? /answer/ : /ok\s+example\.test\/eval/,
+        );
+      }
+    } finally {
+      process.env.DOVETAIL_SANDBOX_RUNTIME = sdk;
+      if (old) process.env.DOVETAIL_SANDBOX_IMAGE = old;
+      else delete process.env.DOVETAIL_SANDBOX_IMAGE;
+    }
+  },
+);
+import { runtimeOptions } from "../src/security/process.js";
+test("Synthetic toolchain rejects project, state, aliases and unrecognized payload", (t) => {
+  const { root, base } = workspace(t);
+  const old = process.env.DOVETAIL_HOME;
+  const runtime = join(base, "sdk");
+  const sdk = (dir: string) => {
+    mkdirSync(join(dir, "bin"), { recursive: true });
+    writeFileSync(join(dir, "bin", "node"), "fixture");
+  };
+  sdk(runtime);
+  sdk(root);
+  const alias = join(base, "alias");
+  symlinkSync(runtime, alias, "junction");
+  try {
+    assert.throws(() => runtimeOptions(root, "."), /Unsafe/);
+    assert.throws(() => runtimeOptions(root, root), /Unsafe/);
+    assert.throws(() => runtimeOptions(root, alias), /Unsafe/);
+    process.env.DOVETAIL_HOME = runtime;
+    assert.throws(() => runtimeOptions(root, runtime), /Unsafe/);
+    process.env.DOVETAIL_HOME = join(base, "state");
+    assert(
+      runtimeOptions(root, runtime).some((opt) =>
+        opt.includes("target=/opt/toolchain,readonly"),
+      ),
+    );
+    writeFileSync(join(runtime, ".env"), "canary");
+    assert.throws(() => runtimeOptions(root, runtime), /Unsafe/);
+  } finally {
+    if (old) process.env.DOVETAIL_HOME = old;
+    else delete process.env.DOVETAIL_HOME;
+  }
+});
+test(
+  "Linux SDK seed refuses mismatched checksum before extraction or execution",
+  {
+    skip: !process.env.DOVETAIL_TEST_PYTHON_IMAGE,
+  },
+  async (t) => {
+    const { root, base } = workspace(t);
+    const runtime = join(base, "sdk");
+    mkdirSync(join(runtime, "go", "bin"), { recursive: true });
+    writeFileSync(join(runtime, "go", "bin", "go"), "fixture");
+    writeFileSync(
+      join(runtime, "go", "gocache.tar.gz"),
+      "not a trusted archive",
+    );
+    const env = {
+      DOVETAIL_SANDBOX_IMAGE: process.env.DOVETAIL_TEST_PYTHON_IMAGE!,
+      DOVETAIL_SANDBOX_RUNTIME: runtime,
+      DOVETAIL_SANDBOX_GOCACHE_SHA256: "0".repeat(64),
+      DOVETAIL_SANDBOX_GOSDK_SHA256: "",
+    };
+    const old = { ...process.env };
+    try {
+      Object.assign(process.env, env);
+      const r = await runProcess(
+        root,
+        { executable: "go", argv: ["test", "./..."] },
+        new AbortController().signal,
+        true,
+      );
+      assert.notEqual(r.code, 0);
+      assert.match(r.stderr, /SDK cache checksum mismatch/);
+    } finally {
+      for (const key of Object.keys(env)) {
+        if (old[key] !== undefined) process.env[key] = old[key];
+        else delete process.env[key];
+      }
+    }
+  },
+);

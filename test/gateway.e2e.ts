@@ -1,4 +1,4 @@
-import {execFileSync} from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -33,7 +33,7 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
   const dir = mkdtempSync(join(tmpdir(), "Gateway Тест "));
   const home = join(dir, "home"),
     root = join(dir, "project");
-  mkdirSync(home,{mode:0o700});
+  mkdirSync(home, { mode: 0o700 });
   mkdirSync(root);
   const key = "private-test-profile-value";
   const file = join(root, "calc.py");
@@ -55,7 +55,10 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
     requests.push(JSON.parse(data));
     const body = response(requests.length);
     res
-      .writeHead(body ? 200 : 401, { "content-type": "text/event-stream",connection:"close" })
+      .writeHead(body ? 200 : 401, {
+        "content-type": "text/event-stream",
+        connection: "close",
+      })
       .end(body || key);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -176,33 +179,46 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
     "# READ_CANARY\n# API_KEY=" + key + "\ndef add(a,b): return a+b\n",
   );
 
-  if(process.env.DOVETAIL_TEST_PYTHON_IMAGE){
-    process.env.DOVETAIL_SANDBOX_IMAGE=process.env.DOVETAIL_TEST_PYTHON_IMAGE
-    const dirty="# user-authored\r\ndef add(a,b): return a-b\r\n"
-    const git=(...args:string[])=>execFileSync("git",args,{cwd:root})
-    git("init","-q")
-    writeFileSync(file,"def add(a,b): return a-b\n")
-    git("add","--","calc.py")
-    const index=readFileSync(join(root,'.git','index'))
-    writeFileSync(file,dirty)
-    const test={executable:"python",argv:["-m","unittest"]}
-    const testSource="import unittest, calc\nclass Case(unittest.TestCase):\n def test_add(self): self.assertEqual(calc.add(5, 6), 11)\n"
-    response=i=>[
-      invoke('read_file',{path:'calc.py'},'inspect'),
-      invoke('create_file',{path:'test_calc.py',content:testSource},'repro'),
-      invoke('test',test,'before'),
-      invoke('replace_text',{path:'calc.py',old:'a-b',new:'a+b'},'fix'),
-      invoke('test',test,'after'),
-      stream({content:'Checked with unittest.'})
-    ][i-1]||stream({content:'Done'})
-    const result=await run(0,...build)
-    assert.deepEqual(result.checks.map((x:any)=>x.exitCode),[1,0])
-    assert.equal(result.checks[0].stale,true)
-    assert.notEqual(result.checks[0].revision,result.checks[1].revision)
-    assert.equal(readFileSync(file,'utf8'),dirty.replace('a-b','a+b'))
-    assert.equal(readFileSync(join(root,'test_calc.py'),'utf8'),testSource)
-    assert.deepEqual(readFileSync(join(root,'.git','index')),index)
-    assert.match(requests[3].messages.at(-1).content,/AssertionError/)
-    assert.match(requests[5].messages.at(-1).content,/Ran 1 test/)
+  if (process.env.DOVETAIL_TEST_PYTHON_IMAGE) {
+    process.env.DOVETAIL_SANDBOX_IMAGE = process.env.DOVETAIL_TEST_PYTHON_IMAGE;
+    const dirty = "# user-authored\r\ndef add(a,b): return a-b\r\n";
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+    git("init", "-q");
+    writeFileSync(file, "def add(a,b): return a-b\n");
+    git("add", "--", "calc.py");
+    const index = readFileSync(join(root, ".git", "index"));
+    writeFileSync(file, dirty);
+    const test = { executable: "python", argv: ["-m", "unittest"] };
+    const testSource =
+      "import unittest, calc\nclass Case(unittest.TestCase):\n def test_add(self): self.assertEqual(calc.add(5, 6), 11)\n";
+    response = (i) =>
+      [
+        invoke("read_file", { path: "calc.py" }, "inspect"),
+        invoke(
+          "create_file",
+          { path: "test_calc.py", content: testSource },
+          "repro",
+        ),
+        invoke("test", test, "before"),
+        invoke(
+          "replace_text",
+          { path: "calc.py", old: "a-b", new: "a+b" },
+          "fix",
+        ),
+        invoke("test", test, "after"),
+        stream({ content: "Checked with unittest." }),
+      ][i - 1] || stream({ content: "Done" });
+    const result = await run(0, ...build);
+    assert.deepEqual(
+      result.checks.map((x: any) => x.exitCode),
+      [1, 0],
+    );
+    assert.equal(result.checks[0].stale, true);
+    assert.notEqual(result.checks[0].revision, result.checks[1].revision);
+    assert.equal(readFileSync(file, "utf8"), dirty.replace("a-b", "a+b"));
+    assert.equal(readFileSync(join(root, "test_calc.py"), "utf8"), testSource);
+    assert.deepEqual(readFileSync(join(root, ".git", "index")), index);
+    assert.match(requests[3].messages.at(-1).content, /AssertionError/);
+    assert.match(requests[5].messages.at(-1).content, /Ran 1 test/);
   }
 });

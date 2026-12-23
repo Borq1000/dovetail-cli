@@ -47,9 +47,10 @@ export function menu(
       const reason = unavailable?.(c.name);
       const title = [
         "/" + c.name,
-        c.args,
         c.network ? "→ " + recipient : "",
-        reason ? "× " + reason : lang === "en" ? c.en : c.description,
+        reason ? "× " + reason : "",
+        c.args,
+        lang === "en" ? c.en : c.description,
       ];
       return {
         value: "/" + c.name,

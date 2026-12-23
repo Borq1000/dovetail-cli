@@ -46,3 +46,30 @@ node --test --test-reporter=spec --test-skip-pattern='A16 git|A02/A17|git summar
 ```powershell
 docker run --rm --pull=never --network=none --cap-drop=ALL --user 65534:65534 --read-only --tmpfs /tmp:rw,exec,size=384m --mount "type=bind,source=$inputDir,target=/input,readonly" python:3.11-slim sh /input/tests.sh
 ```
+## Дополнительный живой прогон A26 • 23 декабря 2026
+
+**A26 пройден отдельно.** После базового прогона установлен [Ollama 0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25) для Linux amd64. Архив проверен по опубликованной SHA-256 `48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99`. Извлечены CPU-библиотеки и исполняемые файлы. Сеть для загрузки использовалась только на этапе подготовки.
+
+- Сервис и Dovetail работали внутри одного временного контейнера с параметрами `--network=none --cpus=2 --memory=4100m --memory-swap=4100m --cap-drop=ALL --user 65534:65534 --read-only --tmpfs /tmp:rw,exec,size=512m`. В /sys/class/net обнаружен только lo. Сервис слушал 127.0.0.1:11434 и подтвердил в журнале `Ollama cloud disabled: true`. Облачные ключи и Docker socket не подключались.
+- Локальная модель `offline:latest` — [Unsloth Qwen3-4B-Instruct-2507-GGUF](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF), Q4_K_M, SHA-256 весов `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`. Попытка импорта через /api/create на томе только для чтения завершилась ошибкой смены времени файла. Вместо копирования весов использован временный локальный манифест с шаблоном [qwen3:4b-instruct](https://ollama.com/library/qwen3:4b-instruct), фактическим хешем GGUF, temperature 0 и двумя потоками. Модель подключена только для чтения. Загрузка заняла 94,04 с. Проверки выполнены после загрузки.
+- Реальный CLI с нативным протоколом ollama, профилем local, окном 4096 и резервом вывода 128 вернул ровно `42` на запрос суммы 23 и 19. Код выхода 0, статус completed, 1 обращение, 163 входных и 3 выходных токена. Ответ проверен отдельным Python-скриптом по событиям JSONL.
+- Автотест A26 прошёл за 46,96 с, 1 из 1, без пропусков. Проверены каталог и два раунда нативного /api/chat с вызовом echo_nonce и возвратом независимого случайного значения. Эта проверка не измеряет качество решения задач программирования.
+
+Для повторения установить совместимую локальную модель с поддержкой инструментов, задать её полное имя с тегом вместо offline:latest. В изолированной среде без внешнего сетевого интерфейса перед стартом сервера задать [отключение облака](https://docs.ollama.com/faq), запустить Ollama, дождаться загрузки и выполнить тесты из корня сборки.
+
+```sh
+export OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 OLLAMA_CONTEXT_LENGTH=4096 OLLAMA_NUM_PARALLEL=1
+export DOVETAIL_OFFLINE_MODEL=offline:latest
+ollama serve >/tmp/log 2>&1 &
+# После запуска сервера
+ollama run "$DOVETAIL_OFFLINE_MODEL" --keepalive 10m </dev/null
+node dist/src/cli.js trust --root /tmp/work
+node dist/src/cli.js exec --root /tmp/work --mode ask --profile local --permissions read-only --send prompt --json 'What is 23 plus 19? Answer with the number only.'
+node --test --test-name-pattern=A26 dist/test/providers.test.js
+```
+
+Рабочий каталог /tmp/work и профили подготовить заранее. Файл $DOVETAIL_HOME/profiles.json в проверенном окружении содержал
+
+```json
+{"version":1,"defaultProfile":"local","profiles":{"local":{"model":"offline:latest","provider":"ollama","protocol":"ollama","baseURL":"http://127.0.0.1:11434","timeoutMs":120000,"capabilities":{"contextTokens":4096,"maxOutputTokens":128}}}}
+```

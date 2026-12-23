@@ -99,8 +99,8 @@ test("A05 stream ambiguity or one invalid argument blocks the entire batch", asy
     [call("2", "shell"), done],
     [done, done],
     [
-      { type: "tool.delta", index: 1, delta: "{" },
-      { type: "tool.delta", index: 2, delta: "{" },
+      { type: "tool.delta" as const, index: 1, delta: "{" },
+      { type: "tool.delta" as const, index: 2, delta: "{" },
       done,
     ],
     [call("2", "test", { evil: 1 }), done],
@@ -290,4 +290,150 @@ test("Pressure folds large observations without splitting call/result pairs", as
   assert.match(pair[1].content, /start.*end/);
   const result = runner.events.find((e) => e.type === "tool.result")!;
   assert.equal((result.data.content as string).length, 9008);
+});
+test("Unchanged consecutive reads request a new approach", async () => {
+  const runner = setup(
+    [[call("1", "references"), done], [call("2", "references"), done], ready],
+    {
+      mode: "plan",
+      tools: [{ ...demoTool, name: "references" }],
+      execute: async () => ({ ok: true, content: "src/index.ts:10" }),
+    },
+  );
+  const out = await runner.run();
+  assert.equal(out.code, 0);
+  assert.match(runner.requests[2].messages.at(-1)!.content, /Repeated read/);
+  assert.equal(out.goal.mode, "plan");
+});
+test("Objective audit runs once on fresh passing evidence, never bypasses re-verification", async () => {
+  const options = { verifyObjective: true, task: "Retain public behavior" };
+  const approved = setup(
+    [
+      [call("1", "edit"), call("2"), done],
+      [call("3", "edit"), call("4"), done],
+      ready,
+    ],
+    options,
+  );
+  assert.equal((await approved.run()).code, 0);
+  const audit = approved.requests[1].messages.at(-1)!;
+  assert.equal(audit.role, "user");
+  assert.match(audit.content, /Retain public behavior/);
+  assert.match(audit.content, /src\/a/);
+  assert.match(audit.content, /regression test/);
+  assert.equal(approved.requests[2].messages.at(-1)!.role, "tool");
+  const stale = setup(
+    [[call("1"), done], [call("2", "edit"), done], ready, ready],
+    options,
+  );
+  assert.equal((await stale.run()).code, 6);
+  const ordinary = setup([[call("1"), done], ready]);
+  assert.equal((await ordinary.run()).code, 0);
+  assert.equal(ordinary.requests[1].messages.at(-1)!.role, "tool");
+  const plan = setup([[call("1"), done], ready], { ...options, mode: "plan" });
+  assert.equal((await plan.run()).code, 0);
+  assert.equal(plan.requests[1].messages.at(-1)!.role, "tool");
+});
+test("Objective audit requires a real test edit for explicit test imperatives", async () => {
+  const task =
+    "Fix cache expiration. Add a regression test. Preserve user edits.";
+  const write = (path: string, content: string) =>
+    call("edit", "create_file", { path, content });
+  const options: Partial<AgentOptions> = {
+    task,
+    verifyObjective: true,
+    goal: { artifacts: ["test_previous.py"] },
+    tools: [...fileTools, { ...demoTool, name: "test" }],
+    execute: async (c) =>
+      c.name === "test"
+        ? checked()
+        : { ok: true, paths: [String(c.arguments.path)], content: "ok" },
+  };
+  for (const [path, content] of [
+    ["cache.py", "def valid(): return True"],
+    ["test_public.py", "# test already exists"],
+    ["tests/notes.md", "not a test"],
+  ]) {
+    const runner = setup(
+      [[write(path, content), call("before"), done], ready, ready],
+      options,
+    );
+    const out = await runner.run();
+    assert.equal(out.code, 6);
+    assert.match(out.next, /No observed edit/);
+    assert.match(
+      runner.requests[1].messages.at(-1)!.content,
+      /No observed edit/,
+    );
+  }
+  const repaired = setup(
+    [
+      [call("before"), done],
+      [
+        write("test_public.py", "def test_deadline(): assert not valid(1,2,3)"),
+        call("after"),
+        done,
+      ],
+      ready,
+    ],
+    options,
+  );
+  assert.equal((await repaired.run()).code, 0);
+  const removed = setup(
+    [
+      [write("src/a.test.ts", 'test("a",run)'), done],
+      [
+        call("delete", "delete_file", { path: "src/a.test.ts" }),
+        call("after"),
+        done,
+      ],
+      ready,
+      ready,
+    ],
+    options,
+  );
+  assert.equal((await removed.run()).code, 6);
+  for (const text of [
+    "Напиши регрессионный тест.",
+    "Please add a regression test for the new API.",
+    "Добавь регрессионные тесты на ошибки.",
+  ]) {
+    assert.equal(
+      (
+        await setup([[call("before"), done], ready, ready], {
+          ...options,
+          task: text,
+        }).run()
+      ).code,
+      6,
+    );
+  }
+  for (const text of [
+    "Do not add a regression test.",
+    "Add a regression test if necessary.",
+    "Explain how to add a regression test.",
+    "Добавь регрессионный тест, если нужен.",
+    "Не добавляй регрессионные тесты.",
+    "Add a regression test?",
+    "Run regression tests.",
+  ]) {
+    assert.equal(
+      (
+        await setup([[call("before"), done], ready], {
+          ...options,
+          task: text,
+        }).run()
+      ).code,
+      0,
+    );
+  }
+  assert.equal(
+    (
+      await setup([[call("before"), done], ready], {
+        ...options,
+        verifyObjective: false,
+      }).run()
+    ).code,
+    0,
+  );
 });

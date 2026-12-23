@@ -69,7 +69,7 @@ export type ModelEvent =
   | { type: "tool.complete"; call: Call }
   | { type: "usage"; usage: Usage }
   | { type: "completed"; native?: unknown[] }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; rejected?: true }
   | { type: "cancelled" };
 export interface ModelDescriptor {
   id: string;
@@ -86,9 +86,28 @@ export interface Probe extends Capabilities {
   currency?: string;
   time: string;
 }
+export interface ProbeHooks {
+  reserve(estimate: TokenEstimate): string;
+  settle(
+    key: string,
+    usage: Usage,
+    meta: {
+      probe: true;
+      model: string;
+      durationMs: number;
+      firstMs?: number;
+      completed: boolean;
+      rejected?: true;
+    },
+  ): void;
+}
 export interface ProviderAdapter {
   listModels(signal: AbortSignal): Promise<ModelDescriptor[]>;
-  probe(modelId: string, signal: AbortSignal): Promise<Capabilities>;
+  probe(
+    modelId: string,
+    signal: AbortSignal,
+    hooks?: ProbeHooks,
+  ): Promise<Capabilities>;
   estimate(request: ModelRequest): TokenEstimate;
   generate(
     request: ModelRequest,

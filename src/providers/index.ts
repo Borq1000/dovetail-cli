@@ -1,13 +1,15 @@
+import { price } from "../store/ledger.js";
 import { randomUUID } from "node:crypto";
 import { capabilities, checkProfile } from "./config.js";
 import { generate, prepare, scope } from "./protocol.js";
-import { readJson, request, ProtocolError } from "./transport.js";
+import { readJson, request, ProtocolError, credential } from "./transport.js";
 import type {
   Profile,
   ProviderAdapter,
   ModelDescriptor,
   ModelRequest,
   Probe,
+  ProbeHooks,
   Message,
   Call,
   Usage,
@@ -75,7 +77,11 @@ async function list(p: Profile, signal: AbortSignal) {
   return models;
 }
 
-async function probe(p: Profile, signal: AbortSignal): Promise<Probe> {
+async function probe(
+  p: Profile,
+  signal: AbortSignal,
+  hooks?: ProbeHooks,
+): Promise<Probe> {
   const start = Date.now();
   const nonce = randomUUID();
   const r: ModelRequest = {
@@ -104,28 +110,56 @@ async function probe(p: Profile, signal: AbortSignal): Promise<Probe> {
   };
   const cap = capabilities(p);
   const total: Usage = { input: 0, output: 0, cached: 0, reasoning: 0 };
-  let metered = true;
+  let metered = true,
+    streamed = true;
+  let billedMicros = 0;
   async function turn() {
-    if (
-      Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 576 >
-      (cap.contextTokens ?? 32768)
-    )
+    signal.throwIfAborted();
+    credential(p);
+    const estimate = {
+      input: Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 64,
+      output: Math.min(512, cap.maxOutputTokens ?? Infinity),
+    };
+    if (estimate.input + estimate.output > (cap.contextTokens ?? 32768))
       throw new Error("Probe context exceeds model window");
+    const key = hooks?.reserve(estimate);
+    const started = performance.now();
+    let firstMs: number | undefined;
+    const settle = (usage: Usage, completed: boolean) => {
+      if (hooks && key !== undefined)
+        hooks.settle(key, usage, {
+          probe: true,
+          model: p.model,
+          durationMs: performance.now() - started,
+          firstMs,
+          completed,
+          ...(!completed ? { rejected: true as const } : {}),
+        });
+    };
     const calls: Call[] = [];
     const msg: Message = { role: "assistant", content: "", calls };
     let usage: Usage | undefined;
-    for await (const e of generate(p, r, signal)) {
+    for await (const e of generate(p, r, signal, (value) => {
+      streamed &&= value;
+    })) {
+      firstMs ??= performance.now() - started;
       if (e.type === "usage") usage = e.usage;
       if (e.type === "text.delta") msg.content += e.text;
       if (e.type === "tool.complete") calls.push(e.call);
       if (e.type === "completed") msg.native = e.native;
-      if (e.type === "error") throw new Error(e.message);
+      if (e.type === "error") {
+        if (e.rejected) settle({ input: 0, output: 0 }, false);
+        throw new Error(e.message);
+      }
       if (e.type === "cancelled") signal.throwIfAborted();
     }
     if (!usage) metered = false;
-    else
+    else {
+      settle(usage, true);
+      billedMicros += price(usage, p.tariff) ?? 0;
       for (const k of Object.keys(total) as (keyof Usage)[])
         total[k] = total[k]! + (usage[k] ?? 0);
+    }
     r.messages.push(msg);
     return { msg, calls };
   }
@@ -143,12 +177,12 @@ async function probe(p: Profile, signal: AbortSignal): Promise<Probe> {
     ok = !second.calls.length && second.msg.content.trim() === secret;
   }
   const t = p.tariff,
-    c = total.cached!;
+    micros = metered && t ? billedMicros : null;
   return {
     ...cap,
     tools: ok ? "yes" : "no",
     streamingTools: ok
-      ? cap.streaming === "no" || cap.streamingTools === "no"
+      ? !streamed || cap.streaming === "no" || cap.streamingTools === "no"
         ? "no"
         : "yes"
       : "unknown",
@@ -156,13 +190,7 @@ async function probe(p: Profile, signal: AbortSignal): Promise<Probe> {
     time: new Date(start).toISOString(),
     durationMs: Date.now() - start,
     currency: t?.currency,
-    cost:
-      metered && t
-        ? ((total.input - c) * t.input +
-            c * (t.cached ?? t.input) +
-            total.output * t.output) /
-          1e6
-        : undefined,
+    cost: micros === null ? undefined : micros / 1e6,
   };
 }
 
@@ -173,10 +201,11 @@ const builtin: Factory = (p) => ({
       p,
       AbortSignal.any([signal, AbortSignal.timeout(p.timeoutMs ?? 15000)]),
     ),
-  probe: (model, signal) =>
+  probe: (model, signal, hooks) =>
     probe(
       { ...p, model, capabilities: { ...p.capabilities, tools: "unknown" } },
       signal,
+      hooks,
     ),
   generate: (r, signal) => generate(p, r, signal),
   estimate: (r) => ({

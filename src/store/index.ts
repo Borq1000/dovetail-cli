@@ -42,6 +42,13 @@ function alive(pid: number) {
 export class Store {
   readonly root: string;
   private readonly owner = randomUUID();
+  // Only reservations dispatched by this writer can still be active. A new
+  // writer must first acquire the session after the previous writer exits.
+  private readonly inFlight = new Map<string, string>();
+  private assertIdle(id: string) {
+    for (const session of this.inFlight.values())
+      if (session === id) throw Error("Session has a live request");
+  }
   private readonly db;
   constructor(
     root: string,
@@ -185,6 +192,7 @@ export class Store {
     });
   }
   release(id: string) {
+    this.assertIdle(id);
     this.db
       .prepare("UPDATE sessions SET pid=NULL,owner=NULL WHERE id=? AND owner=?")
       .run(id, this.owner);
@@ -272,7 +280,12 @@ export class Store {
       .all(id, afterSeq)
       .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
   }
-  transfer(id: string, profile: string, content: string, approvedGoal?:unknown) {
+  transfer(
+    id: string,
+    profile: string,
+    content: string,
+    approvedGoal?: unknown,
+  ) {
     return this.transaction(() => {
       if (this.unknown(id).length)
         throw Error("Resolve incomplete effects first");
@@ -285,7 +298,8 @@ export class Store {
       this.db
         .prepare("UPDATE sessions SET profile=?,reset=? WHERE id=?")
         .run(profile, seq, id);
-      if(approvedGoal)this.record(id,'goal.updated',approvedGoal,randomUUID());
+      if (approvedGoal)
+        this.record(id, "goal.updated", approvedGoal, randomUUID());
       return this.view(this.get(id));
     });
   }
@@ -408,6 +422,7 @@ export class Store {
   forget(id: string) {
     this.transaction(() => {
       this.get(id, true);
+      this.assertIdle(id);
       const account = this.account(id);
       const peer = this.db
         .prepare(
@@ -415,6 +430,16 @@ export class Store {
         )
         .get(account, id);
       if (peer) {
+        if (
+          this.db
+            .prepare(
+              "SELECT 1 FROM ledger WHERE session=? AND finished IS NULL LIMIT 1",
+            )
+            .get(id)
+        )
+          throw Error(
+            "Reconcile pending charges before forgetting a shared session",
+          );
         // Keep only accounting evidence. Dropping the ledger here would refund spent funds.
         this.db
           .prepare(
@@ -430,7 +455,8 @@ export class Store {
   }
   forgetProject() {
     this.transaction(() => {
-      if (this.list().some((s) => s.readOnly)) throw Error("Workspace in use");
+      if (this.inFlight.size || this.list().some((s) => s.readOnly))
+        throw Error("Workspace in use");
       this.db
         .prepare(
           "DELETE FROM budget_limits WHERE account IN (SELECT account FROM budget_members JOIN sessions ON session=id WHERE workspace=?)",
@@ -494,7 +520,7 @@ export class Store {
     limit?: Limit,
   ) {
     const estimate = price(usage, tariff, true);
-    return this.transaction(() => {
+    const key = this.transaction(() => {
       this.get(id, true);
       const ceiling = this.budget(id);
       if (ceiling) {
@@ -541,13 +567,20 @@ export class Store {
         );
       return key;
     });
+    this.inFlight.set(key, id);
+    return key;
   }
   settle(key: string, usage: Usage, meta: object = {}) {
-    return this.transaction(() => {
+    const cost = this.transaction(() => {
       const row = this.db
         .prepare("SELECT * FROM ledger WHERE id=? AND finished IS NULL")
         .get(key);
-      if (!row || row.estimate === null) throw Error("No open reservation");
+      if (
+        !row ||
+        row.estimate === null ||
+        this.inFlight.get(key) !== row.session
+      )
+        throw Error("No open reservation");
       this.get(String(row.session), true);
       const cost = price(usage, JSON.parse(String(row.tariff)) ?? undefined);
       this.db
@@ -555,6 +588,72 @@ export class Store {
           "UPDATE ledger SET finished=?,actual=?,cost=?,meta=? WHERE id=?",
         )
         .run(Date.now(), JSON.stringify(usage), cost, this.encode(meta), key);
+      return cost;
+    });
+    this.inFlight.delete(key);
+    return cost;
+  }
+  /** Called after transport has ended without usable accounting data.
+   * Keep the full reservation until a human verifies the provider statement. */
+  markChargeUnknown(sessionId: string, chargeId: string) {
+    this.get(sessionId, true);
+    if (this.inFlight.get(chargeId) !== sessionId)
+      throw Error("No matching live request");
+    this.inFlight.delete(chargeId);
+  }
+  reconcileCharge(
+    sessionId: string,
+    chargeId: string,
+    actualUsage: Usage,
+    evidence: string,
+  ) {
+    return this.transaction(() => {
+      this.get(sessionId, true);
+      this.assertIdle(sessionId);
+      const row = this.db
+        .prepare(
+          "SELECT tariff FROM ledger WHERE session=? AND id=? AND finished IS NULL AND estimate IS NOT NULL",
+        )
+        .get(sessionId, chargeId);
+      if (!row) throw Error("No pending reservation for this session");
+      if (
+        typeof evidence !== "string" ||
+        !evidence.trim() ||
+        Buffer.byteLength(evidence.trim()) > 2048
+      )
+        throw Error("Provide reconciliation evidence (1 to 2048 UTF-8 bytes)");
+      if (
+        !actualUsage ||
+        typeof actualUsage !== "object" ||
+        Array.isArray(actualUsage) ||
+        Object.keys(actualUsage).some(
+          (k) => !["input", "output", "cached", "reasoning"].includes(k),
+        )
+      )
+        throw Error("Invalid actual usage");
+      const { input, output, cached, reasoning } = actualUsage;
+      const actual = { input, output, cached, reasoning };
+      const cost = price(actual, JSON.parse(String(row.tariff)) ?? undefined);
+      const meta = { manual: true, evidence: evidence.trim() };
+      const updated = this.db
+        .prepare(
+          "UPDATE ledger SET finished=?,actual=?,cost=?,meta=? WHERE session=? AND id=? AND finished IS NULL",
+        )
+        .run(
+          Date.now(),
+          JSON.stringify(actual),
+          cost,
+          this.encode(meta),
+          sessionId,
+          chargeId,
+        );
+      if (updated.changes !== 1) throw Error("Reservation already closed");
+      this.record(
+        sessionId,
+        "charge.reconciled",
+        { chargeId, actual, cost, ...meta },
+        randomUUID(),
+      );
       return cost;
     });
   }
@@ -567,6 +666,9 @@ export class Store {
       .all(this.account(id))
       .map((row) => ({
         ...row,
+        id: String(row.id),
+        session: String(row.session),
+        finished: row.finished === null ? null : Number(row.finished),
         estimate: JSON.parse(String(row.estimate)),
         tariff: JSON.parse(String(row.tariff)),
         actual: JSON.parse(String(row.actual)),

@@ -6,7 +6,13 @@ import type {
   ModelEvent,
   Usage,
 } from "./types.js";
-import { ProtocolError, frames, credential, request } from "./transport.js";
+import {
+  ProtocolError,
+  RequestRefused,
+  frames,
+  credential,
+  request,
+} from "./transport.js";
 import { capabilities } from "./config.js";
 
 export function scope(p: Profile) {
@@ -155,6 +161,7 @@ export async function* generate(
   p: Profile,
   r: ModelRequest,
   external: AbortSignal,
+  onTransport?: (streaming: boolean) => void,
 ): AsyncGenerator<ModelEvent> {
   const signal = AbortSignal.any([
     external,
@@ -164,6 +171,15 @@ export async function* generate(
   try {
     signal.throwIfAborted();
     const { suffix, body } = prepare(p, r);
+    const output = Math.min(
+      r.maxOutputTokens ?? 2048,
+      p.capabilities?.maxOutputTokens ?? Infinity,
+    );
+    if (
+      Buffer.byteLength(JSON.stringify(body)) + 64 + output >
+      (p.capabilities?.contextTokens ?? 32768)
+    )
+      throw new ProtocolError("Serialized request exceeds context window");
     const response = await request(p, suffix, signal, body);
     const ollama = p.protocol === "ollama",
       responses = p.protocol === "responses";
@@ -171,7 +187,9 @@ export async function* generate(
       !body.stream ||
       response.headers.get("content-type")?.split(";")[0] ===
         "application/json";
+    onTransport?.(!json);
     const parts = new Map<number, Part>();
+    const deltas = new Map<number, { id: string; args: string }>();
     let items: unknown[] = [],
       text = "",
       thinking = "",
@@ -191,6 +209,20 @@ export async function* generate(
       if (responses) {
         if (frame.type === "response.output_text.delta") delta = frame.delta;
         if (frame.type === "response.function_call_arguments.delta") {
+          ensure(
+            Number.isSafeInteger(frame.output_index) &&
+              frame.output_index >= 0 &&
+              typeof frame.delta === "string" &&
+              typeof frame.item_id === "string" &&
+              frame.item_id,
+          );
+          const partial = deltas.get(frame.output_index) ?? {
+            id: frame.item_id,
+            args: "",
+          };
+          ensure(partial.id === frame.item_id);
+          partial.args += frame.delta;
+          deltas.set(frame.output_index, partial);
           yield {
             type: "tool.delta",
             index: frame.output_index,
@@ -201,8 +233,20 @@ export async function* generate(
           const result = json ? frame : frame.response;
           usage = normalize(result.usage);
           ensure(result.status === "completed" && Array.isArray(result.output));
+          for (const [index, partial] of deltas) {
+            const item = result.output[index];
+            ensure(
+              item?.type === "function_call" &&
+                item.id === partial.id &&
+                item.arguments === partial.args,
+            );
+          }
           items = result.output;
           for (const item of result.output) {
+            ensure(
+              ["message", "reasoning", "function_call"].includes(item.type),
+            );
+            ensure(item.role === undefined || item.role === "assistant");
             if (item.type === "function_call") {
               ensure(!item.status || item.status === "completed");
               parts.set(parts.size, {
@@ -331,11 +375,13 @@ export async function* generate(
       ...(calls.length ? { native: [{ scope: scope(p), items, ids }] } : {}),
     };
   } catch (e) {
-    if (usage) yield { type: "usage", usage };
+    // Intermediate cumulative counters are not final receipts. Keep the
+    // reservation open if completion was lost or the response is malformed.
     if (external.aborted) yield { type: "cancelled" };
     else
       yield {
         type: "error",
+        ...(e instanceof RequestRefused ? { rejected: true as const } : {}),
         message: signal.aborted
           ? "Provider timeout"
           : e instanceof ProtocolError

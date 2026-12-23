@@ -123,3 +123,43 @@ test("A22 repository-local Git must not be used, even as the only PATH entry", a
     process.env.PATH = previous;
   }
 });
+
+test("A22 non-overlapping contributors merge once, conflicts stop before any writes", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "two-authors-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  let overlapping = false,
+    commits = 0;
+  const o: Comparison = {
+    root,
+    home: join(root, "state"),
+    profiles: ["a", "b"],
+    signal: new AbortController().signal,
+    async run(path, profile) {
+      const file = overlapping ? "same" : profile;
+      writeFileSync(join(path, file), profile);
+      return { code: 0, answer: profile, checks: [], paths: [file] };
+    },
+    async choose() {
+      return [0, 1];
+    },
+    async apply(changes) {
+      commits++;
+      for (const change of changes)
+        writeFileSync(join(root, change.path), change.after!);
+    },
+    async verify() {
+      assert.equal(
+        readFileSync(join(root, "a"), "utf8") +
+          readFileSync(join(root, "b"), "utf8"),
+        "ab",
+      );
+      return "verified";
+    },
+  };
+  assert.equal(await compare(o), "verified");
+  overlapping = true;
+  await assert.rejects(compare(o), /Conflicting selected patches/);
+  assert.equal(commits, 1);
+  assert.equal(existsSync(join(root, "same")), false);
+});

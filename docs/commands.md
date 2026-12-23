@@ -22,7 +22,7 @@
 `/add path[:from-to]` | Вложить файл или строки | Attach file or range | —
 `/drop [path]` | Убрать вложение | Remove attachment | —
 `/context` | Состав и размер запроса | Inspect context and size | —
-`/editor` | Многострочный редактор | Edit a multiline prompt | —
+`/editor [text]` | Многострочный редактор | Edit a multiline prompt | →
 `/diff [path]` | Сравнить изменения | Inspect changes | —
 `/checkpoint [name]` | Сохранить точку восстановления | Create a checkpoint | —
 `/undo` | Отменить правку агента | Undo agent edit | —
@@ -38,24 +38,24 @@
 `/fork` | Ответвить историю | Fork session history | —
 `/compact [focus]` | Сжать контекст | Compact context | —
 `/clear` | Начать чистую сессию | Start fresh session | —
-`/forget [id]` | Удалить выбранную историю | Forget selected history | —
+`/forget [id\|--project]` | Удалить выбранную историю | Forget selected history | —
 `/export [path]` | Экспорт без секретов | Export redacted history | —
 `/usage` | Расход токенов | Inspect token usage | —
-`/cost` | Оценка стоимости | Inspect cost | —
+`/cost [reconcile ID input output [cached reasoning]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
 `/budget [amount currency]` | Лимит расходов | Set spending limit | —
 `/limits [steps actions minutes]` | Пределы запуска | Set run limits | —
 `/goal [task]` | Долгая задача и критерии | Set goal and criteria | →
-`/tasks` | Цели и доказательства | Inspect goals and evidence | —
+`/tasks [add\|priority\|check\|constraint\|cancel\|start\|next\|done] [ID] [value]` | Цели и доказательства | Inspect goals and evidence | →
 `/pause` | Приостановить задачу | Pause task | —
 `/continue` | Возобновить работу | Continue task | →
 `/memory [add\|forget] [text]` | Память проекта | Manage project memory | —
-`/skills [name]` | Навыки | Inspect skills | —
-`/commands [name] [args]` | Шаблоны команд | Browse command templates | —
+`/skills [name] [args]` | Навыки | Inspect skills | →
+`/commands [name] [args]` | Шаблоны команд | Browse command templates | →
 `/mcp [action] [server]` | Серверы и инструменты MCP | Manage MCP servers | →
 `/agents` | Роли и исполнители | Show roles and agents | —
 `/delegate role task` | Передать задачу исполнителю | Delegate a task | →
 `/route [role profile]` | Настроить маршруты | Configure routes | —
-`/compare profiles task` | Сравнить независимые решения | Compare solutions | →
+`/compare profile,profile task` | Сравнить независимые решения | Compare solutions | →
 
 Вводите `//` для буквального слэша. В меню стрелка → обозначает возможную передачу данных. Перед отправкой проверьте профиль и адрес.
 

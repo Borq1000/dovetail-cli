@@ -23,7 +23,7 @@ export interface Comparison {
   profiles: string[];
   signal: AbortSignal;
   run: (root: string, profile: string) => Promise<Result>;
-  choose: (previews: string) => Promise<number>;
+  choose: (previews: string) => Promise<number | number[]>;
   apply: (changes: Change[]) => Promise<void>;
   verify: () => Promise<string>;
 }
@@ -263,10 +263,19 @@ export async function compare(o: Comparison): Promise<string> {
     ].join("\n");
     const choice = await o.choose(output);
     if (choice === -1) return "No patch applied";
-    const selected = reports[choice];
-    if (!selected || selected.status === "rejected")
-      throw Error("Unavailable selection");
-    const { changes } = selected.value;
+    const merged = new Map<string, Change>();
+    for (const index of Array.isArray(choice) ? choice : [choice]) {
+      const selected = reports[index];
+      if (!selected || selected.status === "rejected")
+        throw Error("Unavailable selection");
+      for (const change of selected.value.changes) {
+        const previous = merged.get(change.path);
+        if (previous && previous.after !== change.after)
+          throw Error("Conflicting selected patches: " + change.path);
+        merged.set(change.path, change);
+      }
+    }
+    const changes = [...merged.values()];
     if (!changes.length) return "No changes";
     o.signal.throwIfAborted();
     validate(o.root, base, changes);

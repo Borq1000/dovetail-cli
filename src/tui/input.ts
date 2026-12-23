@@ -2,10 +2,10 @@
 import { stripVTControlCharacters } from "node:util";
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-export function sanitize(text: string) {
+export function sanitize(text: string, preserveTabs = false) {
   return stripVTControlCharacters(text.replace(/\r\n?/g, "\n")).replace(
     /[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
-    "",
+    (ch) => (ch === "\t" ? (preserveTabs ? ch : "    ") : ""),
   );
 }
 export function line(text: string) {
@@ -59,7 +59,10 @@ export class Decoder {
   private pending = "";
   private paste = false;
   feed(chunk: string): Key[] {
-    if (chunk === "\x03") {
+    if (
+      chunk === "\x03" ||
+      (!this.paste && !chunk.includes("\x1b") && chunk.includes("\x03"))
+    ) {
       this.pending = "";
       this.paste = false;
       return [{ name: "ctrl+c" }];
@@ -71,7 +74,7 @@ export class Decoder {
       /[\r\n]/.test(chunk) &&
       chunk.replace(/\r\n?/g, "\n").length > 1
     )
-      return [{ name: "paste", text: sanitize(chunk) }];
+      return [{ name: "paste", text: sanitize(chunk, true) }];
     this.pending += chunk;
     const keys: Key[] = [];
     while (this.pending) {
@@ -79,7 +82,7 @@ export class Decoder {
       if (this.paste) {
         const i = s.indexOf(end);
         if (i < 0) break;
-        keys.push({ name: "paste", text: sanitize(s.slice(0, i)) });
+        keys.push({ name: "paste", text: sanitize(s.slice(0, i), true) });
         this.pending = s.slice(i + end.length);
         this.paste = false;
       } else if (s.startsWith(begin)) {
@@ -89,7 +92,8 @@ export class Decoder {
         const sequence = /^\x1b(\[[0-?]*[ -/]*[@-~]|O.|[^O[])/s.exec(s);
         if (!sequence) break;
         this.pending = s.slice(sequence[0].length);
-        keys.push({ name: escapes[sequence[1]] ?? "escape" });
+        const name = escapes[sequence[1]];
+        if (name) keys.push({ name });
       } else if (s.charCodeAt(0) < 32 || s[0] === "\x7f") {
         keys.push({
           name:
@@ -122,6 +126,7 @@ export class BufferLine {
     this.replace(initial);
   }
   replace(text: string) {
+    this.pasted = false;
     this.text = text;
     this.cursor = text.length;
   }
@@ -163,6 +168,7 @@ export class BufferLine {
         this.cursor = prev;
         break;
     }
+    if (!this.text) this.pasted = false;
   }
   row() {
     const start = this.text.slice(0, this.cursor).lastIndexOf("\n") + 1;
@@ -186,9 +192,14 @@ export class BufferLine {
     if ((key === "up" && start > 0) || (key === "down" && end >= 0)) {
       this.cursor = key === "up" ? start - 1 : end + 1;
       const target = this.row();
-      this.cursor =
-        target.start +
-        fit(target.row.text, width(row.text.slice(0, row.cursor))).length;
+      const desired = width(line(row.text.slice(0, row.cursor)));
+      let columns = 0;
+      this.cursor = target.start;
+      for (const { segment } of segmenter.segment(target.row.text)) {
+        columns += width(line(segment));
+        if (columns > desired) break;
+        this.cursor += segment.length;
+      }
     }
   }
   value() {

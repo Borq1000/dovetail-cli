@@ -10,7 +10,7 @@ import {
   sep,
   dirname,
 } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import {
   mkdtempSync,
   statSync,
@@ -23,7 +23,7 @@ import {
   chmodSync,
 } from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { safePath, readChecked, redact } from "./path.js";
+import { safePath, readChecked, redact, sensitive } from "./path.js";
 
 export interface ProcessSpec {
   executable: string;
@@ -162,6 +162,7 @@ export function fingerprint(root: string, spec: ProcessSpec) {
     .update(readFileSync(host.executable))
     .digest("hex");
 }
+export type ProcessObserver = (pid: number, container?: string) => void;
 async function hostRun(
   executable: string,
   argv: string[],
@@ -170,6 +171,7 @@ async function hostRun(
   signal: AbortSignal,
   timeout: number,
   max: number,
+  onStart?: ProcessObserver,
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   const child = spawn(executable, argv, {
@@ -236,6 +238,15 @@ async function hostRun(
   try {
     const code = await new Promise<number>((ok, fail) => {
       child.once("error", fail);
+      if (child.pid && onStart) {
+        try {
+          onStart(child.pid);
+        } catch (e) {
+          terminate();
+          void termination?.finally(() => fail(e));
+          return;
+        }
+      }
       child.once("close", (code) => ok(code ?? 1));
     });
     await termination;
@@ -289,7 +300,7 @@ else
  node -e 'require("net").connect(443,"192.0.2.1").on("connect",()=>process.exit(1)).on("error",e=>process.exit(["ENETUNREACH","EHOSTUNREACH"].includes(e.code)?0:1))'
 fi
 echo ok`;
-async function backend() {
+async function backend(signal?: AbortSignal) {
   const image = process.env.DOVETAIL_SANDBOX_IMAGE;
   if (!image || !/^[_a-zA-Z0-9][a-zA-Z0-9.:/_@-]*$/.test(image))
     throw Error(
@@ -322,7 +333,8 @@ async function backend() {
         cwd: tmpdir(),
         env,
         windowsHide: true,
-        timeout: 10000,
+        timeout: 30000,
+        signal,
       })
     ).stdout.trim();
   const host = await run([
@@ -344,18 +356,121 @@ async function backend() {
   const id = String(info.Id);
   if ((await run([...prefix, "run", ...isolation, id, "-c", probe])) !== "ok")
     throw Error("Sandbox probe failed");
-  return { docker, prefix, id, env };
+  return {
+    docker,
+    prefix,
+    id,
+    env,
+    runtime: process.env.DOVETAIL_SANDBOX_RUNTIME,
+    goCacheDigest: process.env.DOVETAIL_SANDBOX_GOCACHE_SHA256,
+    goSdkDigest: process.env.DOVETAIL_SANDBOX_GOSDK_SHA256,
+  };
 }
-export async function sandboxStatus() {
+type Sandbox = { available: boolean; reason: string };
+const probes = new WeakMap<Sandbox, Awaited<ReturnType<typeof backend>>>();
+export async function sandboxStatus(signal?: AbortSignal): Promise<Sandbox> {
   try {
-    const { id } = await backend();
-    return {
+    const verified = await backend(signal);
+    const { id } = verified;
+    const status = {
       available: true,
-      reason: "Docker " + id + " · no network · disposable project copy",
+      reason:
+        "Docker " +
+        id +
+        " · no network · disposable project copy" +
+        (verified.runtime ? " · read-only toolchain " + verified.runtime : ""),
     };
+    probes.set(status, verified);
+    return status;
   } catch (error) {
     return { available: false, reason: redact(String(error)).slice(0, 512) };
   }
+}
+
+// Optional, explicitly trusted Linux SDK for synthetic evaluation workspaces.
+// No host tool paths are inferred from the model, repository, PATH or user profile.
+export function runtimeOptions(root: string, runtime?: string): string[] {
+  if (!runtime) return [];
+  const invalid = () =>
+    new Error(
+      "Unsafe DOVETAIL_SANDBOX_RUNTIME: supply a dedicated absolute Linux toolchain directory outside project and state",
+    );
+  if (!isAbsolute(runtime) || /^[\\/]{2}|[,\x00-\x1f"]/.test(runtime))
+    throw invalid();
+  const canonical = realpathSync.native(runtime);
+  if (
+    relative(resolve(runtime), canonical) !== "" ||
+    sensitive(canonical) ||
+    /[,\x00-\x1f"]/.test(canonical)
+  )
+    throw invalid();
+  function contains(base: string, child: string) {
+    const r = relative(base, child);
+    return r !== ".." && !r.startsWith(".." + sep) && !isAbsolute(r);
+  }
+  const home = realpathSync.native(homedir());
+  const state =
+    process.env.DOVETAIL_HOME ||
+    join(
+      process.platform === "win32"
+        ? process.env.LOCALAPPDATA || home
+        : process.env.XDG_DATA_HOME || join(home, ".local", "share"),
+      "Dovetail",
+    );
+  if (
+    contains(canonical, home) ||
+    [state, root].some(
+      (path) => contains(path, canonical) || contains(canonical, path),
+    )
+  )
+    throw invalid();
+  const entries = readdirSync(canonical, { withFileTypes: true }).filter(
+    (d) => !(d.name === "LICENSE" && d.isFile()),
+  );
+  if (
+    !entries.length ||
+    entries.some(
+      (d) => !d.isDirectory() || !["bin", "go", "typescript"].includes(d.name),
+    )
+  )
+    throw invalid();
+  for (const entry of entries) {
+    const file = {
+      bin: "bin/node",
+      go: statSync(join(canonical, "go", "bin", "go"), {
+        throwIfNoEntry: false,
+      })
+        ? "go/bin/go"
+        : "go/sdk.tar.gz",
+      typescript: "typescript/bin/tsc",
+    }[entry.name]!;
+    if (!statSync(safePath(canonical, file)).isFile()) throw invalid();
+    if (
+      entry.name === "bin" &&
+      readdirSync(join(canonical, "bin")).some((n) => n !== "node")
+    )
+      throw invalid();
+  }
+  return [
+    "--mount",
+    "type=bind,source=" +
+      canonical +
+      ",target=/opt/toolchain,readonly,bind-recursive=disabled",
+    ...[
+      "PATH=/opt/toolchain/bin:/opt/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin",
+      "HOME=/tmp",
+      "GOCACHE=/tmp/gocache",
+      "GOPATH=/tmp/gopath",
+      "GOTOOLCHAIN=local",
+      "CGO_ENABLED=0",
+      "GOPROXY=off",
+      "GOSUMDB=off",
+      "GOTELEMETRY=off",
+      "GOMEMLIMIT=240MiB",
+      "GOMAXPROCS=2",
+      "GOTMPDIR=/work",
+    ].flatMap((pair) => ["--env", pair]),
+  ];
 }
 
 /** Never bind-mount user tree. Only files accepted by file policy enter this copy. */
@@ -392,13 +507,43 @@ async function snapshot(root: string, dir: string, signal: AbortSignal) {
   }
   await walk(root, dir);
 }
+// Only constants are shell code. Hashes, cwd, executable and argv remain separate
+// positional arguments. Validate copied bytes before extraction in private tmpfs.
+const prepareContainer = [
+  "umask 077",
+  'if [ -n "$1" ]; then',
+  "  dd if=/opt/toolchain/go/sdk.tar.gz of=/tmp/sdk.tgz bs=8M status=none",
+  '  printf "%s  /tmp/sdk.tgz\\n" "$1" | sha256sum --status -c - || { echo "SDK checksum mismatch" >&2; exit 1; }',
+  "  tar --no-overwrite-dir --no-same-owner --no-same-permissions -xzf /tmp/sdk.tgz -C /opt/sdk",
+  "  rm /tmp/sdk.tgz",
+  "  export GOROOT=/opt/sdk/go PATH=/opt/sdk/go/bin:$PATH",
+  "fi",
+  'if [ -n "$2" ]; then',
+  "  dd if=/opt/toolchain/go/gocache.tar.gz of=/tmp/seed.tgz bs=8M status=none",
+  '  printf "%s  /tmp/seed.tgz\\n" "$2" | sha256sum --status -c - || { echo "SDK cache checksum mismatch" >&2; exit 1; }',
+  "  export GOCACHE=/tmp/gocache/seed && mkdir /tmp/gocache/seed && tar --no-overwrite-dir --no-same-owner --no-same-permissions -xzf /tmp/seed.tgz -C /tmp/gocache/seed",
+  "  rm /tmp/seed.tgz",
+  "fi",
+  "umask 022",
+  "cp -R /input/. /work/",
+  'cd "/work/$3"',
+  "shift 3",
+  'exec "$@"',
+].join("\n");
+
 export async function runProcess(
   root: string,
   spec: ProcessSpec,
   signal: AbortSignal,
   isolated: boolean,
+  verified?: Sandbox,
+  onStart?: ProcessObserver,
 ): Promise<ProcessResult> {
-  const timeout = spec.timeout ?? 120000,
+  const coldGo =
+    isolated &&
+    process.env.DOVETAIL_SANDBOX_RUNTIME &&
+    spec.executable === "go";
+  const timeout = spec.timeout ?? (coldGo ? 240000 : 120000),
     max = spec.maxOutput ?? 65536;
   if (
     !Number.isInteger(timeout) ||
@@ -420,6 +565,7 @@ export async function runProcess(
       signal,
       timeout,
       max,
+      onStart,
     );
   }
   environment(spec);
@@ -427,7 +573,23 @@ export async function runProcess(
   const cwd = relative(base, safePath(root, spec.cwd ?? "."))
     .split(sep)
     .join("/");
-  const { docker, prefix, id, env } = await backend();
+  const { docker, prefix, id, env, runtime, goCacheDigest, goSdkDigest } =
+    (verified && probes.get(verified)) || (await backend(signal));
+  if (verified) probes.delete(verified);
+  const go = runtime && spec.executable === "go";
+  const seed = (go && goCacheDigest) || "";
+  const sdk = (go && goSdkDigest) || "";
+  for (const [hash, file] of [
+    [seed, "go/gocache.tar.gz"],
+    [sdk, "go/sdk.tar.gz"],
+  ]) {
+    if (!hash) continue;
+    if (!/^[a-f0-9]{64}$/i.test(hash))
+      throw Error("Invalid pinned Go archive SHA256");
+    const archive = statSync(safePath(runtime!, file));
+    if (!archive.isFile() || archive.size > 100 * 1024 * 1024)
+      throw Error("Invalid SDK seed archive");
+  }
   const privateDir = mkdtempSync(join(tmpdir(), "dovetail-copy-"));
   const dir = join(privateDir, "input");
   const name = "dovetail-" + randomUUID();
@@ -442,6 +604,11 @@ export async function runProcess(
       "--name",
       name,
       ...isolation,
+      ...runtimeOptions(base, runtime),
+      ...(sdk ? ["--tmpfs", "/opt/sdk:rw,exec,size=180m,mode=1777"] : []),
+      ...(seed
+        ? ["--tmpfs", "/tmp/gocache:rw,noexec,size=220m,mode=1777"]
+        : []),
       "--tmpfs",
       "/work:rw,exec,size=256m,mode=1777",
       "--mount",
@@ -452,8 +619,10 @@ export async function runProcess(
       ]),
       id,
       "-ec",
-      'cp -R /input/. /work/; cd "/work/$1"; shift; exec "$@"',
+      prepareContainer,
       "dovetail",
+      sdk,
+      seed,
       cwd,
       spec.executable,
       ...spec.argv,
@@ -466,6 +635,7 @@ export async function runProcess(
       signal,
       timeout,
       max,
+      onStart ? (pid) => onStart(pid, name) : undefined,
     );
     if (result.cancelled || result.timedOut) {
       try {

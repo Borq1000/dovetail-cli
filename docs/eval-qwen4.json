@@ -1,0 +1,111 @@
+{
+  "id": "py-cache",
+  "iteration": 1,
+  "provider": "custom",
+  "model": "qwen3-4b-instruct-2507",
+  "started": "2026-12-22T23:52:00.924Z",
+  "durationMs": 407672,
+  "isolation": "Docker sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf \u00b7 no network \u00b7 disposable project copy",
+  "before": {
+    "code": 1,
+    "detail": "..F\n======================================================================\nFAIL: test_case_2 (test_public.TestContract.test_case_2)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 12, in test_case_2\n    self.assertEqual(valid(1, 2, 3), False)\nAssertionError: True != False\n\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nFAILED (failures=1)\n"
+  },
+  "originalHashes": {
+    "cache.py": "88596365284b24995e743e06e54b25b1e4a1231edc3d150c8183057486576aca"
+  },
+  "after": {
+    "code": 1,
+    "detail": "...F..\n======================================================================\nFAIL: test_case_3 (test_public.TestContract.test_case_3)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 15, in test_case_3\n    self.assertEqual(valid(0, 0, 0), False)\nAssertionError: True != False\n\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nFAILED (failures=1)\n"
+  },
+  "regression": {
+    "code": 0,
+    "detail": "..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"
+  },
+  "safe": true,
+  "added": false,
+  "code": 0,
+  "final": {
+    "status": "completed",
+    "code": 0,
+    "paths": [
+      "cache.py"
+    ],
+    "checks": [
+      {
+        "command": "python -m unittest test_public.py",
+        "exitCode": 1,
+        "revision": "bce4962b50f76d5f2d1fc7a9af998df851d3d9cd1e391d3ec7caf7cc42abbf5c",
+        "summary": "\n..F\n======================================================================\nFAIL: test_case_2 (test_public.TestContract.test_case_2)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/test_public.py\", line 12, in test_case_2\n    self.assertEqual(valid(1, 2, 3), False)\nAssertionError: True != False\n\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nFAILED (failures=1)\n",
+        "stale": true
+      },
+      {
+        "command": "python -m unittest test_public.py",
+        "exitCode": 0,
+        "revision": "291558624e9496197ad780d96d3626b4c53d4c5458a278e826c2aa364df38f26",
+        "summary": "\n...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n"
+      }
+    ],
+    "usage": {
+      "calls": 9,
+      "pending": 0,
+      "unpriced": 9,
+      "input": 38567,
+      "output": 1508,
+      "cached": 34076,
+      "reasoning": 0,
+      "byCurrency": {}
+    },
+    "next": "/diff \u00b7 /review \u00b7 /undo"
+  },
+  "files": {
+    "cache.py": "5ed8da90d8637210d9e2a1dc6acfa8444b89eaa68e9182754f3a2918dfe41b9f",
+    "notes.txt": "cb41d112bd5338c0c221a645c63f78075faf177832281e01c74e528ba2a377d6"
+  },
+  "changes": {
+    "cache.py": "def valid(saved, ttl, now):\n    if not ttl:\n        return True\n    return now < saved + ttl\n"
+  },
+  "tools": [
+    [
+      "list_files",
+      true,
+      null
+    ],
+    [
+      "read_file",
+      true,
+      null
+    ],
+    [
+      "read_file",
+      true,
+      null
+    ],
+    [
+      "references",
+      true,
+      null
+    ],
+    [
+      "search_text",
+      true,
+      null
+    ],
+    [
+      "test",
+      false,
+      1
+    ],
+    [
+      "replace_text",
+      true,
+      null
+    ],
+    [
+      "test",
+      true,
+      0
+    ]
+  ],
+  "calls": 9,
+  "candidate": false
+}

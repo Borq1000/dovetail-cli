@@ -9,6 +9,7 @@ import {
   help,
   reference,
   suggest,
+  type Options,
 } from "../src/tui/index.js";
 import { menu, statusLine } from "../src/tui/menu.js";
 import { BufferLine, Decoder, sanitize, fit } from "../src/tui/input.js";
@@ -81,7 +82,7 @@ class MockTTY extends EventEmitter {
     this.emit("data", text);
   }
 }
-function harness(plain = false) {
+function harness(plain = false, options: Partial<Options> = {}) {
   const io = new MockTTY();
   const term = new Terminal({
     input: io as unknown as NodeJS.ReadStream,
@@ -89,6 +90,7 @@ function harness(plain = false) {
     status: () => ({ model: "glm", mode: "ask", step: "2" }),
     plain,
     bindings: { "ctrl+g": "alt+enter" },
+    ...options,
   });
   return { term, io };
 }
@@ -156,4 +158,109 @@ test("multiline editing preserves cursor columns and cancellation interrupts par
   const d = new Decoder();
   d.feed("\x1b[200~fragment");
   assert.deepEqual(d.feed("\x03"), [{ name: "ctrl+c" }]);
+  assert.deepEqual(d.feed("busy\x03\r"), [{ name: "ctrl+c" }]);
+  assert.deepEqual(d.feed("\x1b[200~a\x03b\x1b[201~"), [
+    { name: "paste", text: "ab" },
+  ]);
+});
+
+test("A23 editor keeps pasted tabs and survives focus changes in VS Code", async (t) => {
+  const { term, io } = harness();
+  t.after(() => term.close());
+  const result = term.editor("a\t漢");
+  io.send("\x1b[O");
+  io.send("\x1b[I");
+  io.send("\r");
+  io.send("\t");
+  io.send("\x1b[200~def test():\n\tpass\x1b[201~");
+  io.send("\x13");
+  assert.equal(await result, "a\t漢\n\tdef test():\n\tpass");
+  const b = new BufferLine("a\t漢\n12345");
+  b.move("up");
+  assert.equal(b.cursor, 2);
+  b.move("down");
+  assert.equal(b.cursor, b.text.length);
+});
+
+test("pasted slash guard resets after clearing the whole buffer", () => {
+  const b = new BufferLine();
+  b.insert("/run", true);
+  assert.equal(b.value(), "//run");
+  b.edit("ctrl+u");
+  b.insert("/help");
+  assert.equal(b.value(), "/help");
+});
+
+test("volatile transcript and command history cannot restore forgotten input", async (t) => {
+  const { term, io } = harness(false, {
+    clean: (s) => s.replaceAll("sensitive", "[hidden]"),
+  });
+  t.after(() => term.close());
+  const seen: string[] = [];
+  const run = term.run(async (text) => {
+    seen.push(text);
+  });
+  io.send("sensitive");
+  io.send("\r");
+  await tick();
+  io.output = "";
+  io.send("\x1b[A");
+  assert.doesNotMatch(io.output, /sensitive/);
+  io.send("\r");
+  await tick();
+  assert.deepEqual(seen, ["sensitive", "[hidden]"]);
+  term.write("prior-transcript");
+  term.clearHistory();
+  io.output = "";
+  io.send("\x1b[A");
+  io.send("\r");
+  io.send("/log");
+  io.send("\r");
+  await tick();
+  assert.doesNotMatch(io.output, /prior-transcript/);
+  assert.equal(seen.length, 2);
+  term.close();
+  await run;
+});
+
+test("A20 cancellation cannot reopen another approval prompt", async (t) => {
+  const { term, io } = harness();
+  t.after(() => term.close());
+  let prompt: Promise<string> | undefined;
+  const run = term.run(async (_, signal) => {
+    await new Promise<void>((r) => signal.addEventListener("abort", () => r()));
+    prompt = term.ask("should not appear");
+    await prompt;
+  });
+  io.send("work");
+  io.send("\r");
+  io.send("\x03");
+  await tick();
+  assert.ok(prompt);
+  await assert.rejects(prompt, { name: "AbortError" });
+  assert.doesNotMatch(io.output, /should not appear/);
+  term.close();
+  await run;
+});
+
+test("A21 redirected stdout does not block waiting for a keyboard", async () => {
+  const output = new MockTTY();
+  output.isTTY = false;
+  const { term, io } = harness(false, {
+    output: output as unknown as NodeJS.WriteStream,
+  });
+  await term.run(async () => assert.fail("no command expected"));
+  assert.equal(io.listenerCount("data"), 0);
+});
+
+test("slash menu identifies actual recipient and explains a policy restriction", () => {
+  const label = menu(
+    "build",
+    "https://example.test",
+    "en",
+    () => "/trust on",
+  )[0].label;
+  assert.match(label, /→ https:\/\/example.test/);
+  assert.match(label, /× \/trust on/);
+  assert.match(label, /Implement and verify/);
 });

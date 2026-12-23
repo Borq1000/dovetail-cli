@@ -142,3 +142,31 @@ test("Ranged Unicode attachments, removal, custom policy and literal slash escap
   );
   assert.doesNotMatch(denied, /included_marker/);
 });
+
+test("Queue explicit dispatch, side questions, resume limits and cancellation", (t) => {
+  const { cli } = workspace(t);
+  const initial = cli(
+    ["--plain", "--permissions", "workspace"],
+    ["/tasks add 修复 скидку", "/exit"],
+  );
+  const id = initial.match(/"id": "([a-f0-9-]{12})"/)?.[1];
+  assert.ok(id, initial);
+  const result = cli(
+    ["resume", "--last", "--plain", "--max-steps", "1"],
+    [
+      "/build",
+      "/permissions workspace",
+      "/tasks next",
+      "/ask side question",
+      "/tasks",
+      "/tasks cancel " + id,
+      "/build",
+      "/continue",
+      "/exit",
+    ],
+  );
+  assert.match(result, /"maxSteps": 1/);
+  assert.match(result, /"state": "paused"/);
+  assert.match(result, /Task already closed/);
+  assert.match(result, /"objective": "修复 скидку"/);
+});

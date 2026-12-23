@@ -23,6 +23,122 @@ function fixture(t: TestContext) {
   return { root, home, path };
 }
 
+test("A18 manual reconciliation is owner-only, idle-only, atomic and redacted", (t) => {
+  const { root, home } = fixture(t);
+  const a = new Store(root, home);
+  const b = new Store(root, home);
+  try {
+    const { id } = a.create("glm");
+    const branch = b.fork(id);
+    const tariff = { currency: "EUR", input: 2, output: 4, cached: 1 };
+    const reserved = { input: 100, output: 20 };
+    const key = a.reserve(id, "glm", reserved, tariff);
+    const usage = { input: 50, output: 10, cached: 25, reasoning: 4 };
+    const reconcile = () =>
+      a.reconcileCharge(id, key, usage, "invoice 101 Bearer TEST_SENTINEL");
+    assert.throws(reconcile, /live request/);
+    assert.throws(() => a.release(id), /live request/);
+    assert.throws(() => a.forget(id), /live request/);
+    assert.throws(() => b.markChargeUnknown(id, key), /Read-only/);
+    a.markChargeUnknown(id, key);
+    assert.throws(() => a.settle(key, usage), /open reservation/);
+    assert.throws(() => a.forget(id), /Reconcile pending/);
+    assert.throws(
+      () => b.reconcileCharge(id, key, usage, "invoice"),
+      /Read-only/,
+    );
+    assert.throws(
+      () => b.reconcileCharge(branch.id, key, usage, "invoice"),
+      /pending/,
+    );
+    assert.throws(() => a.reconcileCharge(id, key, usage, "  "), /evidence/);
+    assert.throws(
+      () => a.reconcileCharge(id, key, usage, "ю".repeat(1025)),
+      /evidence/,
+    );
+    assert.throws(
+      () => a.reconcileCharge(id, key, { ...usage, reasoning: 11 }, "invoice"),
+      BudgetError,
+    );
+    assert.throws(
+      () => a.reconcileCharge(id, key, { ...usage, input: -1 }, "invoice"),
+      BudgetError,
+    );
+    const second = a.reserve(id, "glm", reserved, tariff);
+    assert.throws(reconcile, /live request/);
+    a.settle(second, { input: 0, output: 0 });
+    assert.equal(a.usage(id).byCurrency.EUR.reservedMicros, 280);
+    assert.equal(reconcile(), 115);
+    assert.equal(b.usage(branch.id).byCurrency.EUR.spentMicros, 115);
+    assert.equal(a.usage(id).pending, 0);
+    assert.throws(reconcile, /pending/);
+    assert.throws(() => a.settle(key, usage), /reservation/);
+    const charge = a.charges(id).find((c) => c.id === key)!;
+    assert.deepEqual(charge.actual, usage);
+    assert.deepEqual(charge.meta, {
+      manual: true,
+      evidence: "invoice 101 [redacted]",
+    });
+    assert.doesNotMatch(a.export(id), /TEST_SENTINEL/);
+    assert.equal(
+      a.events(id).filter((e) => e.type === "charge.reconciled").length,
+      1,
+    );
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
+test("A18 crashed writer leaves a hold until explicit zero-usage confirmation", (t) => {
+  const { root, home } = fixture(t);
+  const tariff = { currency: "EUR", input: 5, output: 5 };
+  const limit = { currency: "EUR", maxCost: 0.001 };
+  const request = { input: 100, output: 100 };
+  const moduleUrl = new URL("../src/store/index.js", import.meta.url).href;
+  const crash = spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `
+    import {Store} from '${moduleUrl}';
+    const [root,home]=process.argv.slice(1);
+    const db=new Store(root,home);
+    const {id}=db.create("glm");
+    db.append(id,'message.user',{content:'test'});
+    db.reserve(id,"glm",${JSON.stringify(request)},${JSON.stringify(tariff)},${JSON.stringify(limit)});
+    process.exit(91);
+  `,
+    root,
+    home,
+  ]);
+  assert.equal(crash.status, 91, crash.stderr.toString());
+  const next = new Store(root, home);
+  try {
+    const { id } = next.resume();
+    const key = next.charges(id)[0].id;
+    assert.throws(
+      () => next.reserve(id, "glm", request, tariff, limit),
+      BudgetError,
+    );
+    assert.equal(
+      next.reconcileCharge(
+        id,
+        key,
+        { input: 0, output: 0 },
+        "Provider rejected before generation",
+      ),
+      0,
+    );
+    assert.equal(next.usage(id).pending, 0);
+    assert.equal(next.usage(id).byCurrency.EUR.spentMicros, 0);
+    const replacement = next.reserve(id, "glm", request, tariff, limit);
+    next.settle(replacement, request);
+    assert.equal(next.usage(id).byCurrency.EUR.spentMicros, 1000);
+  } finally {
+    next.close();
+  }
+});
+
 test("A14 abrupt process exit after effect keeps unknown and blocks repeats", (t) => {
   const { root, home } = fixture(t),
     counter = join(root, "counter");

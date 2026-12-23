@@ -17,6 +17,7 @@ export interface Status {
 }
 export interface Options {
   status: () => Status;
+  recipient?: () => string;
   clean?: (text: string) => string;
   plain?: boolean;
   lang?: "ru" | "en";
@@ -119,6 +120,17 @@ export class Terminal {
     this.erase();
     this.refresh();
   };
+  /** Clear ephemeral session data without disrupting the user's scrollback. */
+  clearHistory() {
+    this.history = [];
+    this.log = [];
+    this.position = 0;
+    this.saved = undefined;
+    this.hideMenu();
+    if (this.pending) this.pending.saved = new BufferLine();
+    else this.buffer = new BufferLine();
+    this.refresh();
+  }
   close() {
     if (this.closed) return;
     this.closed = true;
@@ -131,6 +143,10 @@ export class Terminal {
     if (this.closed) return;
     this.dispatch = dispatch;
     if (!this.interactive) {
+      if (this.input.isTTY) {
+        this.close();
+        return;
+      }
       const lines = createInterface({
         input: this.input,
         terminal: false,
@@ -183,6 +199,7 @@ export class Terminal {
     initial: string,
   ) {
     if (this.pending) throw new Error("Prompt already open");
+    this.active?.signal.throwIfAborted();
     this.start();
     this.hideMenu();
     return new Promise<string>((resolve, reject) => {
@@ -194,7 +211,7 @@ export class Terminal {
         reject,
         saved: this.buffer,
       };
-      this.buffer = new BufferLine(sanitize(initial));
+      this.buffer = new BufferLine(sanitize(initial, true));
       if (this.plain)
         this.write(
           this.pending.label + (initial ? "\n" + this.buffer.text : ""),
@@ -251,7 +268,7 @@ export class Terminal {
         this.output.write(
           (p ? "" : statusLine(state, columns) + "\n") +
             prefix +
-            (p?.secret ? "" : this.buffer.text),
+            (p?.secret ? "" : sanitize(this.buffer.text)),
         );
       }
       return;
@@ -318,7 +335,7 @@ export class Terminal {
       this.startIndex = 0;
       this.items = menu(
         text,
-        this.options.status().model,
+        this.options.recipient?.() ?? this.options.status().model,
         this.options.lang,
         this.options.unavailable,
       );
@@ -341,6 +358,8 @@ export class Terminal {
     }
   }
   private interrupt = () => {
+    this.saved = undefined;
+    this.position = this.history.length;
     if (this.active) this.active.abort();
     else if (!this.pending && !this.buffer.text) {
       this.close();
@@ -366,7 +385,10 @@ export class Terminal {
     this.timer.unref();
   };
   private key(k: Key) {
-    const name = this.options.bindings?.[k.name] ?? k.name;
+    const name =
+      k.text === undefined
+        ? (this.options.bindings?.[k.name] ?? k.name)
+        : k.name;
     if (name === "ctrl+c" || name === "ctrl+d") {
       this.interrupt();
       return;
@@ -408,6 +430,7 @@ export class Terminal {
         this.selected =
           (this.selected + d + this.items.length) % this.items.length;
       else if (!this.pending) {
+        this.hideMenu();
         this.saved ??= this.buffer;
         this.position = Math.max(
           0,
@@ -417,7 +440,7 @@ export class Terminal {
           this.position === this.history.length
             ? this.saved
             : new BufferLine(this.history[this.position]);
-        if (this.plain) this.output.write("\n" + this.buffer.text);
+        if (this.plain) this.output.write("\n" + sanitize(this.buffer.text));
       }
     } else {
       const insert = ["alt+enter", "ctrl+j", "enter"].includes(name)
@@ -425,11 +448,14 @@ export class Terminal {
         : k.text;
       if (insert !== undefined) {
         this.buffer.insert(insert, k.name === "paste");
-        if (this.plain && !this.pending?.secret) this.output.write(insert);
-      } else {
-        this.buffer.edit(name);
         if (this.plain && !this.pending?.secret)
-          this.output.write("\n" + this.buffer.text);
+          this.output.write(sanitize(insert));
+      } else {
+        if (this.pending?.editor && name === "tab") {
+          this.buffer.insert("\t");
+        } else this.buffer.edit(name);
+        if (this.plain && !this.pending?.secret)
+          this.output.write("\n" + sanitize(this.buffer.text));
       }
       this.search();
     }
@@ -442,7 +468,7 @@ export class Terminal {
     this.saved = undefined;
     if (!text.trim()) return;
     if (!/^\s*\/connect\b/.test(text)) {
-      this.history.push(text);
+      this.history.push(this.options.clean?.(text) ?? text);
       if (this.history.length > 100) this.history.shift();
       if (!this.plain) this.write("› " + text);
     }

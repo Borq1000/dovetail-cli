@@ -35,7 +35,7 @@ function* walk(
 }
 
 export function scan(root: string, name: string, args: Args) {
-  const path = normalize(root, String(args.path ?? "."));
+  const path = normalize(root, String(args.path || "."));
   const query = String(args.query ?? "");
   const deadline = Date.now() + (name === "complete" ? 700 : 3000);
   let out = "",

@@ -8,7 +8,7 @@ import { Broker } from "../dist/src/broker.js";
 import { Store } from "../dist/src/store/index.js";
 import { revision } from "../dist/src/evidence.js";
 import { Config } from "../dist/src/config.js";
-import { run, windowOf } from "../dist/src/runner.js";
+import { run, meteredProbe } from "../dist/src/runner.js";
 
 const str = { type: "string" };
 const { values: v } = parseArgs({
@@ -58,7 +58,7 @@ const folder = mkdtempSync(join(tmpdir(), "dovetail-live-"));
 const root = join(folder, "repo"),
   home = join(folder, "state");
 mkdirSync(root);
-mkdirSync(home);
+mkdirSync(home, { mode: 0o700 });
 const config = new Config(home, root);
 config.save(v.profile, p);
 config.trust(true);
@@ -144,19 +144,19 @@ class FixtureBroker extends Broker {
 try {
   report.before = verify();
   if (report.before.exitCode !== 1) throw Error("Invalid baseline");
-  const probeKey = db.reserve(
-    session.id,
-    v.profile,
-    { input: 2 * windowOf(p), output: 1024 },
-    p.tariff,
-    budget,
-  );
+  if (!maxCost && (p.tariff.input > 0 || p.tariff.output > 0))
+    throw Error("Nonzero budget required for priced probe");
   const listed = await adapter.listModels(signal);
   report.listed = listed.some((m) => m.id === p.model);
   if (!report.listed) throw Error("Requested model not in catalogue");
-  report.probe = await adapter.probe(p.model, signal);
-  if (report.probe.usage)
-    db.settle(probeKey, report.probe.usage, { probe: true });
+  report.probe = await meteredProbe(
+    db,
+    session.id,
+    v.profile,
+    p,
+    signal,
+    budget,
+  );
   if (report.probe.tools !== "yes" || !report.probe.usage)
     throw Error("Tool probe or usage unavailable");
   const broker = new FixtureBroker(

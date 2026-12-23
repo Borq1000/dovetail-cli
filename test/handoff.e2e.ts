@@ -292,3 +292,13 @@ test("A04 CLI aborts oversized handoff before network and retains prior context"
   assert.equal(events.filter((x) => x.type === "context.reset").length, 0);
   assert.equal(session.profile, "mistral");
 });
+
+test("A21 declining a queued goal leaves the session in ask mode", async (t) => {
+  const { seen, session } = await launch(t, [
+    ["/trust on", "yes"],
+    ["/goal test", "keep API", "npm test", "no"],
+    ["/status"],
+  ]);
+  assert.equal(session.mode, "ask");
+  assert.equal(seen.length, 0);
+});

@@ -249,3 +249,24 @@ test("git summary caps output, excludes private paths and rejects configured fil
   git("config", "filter.example.clean", "false");
   assert.throws(() => tools.gitSummary(), /filter/);
 });
+
+test("empty search directory means project root, never an empty file path", async (t) => {
+  const { tools, write } = workspace(t);
+  write("entry.py", "def valid(): pass");
+  write(".env", "do not disclose");
+  assert.equal(
+    await tools.search(
+      "list_files",
+      { path: "" },
+      new AbortController().signal,
+    ),
+    tools.read("list_files", {}),
+  );
+  assert.match(
+    tools.read("search_text", { path: "", query: "valid" }),
+    /entry.py/,
+  );
+  assert.doesNotMatch(tools.read("list_files", { path: "" }), /env/);
+  assert.throws(() => tools.read("read_file", { path: "" }));
+  assert.throws(() => tools.read("list_files", { path: ".." }));
+});

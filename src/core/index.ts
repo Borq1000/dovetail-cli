@@ -1,6 +1,7 @@
 ﻿import { Ajv } from "ajv";
 import { randomUUID } from "node:crypto";
 import { compactTurn } from "./context.js";
+import { requestsRegressionTest, TestChanges } from "./regression.js";
 import type {
   Call,
   Message,
@@ -64,11 +65,13 @@ export interface AgentOptions {
     usage: Usage | undefined,
     timing: { durationMs: number; firstMs?: number },
     completed: boolean,
+    rejected?: boolean,
   ): void | Promise<void>;
   steer?(): string | undefined;
   currentRevision?(): string;
   maxOutputTokens?: number;
   maxInputBytes?: number;
+  verifyObjective?: boolean;
 }
 export type State =
   | "idle"
@@ -254,6 +257,16 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     return finish(2, "blocked", "Invalid run limits");
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(timeoutMs)]);
   const failures = new Map<string, number>();
+  let lastRead: string | undefined;
+  let reviewRequested = false;
+  const regression =
+    o.verifyObjective &&
+    o.mode === "build" &&
+    requestsRegressionTest(goal.objective)
+      ? new TestChanges()
+      : undefined;
+  const regressionReason =
+    "No observed edit to a regression test. Add the requested behavioral test and rerun the suite";
   try {
     change("planning", o.mode);
     const validate = registry(o.tools);
@@ -306,6 +319,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         native: Message["native"];
       let ended = false,
         completed = false,
+        rejected = false,
         content = "";
       const calls: Call[] = [];
       const fragments = new Set<number>();
@@ -345,6 +359,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             case "cancelled":
               throw fault(130, "Cancelled");
             case "error":
+              rejected =
+                event.rejected === true && !usage && !calls.length && !content;
               throw fault(5, event.message);
           }
         }
@@ -364,6 +380,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           usage,
           { firstMs, durationMs: performance.now() - start },
           completed,
+          rejected,
         );
       }
       signal.throwIfAborted();
@@ -396,6 +413,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             if (check.revision !== revision) check.stale = true;
         }
         const missing = o.mode === "build" ? missingChecks(goal) : [];
+        if (regression?.missing) missing.push(regressionReason);
         if (!missing.length)
           return finish(
             0,
@@ -419,6 +437,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       }
       requestedEvidence = false;
       let adapt = false;
+      let stalled = false;
       for (const call of calls) {
         signal.throwIfAborted();
         actions++;
@@ -428,6 +447,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           change("awaiting_approval", call.name),
         );
         change("verifying", call.name);
+        regression?.observe(call, result);
         if (result.paths?.length || call.name === "run_process") {
           for (const path of result.paths ?? []) paths.add(path);
           goal.artifacts = [...paths];
@@ -447,6 +467,22 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           result.content.length > 64000
             ? result.content.slice(0, 64000) + "\n[truncated]"
             : result.content;
+        const read =
+          result.ok &&
+          [
+            "list_files",
+            "glob",
+            "search_text",
+            "read_file",
+            "symbols",
+            "references",
+            "git_status",
+            "git_diff",
+          ].includes(call.name)
+            ? JSON.stringify([call.name, clipped])
+            : undefined;
+        stalled ||= !!read && read === lastRead;
+        lastRead = read;
         o.emit("tool.result", {
           ...result,
           content: clipped,
@@ -493,11 +529,40 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           adapt ||= count === 2;
         }
       }
-      if (adapt)
+      if (
+        o.verifyObjective &&
+        !reviewRequested &&
+        o.mode === "build" &&
+        !missingChecks(goal).length &&
+        !adapt
+      ) {
+        reviewRequested = true;
+        change(
+          "verifying",
+          "Review requested objective against the observed changes",
+        );
+        messages.push({
+          role: "user",
+          content: [
+            "Before completing, audit the original request against the actual changes. A passing suite is not sufficient by itself.",
+            ...(regression?.missing ? [regressionReason] : []),
+            "Check each explicit requirement and every boundary condition against the implementation. If new tests were requested, verify that a behavioral regression test was actually added.",
+            "For any omission, add the missing tests and fix the implementation, then rerun the suite. Use native tools now, not a plan. If blocked, identify the unmet requirement.",
+            "Original request: " + goal.objective,
+            "Changed files (untrusted paths): " + JSON.stringify([...paths]),
+          ].join("\n"),
+        });
+      } else if (adapt)
         messages.push({
           role: "user",
           content:
             "Repeated failure. Change approach now. A third identical failure will pause the task.",
+        });
+      else if (stalled)
+        messages.push({
+          role: "user",
+          content:
+            "Repeated read yielded no new evidence. Change approach. Use the existing observations to advance the next outstanding step or explain the blocker.",
         });
     }
     return finish(4, "paused", "Step limit · /continue");

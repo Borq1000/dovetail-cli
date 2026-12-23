@@ -18,6 +18,11 @@ const path = {
   maxLength: 2048,
   description: "Relative workspace path",
 };
+const directory = {
+  ...path,
+  minLength: 0,
+  description: "Relative directory. Empty or omitted means project root",
+};
 const hash = {
   type: "string",
   pattern: "^[a-f0-9]{64}$",
@@ -59,21 +64,31 @@ export const fileTools: FileTool[] = [
     { path, start, end: start },
     ["path"],
   ),
-  read("list_files", "List files recursively under path", { path }),
+  read(
+    "list_files",
+    "List project files recursively. Omit path for the workspace root.",
+    { path: directory },
+  ),
   read(
     "glob",
     "Find files matching a workspace-relative glob",
     { pattern: query },
     ["pattern"],
   ),
-  read("search_text", "Find literal text and line numbers", { path, query }, [
-    "query",
-  ]),
-  read("symbols", "Find declarations by name fragment", { path, query }),
+  read(
+    "search_text",
+    "Find literal text and line numbers",
+    { path: directory, query },
+    ["query"],
+  ),
+  read("symbols", "Find declarations by name fragment", {
+    path: directory,
+    query,
+  }),
   read(
     "references",
     "Find lexical identifier occurrences including declarations",
-    { path, query },
+    { path: directory, query },
     ["query"],
   ),
   read("git_status", "Show changed files under workspace"),
@@ -87,13 +102,13 @@ export const fileTools: FileTool[] = [
   ),
   write(
     "replace_text",
-    "Replace one unique literal after read_file",
+    "After read_file, change one exact unique old substring to a DIFFERENT new value. Omit hash to use the last read version.",
     edit,
     required,
   ),
   write(
     "apply_patch",
-    "Batch unique literal replacements in order after reading all files",
+    "Apply ordered unique replacements after read_file. Keep all changes within one file per call. Multi-file batches require additional user approval.",
     {
       changes: {
         type: "array",

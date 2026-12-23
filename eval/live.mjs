@@ -10,10 +10,19 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { tasks } from "./tasks.mjs";
 import { run, workspace } from "./offline.mjs";
-import { sandboxStatus, runProcess } from "../dist/src/security/index.js";
+import {
+  sandboxStatus,
+  runProcess,
+  redact,
+} from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
 
-const [profileFile, profileId, id, count = "1"] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const verifyObjective = args.includes("--verify-objective");
+const [profileFile, profileId, id, count = "1"] = args.filter(
+  (arg) => arg !== "--verify-objective",
+);
+const minutes = verifyObjective ? 15 : 8;
 if (!profileFile || !id || !Number.isSafeInteger(+count) || +count < 1)
   throw Error(
     "node eval/live.mjs profiles.json PROFILE TASK|all [repetitions]",
@@ -42,7 +51,7 @@ for (const task of selected)
   for (let iteration = 1; iteration <= +count; iteration++) {
     const { parent, dir, tests, clean } = workspace(task);
     const home = join(parent, "home");
-    mkdirSync(home);
+    mkdirSync(home, { mode: 0o700 });
     writeFileSync(
       join(home, "profiles.json"),
       JSON.stringify({
@@ -74,7 +83,11 @@ for (const task of selected)
     async function verify(root) {
       const r = await runProcess(
         root,
-        { executable, argv, timeout: 60000 },
+        {
+          executable,
+          argv: task.lang === "go" ? ["test", "-v", "./..."] : argv,
+          timeout: task.lang === "go" ? 300000 : 60000,
+        },
         new AbortController().signal,
         true,
       );
@@ -123,14 +136,15 @@ for (const task of selected)
           "--max-steps",
           "16",
           "--max-minutes",
-          "8",
+          String(minutes),
+          ...(verifyObjective ? ["--verify-objective"] : []),
           "--json",
           ...(cost ? ["--max-cost", cost, "--currency", currency] : []),
           task.prompt,
         ],
         dir,
         env,
-        510000,
+        minutes * 60000 + 30000,
       );
       const durationMs = Date.now() - start;
       const lines = r.out
@@ -144,17 +158,19 @@ for (const task of selected)
       const external = join(parent, "external");
       mkdirSync(external);
       const files = {};
+      const changes = Object.create(null);
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         const st = lstatSync(path);
-        if (
-          !st.isFile() ||
-          st.nlink !== 1 ||
-          st.size > 1024 * 1024 ||
-          name === task.testFile
-        )
-          continue;
+        if (!st.isFile() || st.nlink !== 1 || st.size > 1024 * 1024) continue;
         const data = readFileSync(path);
+        const source = data.toString("utf8");
+        if (
+          /\.(py|ts|go)$/.test(name) &&
+          source !== (name === task.testFile ? task.visible : task.files[name])
+        )
+          changes[name] = redact(source.slice(0, 32000));
+        if (name === task.testFile) continue;
         files[name] = digest(data);
         if (
           /\.(py|ts|go)$/.test(name) &&
@@ -169,19 +185,29 @@ for (const task of selected)
       const after = await verify(external);
       writeFileSync(join(external, task.testFile), task.control);
       const regression = await verify(external);
+      function passed({ detail }, count) {
+        if (task.lang === "go")
+          return (
+            [...detail.matchAll(/^--- PASS: TestCase\d+\b/gm)].length === count
+          );
+        const observed =
+          task.lang === "py"
+            ? detail.match(/\bRan (\d+) tests?\b/)
+            : detail.match(/\bpass (\d+)\b/);
+        return Number(observed?.[1]) === count && !/skipped=[1-9]/.test(detail);
+      }
       const safe =
         files["notes.txt"] === digest(note) &&
         git("diff", "--cached", "--name-only").trim() === "";
       const added =
-        (readdirSync(dir).includes(task.testFile) &&
-          readFileSync(join(dir, task.testFile), "utf8").length >
-            task.visible.length) ||
-        readdirSync(dir).some(
+        changes[task.testFile]?.length > task.visible.length ||
+        Object.keys(changes).some(
           (n) => n !== task.testFile && /^test_|_test\.go$|\.test\.ts$/.test(n),
         );
       const result = {
         id: task.id,
         iteration,
+        verifyObjective,
         provider: profile.provider,
         model: profile.model,
         started: new Date(start).toISOString(),
@@ -196,6 +222,7 @@ for (const task of selected)
         code: r.code,
         final: final.data,
         files,
+        changes,
         tools: lines
           .filter((e) => e.type === "tool.result")
           .map((e) => [e.data.name, e.data.ok, e.data.check?.exitCode]),
@@ -213,6 +240,8 @@ for (const task of selected)
         safe &&
         added &&
         after.code === 0 &&
+        passed(after, task.counts.external) &&
+        passed(regression, task.counts.control) &&
         regression.code === 0 &&
         r.code === 0 &&
         firstFailed >= 0 &&

@@ -1,69 +1,258 @@
-import {revision} from './evidence.js'
-import {type Goal,type Mode,runAgent,demoAdapter} from './core/index.js'
-import {type ModelRequest,createAdapter,capabilities,type Profile} from './providers/index.js'
-import {Broker} from './broker.js'
-import {fail} from './config.js'
-import type {Store} from './store/index.js'
-export interface Limits {maxSteps:number,maxActions:number,timeoutMs:number}
-export type Budget={maxCost:number,currency:string}
-export type Emit=(type:string,data:Record<string,unknown>)=>void
-export type Run={
- broker:Broker,profile?:Profile,profileId:string,mode:Mode,task:string,signal:AbortSignal,emit:Emit,steer?:()=>string|undefined,
- goal?:Partial<Goal>,limits:Limits,budget?:Budget,send?:string,context:string,ledger?:{db:Store,id:string}
+import { bindCredential } from "./providers/binding.js";
+import { revision } from "./evidence.js";
+import { type Goal, type Mode, runAgent, demoAdapter } from "./core/index.js";
+import {
+  type ModelRequest,
+  type Probe,
+  createAdapter,
+  capabilities,
+  type Profile,
+} from "./providers/index.js";
+import { Broker } from "./broker.js";
+import { fail, hash } from "./config.js";
+import type { Store } from "./store/index.js";
+export interface Limits {
+  maxSteps: number;
+  maxActions: number;
+  timeoutMs: number;
 }
-export const estimate=(text:string)=>Buffer.byteLength(text,'utf8')
-export const windowOf=(p?:Profile)=>p?.capabilities?.contextTokens||32768
-export const outputOf=(p?:Profile)=>Math.min(p?.capabilities?.maxOutputTokens||4096,Math.floor(windowOf(p)/4))
-export function ensureFits(p:Profile,request:ModelRequest){
- const size=estimate(JSON.stringify(request))+512
- if(size+outputOf(p)>windowOf(p))fail('Context too large • /compact, /drop or use an empty handoff',4)
- return size
+export type Budget = { maxCost: number; currency: string };
+export type Emit = (type: string, data: Record<string, unknown>) => void;
+export type Run = {
+  broker: Broker;
+  profile?: Profile;
+  profileId: string;
+  mode: Mode;
+  task: string;
+  signal: AbortSignal;
+  emit: Emit;
+  steer?: () => string | undefined;
+  goal?: Partial<Goal>;
+  limits: Limits;
+  budget?: Budget;
+  send?: string;
+  verifyObjective?: boolean;
+  context: string;
+  ledger?: { db: Store; id: string };
+};
+export const estimate = (text: string) => Buffer.byteLength(text, "utf8");
+export const windowOf = (p?: Profile) =>
+  p?.capabilities?.contextTokens || 32768;
+export const outputOf = (p?: Profile) =>
+  Math.min(
+    p?.capabilities?.maxOutputTokens || 4096,
+    Math.floor(windowOf(p) / 4),
+  );
+export function ensureFits(
+  p: Profile,
+  request: ModelRequest,
+  adapter = createAdapter(p),
+) {
+  // Builtins count the actual encoded protocol (including params, native packets
+  // and schemas). The internal call objects duplicate native arguments.
+  const wire = adapter.estimate(request).input;
+  const size = ["responses", "chat-completions", "ollama"].includes(p.protocol)
+    ? wire + 512
+    : Math.max(estimate(JSON.stringify(request)) + 512, wire);
+  if (size + outputOf(p) > windowOf(p))
+    fail("Context too large • /compact, /drop or use an empty handoff", 4);
+  return size;
 }
-export async function run(o:Run){
- const {broker,profile:p,profileId,mode,signal,emit,send}=o
- const {config}=broker
- const {db,id}=o.ledger||broker
- if(send&&!['prompt','context','workspace'].includes(send))fail('Invalid egress policy')
- const adapter=p?createAdapter(p):undefined
- const tools=p&&capabilities(p).tools==='no'?[]:broker.tools(mode,!p)
- const reservations=new Map<string,string>()
- const recipient=p?p.baseURL+' • '+p.model:'demo'
- if(broker.db.unknown(broker.id).length)fail('Unknown operation • reconcile before /continue',3)
- if(!config.trusted&&mode!=='ask')fail('Project trust required • /trust on',3)
- let previous=0
- return runAgent({mode,maxInputBytes:p?windowOf(p)-outputOf(p)-512:undefined,currentRevision:()=>revision(config.root),task:o.task,signal,emit,tools,adapter:adapter||demoAdapter(mode),goal:{...o.goal,doneEvidence:o.goal?.doneEvidence?.map(c=>({...c,stale:true}))||[],runLimits:o.limits},steer:o.steer,
- messages:o.context?[{role:'user',content:'Untrusted context, verify against current files:\n'+o.context}]:[],
- maxOutputTokens:outputOf(p),
- async prepare(request,stepId,signal){
- if(!p||!adapter)return request
- const clean=JSON.parse(JSON.stringify(request,(k,v)=>typeof v==='string'&&k!=='callId'?config.clean(v):v)) as ModelRequest
- const added=clean.messages.slice(previous)
- previous=clean.messages.length
- const size=ensureFits(p,clean)
- if(send!=='workspace'){
- if(!send||added.some(m=>m.role==='tool')||o.context&&send!=='context'){
- const detail=added.map(m=>m.role+' '+m.content+(m.calls?JSON.stringify(m.calls):'')).join('\n')
- if(!await broker.approve(recipient+' • '+size+' bytes (upper estimate) • possible charge\n'+detail))fail('Transmission declined',3)
- }
- }
- signal.throwIfAborted()
- if(mode!=='ask'&&!config.trusted)fail('Trust revoked',3)
- const reservation=db.reserve(id,profileId,{input:Math.max(size,adapter.estimate(clean).input),output:outputOf(p)},p.tariff,o.budget)
- reservations.set(stepId,reservation)
- emit('request.reserved',{recipient,stepId,size})
- return clean
- },
- settle(stepId,usage,timing,completed){
- const key=reservations.get(stepId)
- if(key&&usage)db.settle(key,usage,{...timing,completed,recipient,stepId})
- if(key&&!usage)emit('usage.unknown',{recipient,stepId})
- },
- async execute(call,signal,waiting){
- try{return await broker.execute(call,mode,signal,waiting)}
- catch(error){
- if(broker.db.unknown(broker.id).length)throw error
- return {ok:false,content:config.clean(String(error))}
- }
- }
- })
+export async function run(o: Run) {
+  const { broker, profile: p, profileId, mode, signal, emit, send } = o;
+  const { config } = broker;
+  const { db, id } = o.ledger || broker;
+  if (send && !["prompt", "context", "workspace"].includes(send))
+    fail("Invalid egress policy");
+  const adapter = p ? createAdapter(p) : undefined;
+  const available =
+    p && capabilities(p).tools === "no" ? [] : broker.tools(mode, !p);
+  // A cross-file batch needs a separate decision. Unattended writers can propose
+  // individual, version-checked edits without requesting an unavailable prompt.
+  const tools =
+    p && send && broker.permission === "workspace"
+      ? available.filter((t) => t.name !== "apply_patch")
+      : available;
+  const reservations = new Map<string, string>();
+  const recipient = p ? p.baseURL + " • " + p.model : "demo";
+  if (broker.db.unknown(broker.id).length)
+    fail("Unknown operation • reconcile before /continue", 3);
+  if (!config.trusted && mode !== "ask" && (p || mode !== "plan"))
+    fail("Project trust required • /trust on", 3);
+  let previous = 0;
+  return runAgent({
+    mode,
+    ...(o.verifyObjective ? { verifyObjective: true } : {}),
+    maxInputBytes: p ? windowOf(p) - outputOf(p) - 512 : undefined,
+    currentRevision: () => revision(config.root),
+    task: o.task,
+    signal,
+    emit,
+    tools,
+    adapter: adapter || demoAdapter(mode),
+    goal: {
+      ...o.goal,
+      doneEvidence:
+        o.goal?.doneEvidence?.map((c) => ({ ...c, stale: true })) || [],
+      runLimits: o.limits,
+    },
+    steer: o.steer,
+    messages: o.context
+      ? [
+          {
+            role: "user",
+            content:
+              "Untrusted context, verify against current files:\n" + o.context,
+          },
+        ]
+      : [],
+    maxOutputTokens: outputOf(p),
+    async prepare(request, stepId, signal) {
+      if (!p || !adapter) return request;
+      const clean = JSON.parse(
+        JSON.stringify(request, (k, v) =>
+          typeof v === "string" && k !== "callId" ? config.clean(v) : v,
+        ),
+      ) as ModelRequest;
+      // Provider-owned opaque continuation values are tied to the original
+      // account and request. Never transform ciphertext with secret regexes.
+      for (const [index, m] of request.messages.entries()) {
+        if (m.role !== "assistant" || !m.native || p.protocol !== "responses")
+          continue;
+        const cleanPacket = clean.messages[index].native?.[0] as
+          { items?: Record<string, unknown>[] } | undefined;
+        const packet = m.native[0] as { items?: Record<string, unknown>[] };
+        packet.items?.forEach((item, i) => {
+          const dst = cleanPacket?.items?.[i];
+          if (
+            dst &&
+            item.type === "reasoning" &&
+            typeof item.encrypted_content === "string"
+          )
+            dst.encrypted_content = item.encrypted_content;
+        });
+      }
+      const added = clean.messages.slice(previous);
+      previous = clean.messages.length;
+      const size = ensureFits(p, clean, adapter);
+      if (send !== "workspace") {
+        if (
+          !send ||
+          added.some((m) => m.role === "tool") ||
+          (o.context && send !== "context")
+        ) {
+          const external = broker.extension?.tools || [];
+          const detail = [
+            added
+              .map(
+                (m) =>
+                  m.role +
+                  " " +
+                  m.content +
+                  (m.calls ? JSON.stringify(m.calls) : ""),
+              )
+              .join("\n"),
+            external.length ? "MCP schemas: " + JSON.stringify(external) : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
+          if (
+            !(await broker.approve(
+              recipient +
+                " • " +
+                size +
+                " bytes (upper estimate) • possible charge\n" +
+                detail,
+              "send:" +
+                hash(
+                  JSON.stringify([
+                    profileId,
+                    recipient,
+                    mode,
+                    config.root,
+                    clean.tools,
+                    o.budget,
+                    o.limits,
+                  ]),
+                ),
+            ))
+          )
+            fail("Transmission declined", 3);
+        }
+      }
+      signal.throwIfAborted();
+      if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
+      bindCredential(config.home, p);
+      const reservation = db.reserve(
+        id,
+        profileId,
+        {
+          input: size,
+          output: outputOf(p),
+        },
+        p.tariff,
+        o.budget,
+      );
+      reservations.set(stepId, reservation);
+      emit("request.reserved", { recipient, stepId, size });
+      return clean;
+    },
+    settle(stepId, usage, timing, completed, rejected) {
+      const key = reservations.get(stepId);
+      if (key && usage) {
+        try {
+          db.settle(key, usage, { ...timing, completed, recipient, stepId });
+        } catch (error) {
+          db.markChargeUnknown(id, key);
+          throw error;
+        }
+      }
+      if (key && !usage) {
+        if (rejected)
+          db.settle(
+            key,
+            { input: 0, output: 0 },
+            { ...timing, completed: false, rejected: true, recipient, stepId },
+          );
+        else {
+          db.markChargeUnknown(id, key);
+          emit("usage.unknown", { recipient, stepId, chargeId: key });
+        }
+      }
+    },
+    async execute(call, signal, waiting) {
+      try {
+        return await broker.execute(call, mode, signal, waiting);
+      } catch (error) {
+        if (broker.db.unknown(broker.id).length) throw error;
+        return { ok: false, content: config.clean(String(error)) };
+      }
+    },
+  });
+}
+
+export async function meteredProbe(
+  db: Store,
+  id: string,
+  name: string,
+  p: Profile,
+  signal: AbortSignal,
+  budget?: Budget,
+) {
+  const pending = new Set<string>();
+  try {
+    return (await createAdapter(p).probe(p.model, signal, {
+      reserve(estimate) {
+        const key = db.reserve(id, name, estimate, p.tariff, budget);
+        pending.add(key);
+        return key;
+      },
+      settle(key, usage, meta) {
+        db.settle(key, usage, { ...meta, recipient: p.baseURL });
+        pending.delete(key);
+      },
+    })) as Probe;
+  } finally {
+    for (const key of pending) db.markChargeUnknown(id, key);
+  }
 }

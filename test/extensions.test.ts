@@ -17,7 +17,7 @@ function fixture(t: TestContext) {
   );
   const home = join(base, "home"),
     root = join(base, "root");
-  mkdirSync(home,{mode:0o700});
+  mkdirSync(home, { mode: 0o700 });
   mkdirSync(root);
   const put = (name: string, text: string) => {
     const file = join(base, name);

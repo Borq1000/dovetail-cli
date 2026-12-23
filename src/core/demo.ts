@@ -109,7 +109,7 @@ export function demoAdapter(
         "Демо без модели. В режиме build можно проверить скидки в dovetail-demo.json и исправить ставку студента с 15 до 10. Для произвольных задач выберите /model.",
       );
     if (state.phase === "inspect") return inspect();
-    const previous = request.messages.at(-1);
+    const previous = request.messages.findLast((m) => m.role === "tool");
     if (previous?.role !== "tool")
       throw new Error("Demo needs the last tool result");
     const { ok, content } = JSON.parse(previous.content);

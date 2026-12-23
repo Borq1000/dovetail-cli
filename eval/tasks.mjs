@@ -85,6 +85,10 @@ function fixture(id, objective, files, setup, regression, failing, hidden) {
     files,
     command,
     testFile: names[lang],
+    counts: {
+      control: regression.length,
+      external: regression.length + failing.length + hidden.length,
+    },
     control: tests(regression),
     visible: tests([...regression, ...failing]),
     external: tests([...regression, ...failing, ...hidden]),

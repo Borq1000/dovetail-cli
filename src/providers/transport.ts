@@ -2,6 +2,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Profile } from "./types.js";
 
 export class ProtocolError extends Error {}
+// Only explicit refusal before the generation stream can release a reservation.
+// Timeouts, failed bodies and transport errors have unknown billing status.
+export class RequestRefused extends ProtocolError {}
 
 export function credential(p: Profile) {
   if (!p.apiKeyEnv) return "";
@@ -66,7 +69,10 @@ export async function request(
             : code >= 300 && code < 400
               ? "redirect refused"
               : "provider request failed";
-    throw new ProtocolError("HTTP " + code + " " + reason);
+    const ErrorType = [401, 403, 404, 405, 413, 415, 422, 429].includes(code)
+      ? RequestRefused
+      : ProtocolError;
+    throw new ErrorType("HTTP " + code + " " + reason);
   }
 }
 
