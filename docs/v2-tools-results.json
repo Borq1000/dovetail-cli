@@ -166,5 +166,12 @@
     "job-tools.test F179, security.test",
     "Публичный example.com ответил HTML с Example Domain. Проверены ограничения на адреса",
     "Публичный HTTP(S) без авторизации, редиректов и двоичных данных, до 64 КиБ"
+  ],
+  "F296": [
+    "Частично",
+    "src/voice.ts · voiceDraft, interactive.dispatch /voice",
+    "voice.test F296, test/voice_conpty.py",
+    "Локальный faster-whisper-small распознал синтетический WAV. Через ConPTY проверены отказ до распознавания, редактор и отказ до отправки без сохранения черновика",
+    "Микрофон и русская речь не проверялись. На тестовой Windows системный распознаватель System.Speech недоступен"
   ]
 }

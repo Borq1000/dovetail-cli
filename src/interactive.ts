@@ -1306,6 +1306,67 @@ export async function interactive(o: Options) {
         show(result || "No matches");
         break;
       }
+      case "voice": {
+        const { voiceDraft, voiceRequest, voiceStatus } =
+          await import("./voice.js");
+        if (arg === "status") {
+          show(voiceStatus());
+          break;
+        }
+        writer();
+        trusted();
+        if (!tty) fail("Voice requires an interactive TTY", 3);
+        const { authorize } = await import("./security/index.js");
+        const generation = c.trustVersion;
+        const permission = broker.permission;
+        const lang = c.settings.lang === "en" ? "en" : "ru";
+        const authorized = () =>
+          generation === c.trustVersion &&
+          id === s.id &&
+          !s.readOnly &&
+          permission === broker.permission &&
+          canRead() &&
+          permission !== "custom" &&
+          authorize({
+            mode: s.mode,
+            permission,
+            effect: "process",
+            trusted: c.trusted,
+            sandbox: false,
+          }) === "ask";
+        if (!authorized())
+          fail(
+            "Voice requires /build and permission to approve a local helper process",
+            3,
+          );
+        const draft = await voiceDraft({
+          root,
+          request: voiceRequest(arg, lang),
+          signal,
+          authorized,
+          approve,
+        });
+        if (!draft) break;
+        const text = await ui.editor(c.clean(draft));
+        signal.throwIfAborted();
+        if (!text.trim() || !authorized()) break;
+        const target = profile()?.baseURL ?? "demo";
+        if (
+          await approve(
+            (lang === "en"
+              ? "Submit this edited voice task to "
+              : "Передать отредактированную голосовую задачу в ") +
+              target +
+              "?",
+          )
+        ) {
+          signal.throwIfAborted();
+          if (!authorized()) fail("Voice access changed", 3);
+          // Treat the edited draft as task data. Never dispatch slash commands.
+          await task(text, signal);
+        }
+        break;
+      }
       case "editor": {
         const text = await ui.editor(arg);
         if (text) await task(text, signal);

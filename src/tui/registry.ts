@@ -77,6 +77,13 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Resolve definition",
   ],
   ["document", "file [key]", "Чтение документа", "Inspect a document"],
+  [
+    "voice",
+    "[status|[ru|en] [file path.wav]]",
+    "Голосовой черновик с подтверждением",
+    "Review a local voice draft",
+    true,
+  ],
   ["context", "", "Состав и размер запроса", "Inspect context and size"],
   [
     "editor",
