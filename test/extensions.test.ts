@@ -84,6 +84,21 @@ test("skill collisions demand explicit source and output stays data", async (t) 
   assert.equal((await call("project:docs")).text, "/trust on");
 });
 
+test("F136 ignoring project skills in another root keeps user skills available", async (t) => {
+  const { home, root, put } = fixture(t);
+  const other = join(dirname(root), "other");
+  put("home/skills/docs/SKILL.md", "global");
+  put("root/.agents/skills/docs/SKILL.md", "alpha");
+  put("other/.agents/skills/docs/SKILL.md", "ignored");
+  put("other/.dovetailignore", ".agents/skills/\n");
+  const load = (cwd: string, arg: string) =>
+    template(home, cwd, "skills", arg, async () => true);
+  assert.equal((await load(root, "project:docs")).text, "alpha");
+  assert.equal((await load(other, "")).text, "user:docs");
+  assert.equal((await load(other, "user:docs")).text, "global");
+  await assert.rejects(load(other, "project:docs"), /Unknown/);
+});
+
 test("F134 suggestions rank descriptions only and require an unambiguous skill", async (t) => {
   const { home, root, put } = fixture(t);
   const file = "home/skills/opal/SKILL.md";

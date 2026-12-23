@@ -1,4 +1,4 @@
-"""F134, F135, F139. Build first, then run with pywinpty, Git and Windows ConPTY."""
+"""F134, F135, F138, F139. Build first, then run with pywinpty, Git and Windows ConPTY."""
 
 from contextlib import closing, ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -136,6 +136,37 @@ def check(temp, stack):
     term.enter("y")
     transmit(4, "SQL_GUIDE items in data in.sql")
     assert "CSV_GUIDE" not in str(packets[-1])
+
+    # Approval of the template and approval of the provider packet are
+    # separate prompts. Mutate the reviewed source only at the latter.
+    def stale_send(path, replacement):
+        term.send("y", "workspace все разрешённые данные")
+        original = path.read_text(encoding="utf-8")
+        put(path, replacement)
+        outcome = term.send("y", "Extension changed during approval")
+        term.expect()
+        assert len(packets) == 4, outcome
+        put(path, original)
+
+    suggest("Check CSV imports during review")
+    stale_send(skill, content + "_SWAPPED")
+    assert "AUDIT_TARGET stale.ts" in term.send("/audit stale.ts", "y/N")
+    stale_send(commands / "audit.json", '{"version":1,"parameters":["file"],"resources":[]}')
+    assert "SQL_GUIDE books in x.sql" in term.send("/skills user:jade books x.sql", "y/N")
+    stale_send(home / "skills/jade/SKILL.md", "replaced")
+
+    term.send("/plan", '"mode": "plan"')
+    term.expect()
+    assert "CSV_GUIDE" in term.send("/skills assign plan project:opal", "y/N")
+    term.send("y", "project:opal")
+    term.expect()
+    assert "CSV_GUIDE" in term.send("/delegate plan Read data", "y/N")
+    assert "CSV_GUIDE" in term.send("y", "y/N")
+    put(skill, content + "_SWAPPED")
+    term.send("y", "Extension changed during approval")
+    term.expect()
+    assert len(packets) == 4
+    put(skill, content)
     for mode, n in [("plan", 5), ("build", 6)]:
         task = f"Check CSV imports during {mode}"
         if mode == "plan":
@@ -158,10 +189,16 @@ def check(temp, stack):
         ("project:audit", "approved"), ("project:audit", "declined"),
         ("project:opal", "declined"), ("project:opal", "blocked"),
         ("project:opal", "approved"), ("user:jade", "approved"),
+        ("project:opal", "approved"), ("project:opal", "blocked"),
+        ("project:audit", "approved"), ("project:audit", "blocked"),
+        ("user:jade", "approved"), ("user:jade", "blocked"),
         ("project:opal", "approved"), ("project:opal", "approved")
     ], reviews
+    for approved, blocked in zip(reviews[6:12:2], reviews[7:12:2]):
+        assert blocked["stage"] == "dispatch"
+        assert blocked["digest"] == approved["digest"]
     assert "CSV_GUIDE" not in str(reviews) and "report.ts" not in str(reviews)
-    print(f"PASS F134 F135 F139 ConPTY, {len(packets)} requests, {len(reviews)} reviews")
+    print(f"PASS F134 F135 F138 F139 ConPTY, {len(packets)} requests, {len(reviews)} reviews")
 
 
 if __name__ == "__main__":

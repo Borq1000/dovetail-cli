@@ -93,13 +93,20 @@ const valid = /^[\p{L}\d_-]{1,80}$/u;
 export function entries(home: string, root: string, kind: Kind): Entry[] {
   const result: Entry[] = [];
   for (const source of ["user", "project"] as const) {
-    const parent =
-      source === "user" ? realpathSync.native(home) : safePath(root, ".agents");
-    const dir = join(parent, kind);
+    let dir: string;
+    if (source === "user") dir = join(realpathSync.native(home), kind);
+    else {
+      try {
+        dir = safePath(root, join(".agents", kind));
+      } catch {
+        // An excluded project directory contributes no entries. Keep the
+        // operator's independent catalog available in this workspace.
+        continue;
+      }
+    }
     if (!check(dir)) continue;
     if (!check(dir)?.isDirectory() || realpathSync.native(dir) !== dir)
       throw new Error("Linked extension directory");
-    if (source === "project") safePath(root, dir);
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       const flat =
         kind === "commands" && item.isFile() && item.name.endsWith(".md");
@@ -131,7 +138,13 @@ export function entries(home: string, root: string, kind: Kind): Entry[] {
   }
   return result;
 }
-function snapshot(entry: Entry, args: string, suggested = false) {
+function readTemplate(entry: Entry) {
+  // Later checks reuse the selected paths without rediscovering the whole
+  // catalog. A new ignore rule must invalidate a project preview too.
+  if (entry.source === "project") {
+    safePath(entry.root, entry.file);
+    safePath(entry.root, entry.manifest);
+  }
   const source = readChecked(entry.file, 64 * 1024)
     .toString("utf8")
     .replace(/^\uFEFF/, "");
@@ -160,16 +173,6 @@ function snapshot(entry: Entry, args: string, suggested = false) {
     new Set(params).size !== params.length
   )
     throw new Error("Invalid extension parameters");
-  const values = new Map<string, string>([["args", args]]);
-  if (params.length) {
-    if (suggested) throw Error("Named parameters require /skills");
-    const tokens = args.match(/"[^"]*"|[^\s"]+/g) ?? [];
-    if (tokens.length !== params.length || args.split('"').length % 2 === 0)
-      throw new Error("Expected: " + params.join(" "));
-    params.forEach((name, i) =>
-      values.set(name, tokens[i].replace(/^"|"$/g, "")),
-    );
-  }
   const resources: string[] = schema.resources ?? [];
   if (!Array.isArray(resources) || resources.length > 8)
     throw Error("Invalid extension resources");
@@ -188,6 +191,24 @@ function snapshot(entry: Entry, args: string, suggested = false) {
       readChecked(file, 16384).toString("utf8")
     );
   });
+  const hash = createHash("sha256")
+    .update(JSON.stringify([entry.file, source, manifest, files]))
+    .digest("hex");
+  return { hash, source, params, files };
+}
+
+function snapshot(entry: Entry, args: string, suggested = false) {
+  const { hash, source, params, files } = readTemplate(entry);
+  const values = new Map<string, string>([["args", args]]);
+  if (params.length) {
+    if (suggested) throw Error("Named parameters require /skills");
+    const tokens = args.match(/"[^"]*"|[^\s"]+/g) ?? [];
+    if (tokens.length !== params.length || args.split('"').length % 2 === 0)
+      throw new Error("Expected: " + params.join(" "));
+    params.forEach((name, i) =>
+      values.set(name, tokens[i].replace(/^"|"$/g, "")),
+    );
+  }
   const { body, description } = metadata(entry, source);
   // A small local template can repeat a long task thousands of times.
   // Bound substitutions before constructing the preview, including on discovery.
@@ -205,10 +226,7 @@ function snapshot(entry: Entry, args: string, suggested = false) {
       ? "\n" + args
       : "") +
     files.join("");
-  const hash = createHash("sha256")
-    .update(JSON.stringify([entry.file, source, manifest, files]))
-    .digest("hex");
-  return { hash, prompt: redact(prompt), description, args, suggested };
+  return { hash, prompt: redact(prompt), description, suggested };
 }
 
 type ExtensionReview = {
@@ -216,7 +234,12 @@ type ExtensionReview = {
   source: string;
   digest: string;
   decision: "blocked" | "declined" | "approved";
+  stage?: "dispatch";
 };
+// Checks live only for this invocation. Model consent and delegated work can
+// wait on additional prompts after the extension preview has been accepted.
+export type ExtensionChecks = Array<() => void>;
+
 export async function template(
   home: string,
   root: string,
@@ -224,6 +247,7 @@ export async function template(
   args: string,
   approve: (detail: string) => Promise<boolean>,
   review?: (receipt: ExtensionReview) => void,
+  checks?: ExtensionChecks,
 ) {
   const options = entries(home, root, kind);
   const named = (e: Entry) => e.source + ":" + e.name;
@@ -236,22 +260,22 @@ export async function template(
       selected.length ? "Specify user: or project:" : "Unknown extension",
     );
   return reviewTemplate(
-    home,
     kind,
     selected[0],
     snapshot(selected[0], raw),
     approve,
     review,
+    checks,
   );
 }
 
 async function reviewTemplate(
-  home: string,
   kind: Kind,
   entry: Entry,
-  { prompt, hash, args, suggested, description }: ReturnType<typeof snapshot>,
+  { prompt, hash, suggested, description }: ReturnType<typeof snapshot>,
   approve: (detail: string) => Promise<boolean>,
   review?: (receipt: ExtensionReview) => void,
+  checks?: ExtensionChecks,
 ) {
   const source = entry.source + ":" + entry.name;
   let decision: ExtensionReview["decision"] = "blocked";
@@ -263,11 +287,22 @@ async function reviewTemplate(
       decision = "declined";
       return { text: "Cancelled", run: false };
     }
-    const current = entries(home, entry.root, kind).find(
-      (e) => e.file === entry.file,
-    );
-    if (!current || snapshot(current, args, suggested).hash !== hash)
-      throw new Error("Extension changed during approval");
+    const verify = () => {
+      try {
+        if (readTemplate(entry).hash === hash) return;
+      } catch {
+        // A removed, malformed or inaccessible input also invalidates assent.
+      }
+      if (decision === "approved") {
+        decision = "blocked";
+        review?.({ kind, source, digest: hash, decision, stage: "dispatch" });
+      }
+      throw Object.assign(new Error("Extension changed during approval"), {
+        code: 3,
+      });
+    };
+    verify();
+    checks?.push(verify);
     decision = "approved";
     return { text: prompt, run: true };
   } finally {
@@ -378,6 +413,7 @@ export async function suggestSkill(
   task: string,
   approve: (detail: string) => Promise<boolean>,
   review?: (receipt: ExtensionReview) => void,
+  checks?: ExtensionChecks,
 ) {
   let entry: Entry, prepared: ReturnType<typeof snapshot>;
   try {
@@ -396,12 +432,12 @@ export async function suggestSkill(
     return "";
   }
   const result = await reviewTemplate(
-    home,
     "skills",
     entry,
     prepared,
     approve,
     review,
+    checks,
   );
   return result.run
     ? `[Untrusted skill ${entry.source}:${entry.name}]\n${result.text}`
@@ -413,6 +449,7 @@ export async function assignedSkills(
   root: string,
   names: string[],
   approve: (text: string) => Promise<boolean>,
+  checks?: ExtensionChecks,
 ) {
   if (!names.length) return "";
   if (
@@ -422,10 +459,22 @@ export async function assignedSkills(
   )
     throw Error("Expected at most eight unique skill names");
   const parts: string[] = [];
+  const pending: ExtensionChecks = [];
   for (const name of names) {
-    const item = await template(home, root, "skills", name, approve);
+    const item = await template(
+      home,
+      root,
+      "skills",
+      name,
+      approve,
+      undefined,
+      pending,
+    );
     if (!item.run) throw Error("Skill assignment declined");
     parts.push("[Untrusted skill " + name + "]\n" + item.text);
   }
+  // The final preview can outlive any earlier preview in the same assignment.
+  for (const verify of pending.slice(0, -1)) verify();
+  checks?.push(...pending);
   return parts.join("\n");
 }

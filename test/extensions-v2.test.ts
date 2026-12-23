@@ -81,6 +81,61 @@ test("F133–138 front matter, description matching, references and changed reso
     template(home, root, "skills", "audit", async () => true),
   );
 });
+test("F138 approving another skill must not validate a stale reference from the first", async (t) => {
+  const { home, root, put } = fixture(t);
+  put("skills/one/SKILL.md", "First");
+  put(
+    "skills/one/manifest.json",
+    '{"version":1,"resources":["references/guide.md"]}',
+  );
+  put("skills/one/references/guide.md", "Guide v1");
+  put("skills/two/SKILL.md", "Second");
+  const names = ["project:one", "project:two"];
+  const previews: string[] = [];
+  await assert.rejects(
+    assignedSkills(home, root, names, async (text) => {
+      previews.push(text);
+      if (previews.length === 2)
+        put("skills/one/references/guide.md", "Guide v2");
+      return true;
+    }),
+    /changed during approval/,
+  );
+  assert.match(previews[0], /Guide v1/);
+  assert.match(previews[1], /Second/);
+  const retry = await assignedSkills(home, root, names, async () => true);
+  assert.match(retry, /Guide v2[\s\S]*Second/);
+  assert.doesNotMatch(retry, /Guide v1/);
+});
+
+test("F137 user scripts remain bound to the reviewed file through broker launch", async (t) => {
+  const { home, s, broker } = fixture(t);
+  const skill = join(home, "skills", "sample");
+  const script = join(skill, "scripts", "check.js");
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "sample");
+  const code = "console.log('old')";
+  writeFileSync(script, code);
+  let dispatched = false;
+  broker.execute = async (call, mode, signal, waiting, isolated, current) => {
+    assert.equal(isolated, true);
+    assert.deepEqual(call.arguments.argv, ["-e", code]);
+    assert.equal(current?.(), true);
+    writeFileSync(script, "console.log('new')");
+    if (current?.() === false) throw Error("Script changed");
+    dispatched = true;
+    return { ok: true, content: "started" };
+  };
+  const run = () =>
+    skillScript(broker, s, "user:sample check.js", AbortSignal.timeout(10000));
+  await assert.rejects(run(), /Script changed/);
+  assert.equal(dispatched, false);
+  broker.approve = async () => {
+    writeFileSync(script, code);
+    return true;
+  };
+  await assert.rejects(run(), /Script changed/);
+});
 test("F144–155 hooks are opt-in, immutable after consent, gate prompt/tool/child, never emit raw payload", async (t) => {
   const { db, s, config, put, broker } = fixture(t);
   const policy = JSON.stringify({

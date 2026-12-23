@@ -304,12 +304,22 @@ export async function skillScript(
     !allowed()
   )
     throw Error("Script permission changed");
-  if (load() !== code) throw Error("Script changed");
+  // User scripts are outside the project revision that the process broker
+  // checks. Keep this binding active through its separate process consent.
+  const current = () => {
+    try {
+      return b.config === config && load() === code;
+    } catch {
+      return false;
+    }
+  };
+  if (!current()) throw Error("Script changed");
   return b.execute(
     { name: "run_process", id: randomUUID(), arguments: spec },
     s.mode,
     signal,
     undefined,
     true,
+    current,
   );
 }

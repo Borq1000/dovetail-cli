@@ -98,6 +98,7 @@ import {
   rules,
   template,
   type Kind,
+  type ExtensionChecks,
   catalog as extensionCatalog,
   assignedSkills,
   suggestSkill,
@@ -1375,10 +1376,11 @@ export async function interactive(o: Options) {
     signal: AbortSignal,
     goal?: Partial<Goal>,
     mode = s.mode as Mode,
-    { extra = "", reviewScope, hypothesis }: {
+    { extra = "", reviewScope, hypothesis, checks }: {
       extra?: string;
       reviewScope?: string;
       hypothesis?: string;
+      checks?: ExtensionChecks;
     } = {},
   ) {
     writer();
@@ -1512,6 +1514,12 @@ export async function interactive(o: Options) {
         if (impact && mode === "review") show(impact);
       }
       out = await run({
+        verifyScope: checks?.length
+          ? () => {
+              if (!authorize()) fail("Extension permission revoked", 3);
+              for (const verify of checks) verify();
+            }
+          : undefined,
         accounting: { strategyRun: turn, goalId: goal?.queueId },
         control: management && {
           ...management,
@@ -1698,17 +1706,26 @@ export async function interactive(o: Options) {
     return result;
   }
   async function invokeTemplate(kind: Kind, args: string, signal: AbortSignal) {
-    const result = await template(home, root, kind, args, approve, (review) =>
-      record("extension.review", review),
+    const checks: ExtensionChecks = [];
+    const result = await template(
+      home,
+      root,
+      kind,
+      args,
+      approve,
+      (review) => record("extension.review", review),
+      checks,
     );
     if (result.run) {
+      signal.throwIfAborted();
       trusted();
-      await task(result.text, signal);
+      await task(result.text, signal, undefined, s.mode as Mode, { checks });
     } else show(result.text);
   }
   async function promptTask(text: string, signal: AbortSignal) {
     writer();
     let skill = "";
+    const checks: ExtensionChecks = [];
     if (tty && canRead() && profile()) {
       assertPrompt(db, s.id, text);
       skill = await suggestSkill(
@@ -1723,6 +1740,7 @@ export async function interactive(o: Options) {
             ) + "\n" + detail,
           ),
         (review) => record("extension.review", review),
+        checks,
       );
       signal.throwIfAborted();
       if (skill) {
@@ -1730,7 +1748,10 @@ export async function interactive(o: Options) {
         assertPrompt(db, s.id, skill);
       }
     }
-    await task(text, signal, undefined, s.mode as Mode, { extra: skill });
+    await task(text, signal, undefined, s.mode as Mode, {
+      extra: skill,
+      checks,
+    });
   }
   async function dispatch(line: string, signal: AbortSignal) {
     turn = randomUUID();
@@ -1921,6 +1942,7 @@ export async function interactive(o: Options) {
                       source: data.source,
                       digest: data.digest,
                       decision: data.decision,
+                      stage: data.stage,
                     }
                   : {
                       seq,
@@ -3370,9 +3392,16 @@ export async function interactive(o: Options) {
       (details?.[i]?.spec ?? thread?.spec)?.readPaths,
     );
     const scoped = readPaths.some(paths => paths !== undefined);
+    const skillChecks = profiles.map((): ExtensionChecks => []);
     const skills =
       kind === "delegate" && !thread && !branch
-        ? await assignedSkills(home, root, assigned.get(role) ?? [], approve)
+        ? await assignedSkills(
+            home,
+            root,
+            assigned.get(role) ?? [],
+            approve,
+            skillChecks[0],
+          )
         : "";
     const inputs: string[] = thread ? [thread.context] : [];
     const snapshots: (import("./store/memory.js").MemorySnapshot | undefined)[] = [];
@@ -3401,6 +3430,7 @@ export async function interactive(o: Options) {
             root,
             assigned.get("agent:" + detail.spec.name) ?? detail.spec.skills ?? [],
             approve,
+            skillChecks[inputs.length],
           ),
           ...memory.lines,
         ]
@@ -3494,6 +3524,8 @@ export async function interactive(o: Options) {
         fail("Interrupted patch • /recover before workers", 3);
     };
     authorize();
+    for (const checks of skillChecks)
+      for (const verify of checks) verify();
     const publishPlan =
       s.mode === "plan" && kind === "delegate" && role === "plan"
         ? beginPlan(planOptions(signal), text)
@@ -3847,6 +3879,7 @@ export async function interactive(o: Options) {
               verifyScope: () => {
                 if (hierarchical) authorize();
                 else verifyWorker();
+                for (const verify of skillChecks[index]) verify();
                 if (thread) validateDiscussion(c, registry, thread);
                 if (incompleteConsultation)
                   fail(
