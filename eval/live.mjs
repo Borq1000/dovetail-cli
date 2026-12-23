@@ -153,9 +153,12 @@ for (const task of selected)
           "--max-minutes",
           String(minutes),
           ...(verifyObjective ? ["--verify-objective"] : []),
+          "--check",
+          "regression:" + task.command.join(" "),
           "--json",
           ...(cost ? ["--max-cost", cost, "--currency", currency] : []),
-          task.prompt,
+          task.prompt +
+            " First reproduce the failure on the unchanged tree. After the fix rerun that exact command until it passes.",
         ],
         dir,
         env,

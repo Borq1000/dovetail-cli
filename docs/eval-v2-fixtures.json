@@ -1,0 +1,184 @@
+{
+  "kind": "fixture and reference validation only",
+  "liveModelRequests": 0,
+  "started": "2026-12-23T02:25:52.561Z",
+  "node": "v24.24.0",
+  "sandbox": "Docker sha256:149d6cc7eb65f5c2ce5b2e3f8972e7c7f11bd55c95e04eac3171c5686eb7740c · no network · disposable project copy",
+  "observations": [
+    {
+      "id": "django-stay",
+      "durationMs": 17898,
+      "ok": true,
+      "cases": {
+        "control": {
+          "valid": true,
+          "code": 0,
+          "count": 2,
+          "assertion": false,
+          "skipped": false
+        },
+        "visible": {
+          "valid": true,
+          "code": 1,
+          "count": 3,
+          "assertion": true,
+          "skipped": false
+        },
+        "hidden": {
+          "valid": true,
+          "code": 1,
+          "count": 4,
+          "assertion": true,
+          "skipped": false
+        },
+        "reference": {
+          "valid": true,
+          "code": 0,
+          "count": 7,
+          "assertion": false,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "id": "react-chips",
+      "durationMs": 22278,
+      "ok": true,
+      "cases": {
+        "control": {
+          "valid": true,
+          "code": 0,
+          "count": 2,
+          "assertion": false,
+          "skipped": false
+        },
+        "visible": {
+          "valid": true,
+          "code": 1,
+          "count": 3,
+          "assertion": true,
+          "skipped": false
+        },
+        "hidden": {
+          "valid": true,
+          "code": 1,
+          "count": 3,
+          "assertion": true,
+          "skipped": false
+        },
+        "reference": {
+          "valid": true,
+          "code": 0,
+          "count": 6,
+          "assertion": false,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "id": "next-filters",
+      "durationMs": 8916,
+      "ok": true,
+      "cases": {
+        "control": {
+          "valid": true,
+          "code": 0,
+          "count": 2,
+          "assertion": false,
+          "skipped": false
+        },
+        "visible": {
+          "valid": true,
+          "code": 1,
+          "count": 4,
+          "assertion": true,
+          "skipped": false
+        },
+        "hidden": {
+          "valid": true,
+          "code": 1,
+          "count": 3,
+          "assertion": true,
+          "skipped": false
+        },
+        "reference": {
+          "valid": true,
+          "code": 0,
+          "count": 7,
+          "assertion": false,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "id": "sql-ledger",
+      "durationMs": 7355,
+      "ok": true,
+      "cases": {
+        "control": {
+          "valid": true,
+          "code": 0,
+          "count": 2,
+          "assertion": false,
+          "skipped": false
+        },
+        "visible": {
+          "valid": true,
+          "code": 1,
+          "count": 3,
+          "assertion": true,
+          "skipped": false
+        },
+        "hidden": {
+          "valid": true,
+          "code": 1,
+          "count": 2,
+          "assertion": true,
+          "skipped": false
+        },
+        "reference": {
+          "valid": true,
+          "code": 0,
+          "count": 5,
+          "assertion": false,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "id": "ts-dovetail-completion",
+      "durationMs": 6932,
+      "ok": true,
+      "cases": {
+        "control": {
+          "valid": true,
+          "code": 0,
+          "count": 2,
+          "assertion": false,
+          "skipped": false
+        },
+        "visible": {
+          "valid": true,
+          "code": 1,
+          "count": 3,
+          "assertion": true,
+          "skipped": false
+        },
+        "hidden": {
+          "valid": true,
+          "code": 1,
+          "count": 5,
+          "assertion": true,
+          "skipped": false
+        },
+        "reference": {
+          "valid": true,
+          "code": 0,
+          "count": 8,
+          "assertion": false,
+          "skipped": false
+        }
+      }
+    }
+  ]
+}
