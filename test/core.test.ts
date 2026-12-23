@@ -845,3 +845,35 @@ test("N06 verify only after sibling review, respect cancellation and genuine unk
       assert.equal(out.status, action === "stop" ? "cancelled" : "completed");
   }
 });
+
+test("F235 controller fingerprints survive summary creation only in local task state", async () => {
+  const { summarize, render, trimLogs } =
+    await import("../src/store/context.js");
+  const runner = setup(
+    Array.from({ length: 18 }, (_, i) => [
+      call(String(i), "read_file", { path: i + ".txt" }),
+      done,
+    ]),
+    {
+      mode: "plan",
+      tools: [...fileTools],
+      execute: async () => ({ ok: true, content: "same source" }),
+    },
+  );
+  const { goal } = await runner.run();
+  assert.equal(goal.readProgress?.frequency.length, 16);
+  const local = goal.readProgress!.frequency[0][0];
+  const events = runner.events.map((e, i) => ({
+    ...e,
+    seq: i + 1,
+    time: "",
+    turnId: "turn",
+  }));
+  const summary = summarize(events, "progress");
+  for (const prompt of [render(events), trimLogs(events), summary.text]) {
+    assert(!prompt.includes(local));
+    assert(!prompt.includes("readProgress"));
+    assert(prompt.includes("fix bug"));
+  }
+  assert.equal(goal.readProgress?.frequency[0][0], local);
+});

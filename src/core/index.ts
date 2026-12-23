@@ -1,5 +1,5 @@
 import { RequestClock } from "../providers/timing.js";
-import { Observations } from "./observations.js";
+import { Observations, type ReadProgress } from "./observations.js";
 import { checkCommand } from "./check-command.js";
 import { createHash, randomUUID } from "node:crypto";
 import { evaluate, type Evaluation } from "../obligations.js";
@@ -29,6 +29,7 @@ export interface Goal {
   attemptId?: string;
   verification?: Evaluation;
   failures?: Record<string, number>;
+  readProgress?: ReadProgress;
   mode?: Mode;
   objective: string;
   constraints: string[];
@@ -295,7 +296,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     o.emit("state.changed", { from: state, state: to, reason, step, actions });
     state = to;
   }
+  const observations = new Observations(goal.readProgress);
   function save() {
+    const progress = observations.snapshot();
+    if (progress) goal.readProgress = progress;
+    else delete goal.readProgress;
     o.emit("goal.updated", structuredClone({ ...goal }));
   }
   function finish(code: number, status: State, next: string): Outcome {
@@ -391,7 +396,6 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     signal.throwIfAborted();
     return !result.missing.length && !result.pending.length && passing();
   }
-  const observations = new Observations();
   let reviewRequested = false;
   let correcting = false;
   let corrections = 0;
@@ -772,9 +776,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             : result.content;
         const seen = result.ok
           ? observations.observe(call.name, actualArgs, result.content)
-          : 0;
+          : "fresh";
         if (!result.ok || result.paths?.length) observations.clear();
-        stalled = seen >= 2;
+        stalled = seen === "repeat";
         o.emit("tool.result", {
           ...result,
           ...(revised ? { operatorRevised: true } : {}),
@@ -796,7 +800,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         });
         save();
         signal.throwIfAborted();
-        if (seen >= 4)
+        if (seen === "pause")
           return finish(
             6,
             "paused",

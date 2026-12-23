@@ -188,6 +188,13 @@ function patchVersions(data: Event["data"]) {
   }
   return known;
 }
+// Recovery counters belong to the controller. Never spend the context
+// window on fingerprint tables, including after a compact or restart.
+function contextGoal(data: unknown) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const { readProgress, failures, ...goal } = data as Record<string, unknown>;
+  return goal;
+}
 export function line(e: Event) {
   switch (e.type) {
     case "context.reset":
@@ -196,6 +203,7 @@ export function line(e: Event) {
     case "message.assistant":
       return e.type + " " + e.data.content;
     case "goal.updated":
+      return e.type + " " + JSON.stringify(contextGoal(e.data));
     case "decision":
     case "question":
       return e.type + " " + JSON.stringify(e.data);
@@ -338,7 +346,7 @@ export function summarize(
           summary.initialObjective ??= summary.goal.objective;
         if (typeof summary.goal === "string")
           summary.decisions[seq] = summary.goal;
-        summary.goal = d;
+        summary.goal = contextGoal(d);
         break;
       case "decision":
         summary.decisions[seq] = JSON.stringify(d);
@@ -451,7 +459,10 @@ export function validateCoverage(
   ]);
   const proposals = new Set(Object.values(copy.proposals ?? {}));
   const goal = events.findLast((e) => e.type === "goal.updated");
-  if (goal && JSON.stringify(copy.goal) !== JSON.stringify(goal.data))
+  if (
+    goal &&
+    JSON.stringify(copy.goal) !== JSON.stringify(contextGoal(goal.data))
+  )
     throw Error("Summary lost goal or constraints");
   const checkKey = (value: unknown) =>
     JSON.stringify({ ...(value as object), stale: true });
