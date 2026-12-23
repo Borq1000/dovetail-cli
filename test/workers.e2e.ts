@@ -148,7 +148,7 @@ for (const isolated of [false, true])
     (t) => runComparison(t, isolated),
   );
 test(
-  "F057 /compare asks the parent for both worker tests, integration and checkout",
+  "F057 /compare asks the parent for both worker tests, integration and checkout (A22 two passing alternatives)",
   { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
   (t) => runComparison(t, true, true),
 );
@@ -197,6 +197,9 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
   const file = join(root, "sum.cjs");
   const original = "module.exports = (a,b) => a - b;\n";
   const dirty = original + "// preserve local edits\n";
+  // In the approval scenario either author could win. Keep the failed draft
+  // in the other scenarios to exercise the separate refusal path.
+  const other = promptTests ? "b + a" : "a * b";
   writeFileSync(file, original);
   writeFileSync(
     join(root, "sum.test.cjs"),
@@ -204,7 +207,8 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
  const test=require("node:test")
  const assert=require("node:assert/strict")
  const sum=require("./sum.cjs")
- test("signed addition",()=>{assert.equal(sum(2,3),5);assert.equal(sum(-1,4),3)})
+ const run=require("node:crypto").randomUUID()
+ test("signed addition run "+run+" "+sum.toString(),()=>{assert.equal(sum(2,3),5);assert.equal(sum(-1,4),3)})
  `,
   );
   git("add", "--", ".");
@@ -244,7 +248,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       assert.ok(tools.includes("read_file"));
       if (review) {
         assert.ok(!tools.includes("replace_text") && !tools.includes("test"));
-        assert.doesNotMatch(raw, /writer-private|a \* b/);
+        assert.ok(!raw.includes("writer-private") && !raw.includes(other));
         assert.match(raw, /Inspect chosen patch/);
       } else {
         assert.ok(tools.includes("replace_text"));
@@ -291,7 +295,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
           message = call("replace_text", {
             path: "sum.cjs",
             old: "a - b",
-            new: profile === "first" ? "a * b" : "a + b",
+            new: profile === "first" ? other : "a + b",
           });
         }
       } else if (isolated && n >= 3) {
@@ -392,7 +396,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     ["/delegate review Inspect chosen patch", "yes"],
     ["/usage"],
     // The reviewer needs a 32768 micro-EUR reservation. A fresh or reviewer-only
-    // ledger could afford it under 33000. The shared ledger has already spent 1840.
+    // ledger could afford it under 33000. Shared spending is at least 1840.
     ["/budget 0.033 EUR"],
     ["/delegate review No funds left", "yes"],
   ];
@@ -404,10 +408,18 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
  import assert from "node:assert/strict"
  Object.defineProperty(process.stdin,"isTTY",{value:true})
  Object.defineProperty(process.stdout,"isTTY",{value:true})
- let answers=[]
- Terminal.prototype.write=function(text){console.log(text)}
+ let answers=[], displayed=""
+ Terminal.prototype.write=function(text){displayed+=text;console.log(text)}
  Terminal.prototype.ask=async function(label){
    assert.ok(answers.length,"Unexpected prompt: "+label)
+   if(answers[0]==="2"){
+     const preview=displayed.slice(displayed.lastIndexOf("Conflict: sum.cjs"))
+     const split=preview.indexOf("[2] ")
+     assert.ok(preview.startsWith("Conflict: sum.cjs") && split>0, preview)
+     const added="+module.exports = (a,b) => "
+     assert.ok(preview.slice(0,split).includes(added+${JSON.stringify(other)}), preview)
+     assert.ok(preview.slice(split).includes(added+"a + b"), preview)
+   }
    return answers.shift()
  }
  Terminal.prototype.run=async function(dispatch){
@@ -429,7 +441,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
   });
   assert.deepEqual(errors, [], stdout);
   assert.match(stdout, /Conflict: sum\.cjs/);
-  assert.match(stdout, /a \* b/);
+  assert.ok(stdout.includes(other));
   assert.match(stdout, /a \+ b/);
   assert.match(stdout, /INDEPENDENT_REVIEW_OK/);
   assert.match(stdout, /"exitCode":4/);
@@ -464,26 +476,82 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     );
     if (isolated) {
       assert.equal(workers[0].data.status, "verified");
-      const approval = events.find((e) => e.type === "worker.approved");
+      const batch = workers[0].data.batch;
+      const comparison = events.filter((e) => e.data.batch === batch);
+      const selection = comparison.find((e) => e.type === "worker.selected");
+      const approval = comparison.find((e) => e.type === "worker.approved");
+      const applied = comparison.find((e) => e.type === "worker.applied");
       const merge = events.find(
         (e) => e.type === "operation.approved" && e.data.args.name === "merge",
       );
-      const integration = events.find((e) => e.type === "worker.check");
+      const integration = comparison.find((e) => e.type === "worker.check");
+      assert.equal(checks.length, 1, stdout);
+      const replay = events.filter(
+        (e) => e.type === "operation.finished" && e.data.result?.check,
+      );
+      assert.equal(replay.length, 2);
+      assert.ok(replay.every((e) => e.data.result.isolatedUnchanged));
       assert.ok(
-        integration &&
+        selection &&
+          integration &&
           merge &&
           approval &&
+          applied &&
+          selection.seq < replay[0].seq &&
+          replay[0].seq < integration.seq &&
           integration.seq < approval.seq &&
-          approval.seq < merge.seq,
+          approval.seq < merge.seq &&
+          merge.seq < applied.seq &&
+          applied.seq < replay[1].seq &&
+          replay[1].seq < checks[0].seq &&
+          checks[0].seq < workers[0].seq,
       );
+      assert.deepEqual(selection.data.selected, [2]);
+      assert.deepEqual(workers[0].data.selected, [2]);
+      assert.equal(integration.data.scope, "integration");
+      assert.equal(checks[0].data.scope, "root");
+      assert.equal(checks[0].data.batch, batch);
       assert.equal(integration.data.check.exitCode, 0);
-      assert.match(integration.data.check.summary, /signed addition/);
-      assert.equal(checks.length, 1, stdout);
       const verified = checks[0].data.check;
+      assert.deepEqual(
+        replay.map((e) => e.data.result.check.summary),
+        [integration.data.check.summary, verified.summary],
+      );
       assert.equal(verified.command, "node --test sum.test.cjs");
+      assert.equal(integration.data.check.command, verified.command);
       assert.equal(verified.exitCode, 0);
-      assert.match(verified.summary, /signed addition/);
       assert.equal(verified.revision, revision(root));
+      const authors = comparison.filter((e) => e.type === "worker.candidate");
+      assert.deepEqual(
+        authors.map((e) => e.data.profile).sort(),
+        ["first", "second"],
+      );
+      const runs = authors.map((e) => {
+        assert.ok(e.seq < selection.seq);
+        assert.deepEqual(e.data.paths, ["sum.cjs"]);
+        assert.equal(e.data.checks.length, 1);
+        const check = e.data.checks[0];
+        const chosen = e.data.profile === "second";
+        if (chosen || promptTests)
+          assert.ok(
+            e.data.code === 0 ||
+              (e.data.code === 6 && e.data.confirmation?.length),
+          );
+        assert.equal(check.exitCode, chosen || promptTests ? 0 : 1);
+        assert.ok(check.summary.includes("=> " + (chosen ? "a + b" : other)));
+        return check;
+      });
+      assert.match(integration.data.check.summary, /=> a \+ b/);
+      assert.match(verified.summary, /=> a \+ b/);
+      // Each test process creates its own marker, so re-emitting a worker
+      // receipt as an integration or checkout check cannot satisfy A22.
+      runs.push(integration.data.check, verified);
+      const markers = runs.map(({ summary }) => {
+        const match = /signed addition run ([\da-f-]{36})/.exec(summary);
+        assert.ok(match, summary);
+        return match[1];
+      });
+      assert.equal(new Set(markers).size, 4);
     } else {
       assert.equal(workers[0].data.status, "blocked");
       assert.equal(
@@ -495,13 +563,16 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       );
       assert.equal(checks.length, 0);
     }
-    const requests = isolated ? 11 : 8;
+    const requests = promptTests ? 10 : isolated ? 11 : 8;
     const usage = db.usage(id);
     assert.equal(usage.calls, requests);
     assert.equal(usage.input, requests * 100);
     assert.equal(usage.output, requests * 10);
     assert.equal(usage.pending, 0);
-    assert.equal(usage.byCurrency.EUR.spentMicros, isolated ? 2680 : 1840);
+    assert.equal(
+      usage.byCurrency.EUR.spentMicros,
+      promptTests ? 2400 : isolated ? 2680 : 1840,
+    );
     assert.equal(seen.length, requests);
     const ledger = db.charges(id);
     assert.deepEqual(
