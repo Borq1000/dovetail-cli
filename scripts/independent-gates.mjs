@@ -46,6 +46,8 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F245 F247 interruption follows",
+    "F247 goal stop typed",
     "G03 an edited incidental artifact",
     "G03 plan honors specialist criteria",
     "G03 review honors specialist criteria",
@@ -62,6 +64,7 @@ const mandatory = {
     "G03 manual approval",
   ],
   G04: [
+    "F008 loopback coordinator",
     "N06 mail superseding an approved worker",
     "G04 account rotation fences",
     "N11 journal write failure",
@@ -77,6 +80,11 @@ const mandatory = {
     "G05 a pending effect in any project session",
   ],
   G06: [
+    "F195 F196 F198 six compact",
+    "F196 two sessions approving",
+    "F198 a rejected alternative",
+    "F202 six CLI compactions",
+    "F202 mandatory sources",
     "N05 pinned memory",
     "A15 slash compact",
     "G06 N05 six compactions",
@@ -89,6 +97,8 @@ const mandatory = {
     "G07 G08 CLI strict refusal",
   ],
   G08: [
+    "F015 forecast accounts",
+    "F015 strict forecast requires",
     "N08 smaller recipient",
     "G08 settlement must keep overage",
     "G08 enforce actual dispatch budget",
@@ -106,6 +116,8 @@ const mandatory = {
     "I06 checkout revision must remain the same through replay receipt 2",
   ],
   G10: [
+    "F200 G10 CLI folds",
+    "F200 F071 folded results",
     "G10 replace_text binds",
     "G10 apply_patch binds",
     "G10 local reads, forged hashes",
@@ -124,6 +136,10 @@ const mandatory = {
 };
 const suites = [
   "access",
+  "strategy",
+  "goal-control",
+  "worker-report",
+  "selective",
   "core",
   "metrics",
   "queue",
@@ -159,6 +175,9 @@ const suites = [
   .concat(
     [
       "identity",
+      "context-pressure",
+      "worker-report",
+      "memory-coverage",
       "live",
       "scoped-worker",
       "merge-recovery",
@@ -253,6 +272,25 @@ try {
     error: String(error).slice(0, 480),
   });
   report.gates.G04.push("ConPTY");
+}
+try {
+  const stdout = execFileSync(
+    "python",
+    ["-X", "utf8", "test/goal_control_conpty.py"],
+    { timeout: 180000, windowsHide: true, encoding: "utf8" },
+  );
+  report.goalControl = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+  assert.deepEqual(report.goalControl.states, [
+    "queued", "active", "paused", "active", "cancelled",
+  ]);
+  assert.equal(report.goalControl.restarts, 2);
+  assert.equal(report.goalControl.requests, 1);
+} catch (error) {
+  report.failures.push({
+    name: "G03 goal ConPTY",
+    error: String(error).slice(0, 480),
+  });
+  report.gates.G03.push("goal ConPTY");
 }
 report.mail = {};
 for (const variant of ["default", "both", "supersede"]) {

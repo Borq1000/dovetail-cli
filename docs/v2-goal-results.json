@@ -114,9 +114,9 @@
   "F245": [
     "Частично",
     "src/tui/index.ts Terminal.execute, src/interactive.ts dispatch и startQueued, src/queue.ts GoalQueue.command",
-    "scripts/goal-check.mjs, test/tui.test.ts, docs/v2-acceptance.md раздел «Проба очереди»",
-    "Пауза по идентификатору подтверждена в /goal status после переоткрытия. Команда не превратилась в новую цель.",
-    "Проверка активной команды при параллельных запросах разрешений и прерывании внешнего действия не выполнена."
+    "test/goal-control.test.ts, test/goal_control_conpty.py",
+    "Пауза конкретной попытки сохраняется перед окончанием запроса. Проверены незавершённое разрешение, два исполнителя, штатное продолжение после перезапуска.",
+    "Уже начатые внешние эффекты требуют сверки."
   ],
   "F246": [
     "Частично",
@@ -128,9 +128,9 @@
   "F247": [
     "Частично",
     "src/tui/index.ts Terminal.execute, src/interactive.ts startQueued и dispatch, src/queue.ts GoalQueue.command",
-    "test/commands.e2e.ts, scripts/goal-check.mjs, docs/v2-acceptance.md раздел «Проба очереди»",
-    "После /goal stop по ID и нового открытия отменённая цель присутствовала в /goals и отсутствовала в /todo.",
-    "Не воспроизведена гонка остановки активной команды с записью последнего результата."
+    "test/goal-control.test.ts, test/goal_control_conpty.py",
+    "Проверены два исполнителя, смена фокуса до Enter, поздний результат и реальный ConPTY с двумя перезапусками. После отмены /continue отклонён.",
+    "Не проверена остановка уже начавшегося необратимого внешнего действия."
   ],
   "F248": [
     "Полностью",

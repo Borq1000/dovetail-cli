@@ -8,10 +8,10 @@
   ],
   "F002": [
     "Частично",
-    "src/runtime/board.ts strategy, coordinator",
-    "test/board.test.ts, test/orchestration.e2e.ts",
-    "Главный исполнитель через два вызова создал две параллельные работы и зависимое ревью",
-    "Эвристика по тексту, резерву и окну. Предпочтения специализаций задаёт модель"
+    "src/runtime/strategy.ts assessStrategy, src/interactive.ts task, src/runtime/board.ts coordinator",
+    "test/strategy.test.ts, test/orchestration.e2e.ts, docs/team-runtime.md",
+    "Проверены одиночная задача, последовательность, риск, запрет делегирования и граница цены. В auto координатор создал два параллельных задания и зависимое ревью.",
+    "Эвристика по тексту. Выбор специализаций проверен с управляемыми ответами локального сервера."
   ],
   "F003": [
     "Частично",
@@ -49,11 +49,11 @@
     "История отдельной попытки рабочая. Для повторной попытки передаётся отчёт, сервер доступен в build"
   ],
   "F008": [
-    "Частично",
-    "src/runtime/board.ts coordinator.call",
-    "test/team-review.test.ts, test/orchestration.e2e.ts",
-    "Вместо истории сохранены файлы, проверки и краткий итог. Большой пакет остаётся корректным JSON",
-    "Гипотезы и решения пока в тексте итога"
+    "Полностью",
+    "src/runtime/worker-report.ts, src/runtime/board.ts coordinator, src/interactive.ts workers",
+    "test/worker-report.test.ts, test/worker-report.e2e.ts, docs/worker-report.md",
+    "Четыре роли. Подтверждены отдельные наблюдения и заявления, обычный текст, разбор JSON, сокращение, отбрасывание поддельных полей, фильтрация для ограниченной роли.",
+    "Самоотчёт необязателен. Полный сохранённый журнал доступен через /export, детали отдельной операции ограничены."
   ],
   "F009": [
     "Частично",
@@ -99,9 +99,9 @@
   ],
   "F015": [
     "Частично",
-    "src/runtime/metrics.ts strategies, src/runtime/board.ts strategy",
-    "test/metrics.test.ts, test/orchestration.e2e.ts",
-    "Шесть запросов, 540 тестовых токенов, из них 270 у координатора. Нецелевой запрос не принят за успешную цель",
-    "Сравнение описательное. Доказательств превосходства команды по одинаковым живым задачам пока нет"
+    "src/runtime/metrics.ts strategies, src/runtime/strategy.ts forecastRequest, assessStrategy",
+    "test/strategy.test.ts, test/metrics.test.ts, test/orchestration.e2e.ts",
+    "Проверены границы цены, учёт схем управления, значения /team auto и runtime.strategy. В сравнении 540 тестовых токенов за шесть вызовов, 270 у координатора.",
+    "Прогноз по текущему профилю. Преимущество на одинаковых живых задачах пока не измерено."
   ]
 }
