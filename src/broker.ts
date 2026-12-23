@@ -135,7 +135,11 @@ export class Broker {
         }) !== "deny",
     );
   }
-  registry(mode: Mode, demo: boolean): Registration[] {
+  registry(
+    mode: Mode,
+    demo: boolean,
+    stillRequested?: () => boolean,
+  ): Registration[] {
     return this.tools(mode, demo).map((tool) => {
       const { name } = tool;
       const effect = effectOf(name);
@@ -167,6 +171,8 @@ export class Broker {
             policy.mode,
             bounded,
             waiting,
+            false,
+            stillRequested,
           );
           if (result.content.length <= maxOutputChars) return result;
           const marker = "\n[truncated]";
@@ -209,6 +215,7 @@ export class Broker {
     signal: AbortSignal,
     waiting = () => {},
     requireIsolation = false,
+    stillRequested?: () => boolean,
   ): Promise<Result> {
     const info = { tool: call.name, callId: call.id };
     fireHook(this.db, this.id, "PreToolUse", info);
@@ -221,6 +228,7 @@ export class Broker {
         signal,
         waiting,
         requireIsolation,
+        stillRequested,
       );
       status = result.ok ? "ok" : result.denied ? "denied" : "failed";
       return result;
@@ -238,6 +246,7 @@ export class Broker {
     signal: AbortSignal,
     waiting: () => void,
     requireIsolation: boolean,
+    stillRequested?: () => boolean,
   ): Promise<Result> {
     // Do not let an async consent callback substitute different arguments.
     call = structuredClone(call);
@@ -254,6 +263,7 @@ export class Broker {
     const extension = this.extension;
     const current = () =>
       !!grant &&
+      (!stillRequested || stillRequested()) &&
       grant === config.trustVersion &&
       permission === this.permission &&
       custom === JSON.stringify(config.settings.custom) &&
@@ -336,6 +346,8 @@ export class Broker {
         request: hash(preview),
       });
       signal.throwIfAborted();
+      if (approved && stillRequested && !stillRequested())
+        fail("Cancelled by newer user instruction. Read it before retrying.", 3);
       return approved && current();
     };
     signal.throwIfAborted();

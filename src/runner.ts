@@ -124,6 +124,13 @@ async function runInner(o: Run) {
   };
   const verifyInput = (request: ModelRequest) => {
     verifyGrant();
+    // A one-shot approval only covers the packet that was reviewed. A newer
+    // instruction must survive for the next turn rather than ride a stale send.
+    if (o.channel?.pending())
+      fail(
+        "Cancelled by newer user instruction. Review /mail before retrying.",
+        3,
+      );
     if (memoryRecipient(profileId, p, generation) !== account)
       fail("Model account changed. Retry with a fresh preview.", 3);
     if (o.pinned) {
@@ -145,7 +152,9 @@ async function runInner(o: Run) {
       : undefined,
   });
   const available =
-    p && capabilities(p).tools === "no" ? [] : broker.registry(mode, !p);
+    p && capabilities(p).tools === "no"
+      ? []
+      : broker.registry(mode, !p, () => !o.channel?.pending());
   // A cross-file batch needs a separate decision. Unattended writers can propose
   // individual, version-checked edits without requesting an unavailable prompt.
   const registrations =
