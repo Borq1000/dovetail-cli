@@ -1,8 +1,15 @@
 import { memorySchema } from "./memory.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { join, relative, isAbsolute, sep } from "node:path";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { homedir } from "node:os";
 
 export function dataHome() {
@@ -150,6 +157,30 @@ function enableWal(db: DatabaseSync) {
   }
 }
 
+// VACUUM cannot run inside a transaction. The caller holds BEGIN IMMEDIATE
+// on the WAL writer, so this reader sees exactly the input to the migration.
+function backupHistory(path: string, version: number, checkPath: () => void) {
+  const target = path + ".v" + version + "." + randomUUID() + ".bak";
+  const partial = target + ".partial";
+  const reader = new DatabaseSync(path, { readOnly: true });
+  try {
+    checkPath();
+    reader.exec(
+      "PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL",
+    );
+    // A failed or interrupted VACUUM can leave an empty or incomplete file.
+    reader.prepare("VACUUM INTO ?").run(partial);
+    checkPath();
+    if (process.platform !== "win32") chmodSync(partial, 0o600);
+    renameSync(partial, target);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  } finally {
+    reader.close();
+  }
+}
+
 export function open(root: string, home: string) {
   let path = ":memory:";
   if (home !== path) {
@@ -165,17 +196,29 @@ export function open(root: string, home: string) {
       if (process.platform !== "win32") chmodSync(path, 0o600);
       enableWal(db);
     }
-    const version = () =>
-      Number(db.prepare("PRAGMA user_version").get()!.user_version);
-    const initial = version();
-    if (initial > schema.length) throw Error("A newer Dovetail is required");
-    if (initial < schema.length) {
-      if (initial && path !== ":memory:")
-        db.prepare("VACUUM INTO ?").run(
-          path + ".v" + initial + "." + randomUUID() + ".bak",
-        );
+    const version = () => {
+      const current = Number(
+        db.prepare("PRAGMA user_version").get()!.user_version,
+      );
+      if (current > schema.length) throw Error("A newer Dovetail is required");
+      return current;
+    };
+    if (version() < schema.length) {
+      // The backup reader reopens the path. Reject replacement files and
+      // unsafe sidecars introduced while waiting for the writer lock.
+      const identity = () =>
+        path === ":memory:" ? undefined : historyIdentity(root, dirname(path));
+      const expected = identity();
+      const checkPath = () => {
+        if (identity() !== expected) throw Error("History database changed");
+      };
       db.exec("BEGIN IMMEDIATE");
-      for (let i = version(); i < schema.length; i++) {
+      checkPath();
+      // Another opener may have upgraded the database while we waited.
+      const current = version();
+      if (current > 0 && current < schema.length && path !== ":memory:")
+        backupHistory(path, current, checkPath);
+      for (let i = current; i < schema.length; i++) {
         const migration = schema[i]!;
         if (typeof migration === "string") db.exec(migration);
         else migration(db);
