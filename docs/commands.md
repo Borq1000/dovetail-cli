@@ -24,7 +24,7 @@
 `/build [task]` | Правки с проверкой | Implement and verify | →
 `/init` | Предпросмотр правил проекта | Preview project rules | —
 `/add path[:from-to]` | Вложить файл или строки | Attach file or range | —
-`/image source question` | Отправить один PNG после подтверждения | Send a reviewed PNG once | →
+`/image [--inspect] [--compare] [--crop x,y,w,h] [--mask x,y,w,h] source [second] [question]` | Проверить PNG локально или отправить после подтверждения | Inspect PNGs locally or send once after review | →
 `/drop [path]` | Убрать вложение | Remove attachment | —
 `/search terms` | Поиск по индексу FTS5 | Find indexed terms | —
 `/semantic terms` | Поиск по связанным понятиям | Search related concepts | —

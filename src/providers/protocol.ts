@@ -84,19 +84,21 @@ function messages(p: Profile, r: ModelRequest) {
         !r.toolChoice,
     );
     const text = r.messages[0].content;
-    const data = r.image.base64();
-    const url = "data:image/png;base64," + data;
+    const pictures = Array.isArray(r.image) ? r.image : [r.image];
+    ensure(pictures.length === 1 || pictures.length === 2);
+    const images = pictures.map((picture) => picture.base64());
     if (p.protocol === "ollama")
-      return [{ role: "user", content: text, images: [data] }];
+      return [{ role: "user", content: text, images }];
+    const urls = images.map((data) => "data:image/png;base64," + data);
     const content =
       p.protocol === "responses"
         ? [
             { type: "input_text", text },
-            { type: "input_image", image_url: url },
+            ...urls.map((url) => ({ type: "input_image", image_url: url })),
           ]
         : [
             { type: "text", text },
-            { type: "image_url", image_url: { url } },
+            ...urls.map((url) => ({ type: "image_url", image_url: { url } })),
           ];
     return [{ role: "user", content }];
   }
@@ -155,7 +157,12 @@ export function inputEstimate(p: Profile, r: ModelRequest, body: unknown) {
   const size = Buffer.byteLength(JSON.stringify(body)) + 64;
   if (!r.image) return size;
   const capacity = contextLimit(p) - requestedOutput(p, r);
-  if (size - r.image.base64().length >= capacity)
+  const pictures = Array.isArray(r.image) ? r.image : [r.image];
+  const encoded = pictures.reduce(
+    (total, picture) => total + picture.base64().length,
+    0,
+  );
+  if (size - encoded >= capacity)
     throw new ProtocolError("Image prompt exceeds context window");
   return capacity;
 }

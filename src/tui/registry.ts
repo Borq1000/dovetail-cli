@@ -68,9 +68,9 @@ const definitions: [string, string, string, string, boolean?][] = [
   ["add", "path[:from-to]", "Вложить файл или строки", "Attach file or range"],
   [
     "image",
-    "source question",
-    "Отправить один PNG после подтверждения",
-    "Send a reviewed PNG once",
+    "[--inspect] [--compare] [--crop x,y,w,h] [--mask x,y,w,h] source [second] [question]",
+    "Проверить PNG локально или отправить после подтверждения",
+    "Inspect PNGs locally or send once after review",
     true,
   ],
   ["drop", "[path]", "Убрать вложение", "Remove attachment"],

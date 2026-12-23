@@ -1,3 +1,5 @@
+import type { Picture } from "./png.js";
+
 export type Support = "unknown" | "yes" | "no";
 export interface Capabilities {
   tools: Support;
@@ -71,7 +73,7 @@ export interface Message {
 export interface ModelRequest {
   outputSchema?: Record<string, unknown>;
   /** Ephemeral single-turn visual input. Never present in dialogue history. */
-  image?: import("./png.js").Picture;
+  image?: Picture | [Picture, Picture];
   toolChoice?: "required";
   messages: Message[];
   tools?: {

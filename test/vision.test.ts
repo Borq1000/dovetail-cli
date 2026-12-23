@@ -1,6 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -19,6 +20,8 @@ import { httpStats } from "../src/store/attempts.js";
 import { Broker } from "../src/broker.js";
 import { askImage, imageCommand } from "../src/providers/vision.js";
 import { Picture } from "../src/providers/png.js";
+import { invalidateCatalog } from "../src/providers/capabilities.js";
+import { createAdapter } from "../src/providers/index.js";
 import type { Profile } from "../src/providers/types.js";
 function chunk(name: string, data = Buffer.alloc(0)) {
   const b = Buffer.alloc(data.length + 12);
@@ -72,7 +75,11 @@ test("F185 PNG removes text and invisible pixels, rejects corruption and excessi
   assert.throws(() => Picture.decode({ ...image, data: image.data + " " }));
   assert.throws(() => Picture.decode({ ...image, mimeType: "image/jpeg" }));
 });
-async function fixture(t: TestContext, protocol = "responses") {
+async function fixture(
+  t: TestContext,
+  protocol = "responses",
+  inspect?: (body: any) => string,
+) {
   const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-img-"))),
     root = join(tmp, "root"),
     home = join(tmp, "home");
@@ -81,10 +88,24 @@ async function fixture(t: TestContext, protocol = "responses") {
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
+    if (req.method === "GET" && req.url === "/models") {
+      assert.equal(text, "");
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          data: [
+            { id: "vendor/Visual-4:5b", capabilities: { vision: true } },
+            { id: "vendor/visual-4:5b", capabilities: { vision: false } },
+            { id: "vendor/Visual-4:1b" },
+          ],
+        }),
+      );
+      return;
+    }
     const body = JSON.parse(text);
     requests.push({ body, size: Buffer.byteLength(text), url: req.url! });
     res.setHeader("Content-Type", "application/json");
-    const content = "red and white",
+    const content = inspect?.(body) ?? "red and white",
       usage = { input_tokens: 17, output_tokens: 3 };
     if (body.model === "limited") {
       res.writeHead(429, { "retry-after": "0" });
@@ -321,11 +342,351 @@ test("F126 explicit exported screenshot ID, locked paths, change during confirma
   assert.equal(requests.length, 2);
 });
 
+// Two frames differ inside the visible marker, under a mask, at zero
+// opacity and outside the selected area. Only the marker may reach the peer.
+const capture = "85ca21c5-a12d-4019-a232-03e040a4a41d";
+const compare =
+  '--compare --crop 4,3,32,18 --mask 5,4,4,2 "before UI.png" screenshot:' +
+  capture;
+function pixel(x: number, y: number, fixed: boolean) {
+  const hidden =
+    x < 4 ||
+    x >= 36 ||
+    y < 3 ||
+    y >= 21 ||
+    (x >= 5 && x < 9 && y >= 4 && y < 6);
+  if (hidden) return fixed ? [98, 97, 96, 255] : [1, 2, 3, 255];
+  if (x === 14 && y === 11) return fixed ? [64, 65, 66, 0] : [1, 2, 3, 0];
+  if (x >= 11 && x < 14 && y >= 7 && y < 9)
+    return fixed ? [11, 180, 51, 255] : [16, 3, 200, 255];
+  return [
+    (x * 7 + y * 13) % 256,
+    (x * 89 + y * y) % 256,
+    (x * x + y * 19) % 256,
+    255,
+  ];
+}
+function scene(fixed: boolean) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(40);
+  header.writeUInt32BE(24, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const data = Buffer.alloc(24 * 161);
+  let prev = Buffer.alloc(160);
+  for (let y = 0; y < 24; y++) {
+    const row = Buffer.from(
+      Array.from({ length: 40 }, (_, x) => pixel(x, y, fixed)).flat(),
+    );
+    // Alternate Sub and Up predictors so cropping before reconstruction fails.
+    data[161 * y] = y % 2 ? 2 : 1;
+    for (let i = 0; i < 160; i++)
+      data[161 * y + i + 1] = row[i] - (y % 2 ? prev[i] : (row[i - 4] ?? 0));
+    prev = row;
+  }
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", header),
+    chunk("tEXt", Buffer.from("comment\0secret-annotation")),
+    chunk("IDAT", deflateSync(data)),
+    chunk("IEND"),
+  ]);
+}
+function placeScenes(root: string, home: string) {
+  const before = join(root, "before UI.png");
+  const after = join(home, "browser-" + capture + ".png");
+  writeFileSync(before, scene(false));
+  writeFileSync(after, scene(true));
+  return { before, after };
+}
+function decodeWire(body: any) {
+  const message = (body.input ?? body.messages)[0];
+  const payloads: string[] =
+    message.images ??
+    message.content
+      .slice(1)
+      .map((part: any) => (part.image_url.url ?? part.image_url).split(",")[1]);
+  return payloads.map((data) => {
+    const bytes = Buffer.from(data, "base64");
+    const rows = inflateSync(bytes.subarray(41, 41 + bytes.readUInt32BE(33)));
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    return {
+      data,
+      bytes,
+      rows,
+      width,
+      height,
+      rgb(x: number, y: number) {
+        const start = y * (width * 3 + 1) + x * 3 + 1;
+        return rows.subarray(start, start + 3).toString("hex");
+      },
+    };
+  });
+}
+for (const protocol of ["responses", "chat-completions", "ollama"])
+  test(
+    "F094 F126 F185 F297 ordered cropped pair with a pixel-derived reply and one receipt " +
+      protocol,
+    async (t) => {
+      const { c, b, s, db, p, root, home, approvals, requests } = await fixture(
+        t,
+        protocol,
+        (body) =>
+          decodeWire(body)
+            .map((frame) => frame.rgb(7, 4))
+            .join(" -> "),
+      );
+      placeScenes(root, home);
+      // Either encoded image alone exceeds the text budget.
+      c.save("test", {
+        ...p,
+        capabilities: { images: "yes", contextTokens: 2200 },
+      });
+      const inspect = await imageCommand(
+        c,
+        b,
+        s,
+        "--inspect " + compare,
+        signal,
+      );
+      const preview = JSON.parse(inspect);
+      assert.deepEqual(preview.difference, {
+        changedPixels: 6,
+        boundsInSelection: { x: 7, y: 4, width: 3, height: 2 },
+      });
+      assert.equal(preview.images.length, 2);
+      for (const image of preview.images) {
+        assert.equal(image.original, "40x24");
+        assert.equal(image.dimensions, "32x18");
+        assert.ok(image.thumbnail.length > 1 && image.thumbnail.length <= 8);
+        assert.equal(image.thumbnail[0].length, 16);
+      }
+      assert.equal(approvals.length, 0);
+      assert.equal(requests.length, 0);
+      assert.deepEqual(db.charges(s.id), []);
+      const question = "Which marker changed?";
+      assert.equal(
+        await imageCommand(c, b, s, compare + " " + question, signal),
+        "1003c8 -> 0bb433",
+      );
+      assert.equal(approvals.length, 1);
+      assert.ok(approvals[0].includes(inspect));
+      assert.ok(
+        approvals[0].includes(p.baseURL) && approvals[0].includes(p.model),
+      );
+      assert.equal(requests.length, 1);
+      const { body, size } = requests[0];
+      const messages = body.input ?? body.messages;
+      assert.equal(messages.length, 1);
+      const message = messages[0];
+      assert.equal(
+        protocol === "ollama" ? message.content : message.content[0].text,
+        question,
+      );
+      if (protocol !== "ollama") {
+        const kind = protocol === "responses" ? "input_image" : "image_url";
+        assert.deepEqual(
+          message.content.slice(1).map((part: any) => part.type),
+          [kind, kind],
+        );
+      }
+      assert.doesNotMatch(
+        JSON.stringify(body),
+        /before UI|screenshot:|sha256|changedPixels|thumbnail|tools/,
+      );
+      const frames = decodeWire(body);
+      assert.equal(frames.length, 2);
+      const [charge] = db.charges(s.id);
+      assert.equal(db.charges(s.id).length, 1);
+      assert.deepEqual(charge.actual, { input: 17, output: 3 });
+      assert.equal(Reflect.get(charge, "cost"), 23);
+      assert.equal(charge.estimate.input + charge.estimate.output, 2200);
+      assert.equal(charge.meta.requestBytes, size);
+      assert.equal(
+        charge.meta.imageBytes,
+        frames[0].bytes.length + frames[1].bytes.length,
+      );
+      assert.equal(db.usage(s.id).httpAttempts, 1);
+      const logs = db.export(s.id) + JSON.stringify(charge);
+      assert.doesNotMatch(
+        logs,
+        /Which marker|1003c8|before UI|screenshot:|secret-annotation|thumbnail/,
+      );
+      for (const [i, frame] of frames.entries()) {
+        assert.equal(
+          createHash("sha256").update(frame.bytes).digest("hex"),
+          preview.images[i].sha256,
+        );
+        assert.ok(frame.data.length > charge.estimate.input);
+        assert.ok(!frame.bytes.includes("secret-annotation"));
+        assert.ok(
+          !approvals[0].includes(frame.data) && !logs.includes(frame.data),
+        );
+        assert.equal(frame.width, 32);
+        assert.equal(frame.height, 18);
+        assert.equal(frame.rows.length, 18 * 97);
+        for (let y = 0; y < 18; y++) {
+          assert.equal(frame.rows[y * 97], 0);
+          for (let x = 0; x < 32; x++) {
+            const expected =
+              x >= 1 && x < 5 && y >= 1 && y < 3
+                ? "000000"
+                : x === 10 && y === 8
+                  ? "ffffff"
+                  : Buffer.from(
+                      pixel(x + 4, y + 3, i === 1).slice(0, 3),
+                    ).toString("hex");
+            assert.equal(frame.rgb(x, y), expected);
+          }
+        }
+      }
+    },
+  );
+
+test("F094 F126 F297 exact catalogue model, denial, recipient swap and second source replacement", async (t) => {
+  const { c, b, s, p, db, root, home, requests, approvals } = await fixture(t);
+  const { after } = placeScenes(root, home);
+  const ask = () => imageCommand(c, b, s, compare + " layout?", signal);
+  const visual = { ...p, model: "vendor/Visual-4:5b", capabilities: undefined };
+  const adapter = createAdapter(visual);
+  await adapter.listModels(signal);
+  for (const model of [
+    "vendor/visual-4:5b",
+    "vendor/Visual-4:1b",
+    "vendor/Visual-4",
+  ]) {
+    c.save("test", { ...visual, model });
+    await assert.rejects(ask(), /unsupported/);
+  }
+  c.save("test", { ...p, model: "vendor/visual-4:5b" });
+  await assert.rejects(ask(), /unsupported/);
+  assert.equal(approvals.length, 0);
+  c.save("test", visual);
+  b.approve = async () => false;
+  await assert.rejects(ask(), /declined/);
+  b.approve = async () => {
+    c.save("test", { ...visual, baseURL: p.baseURL + "/other" });
+    return true;
+  };
+  await assert.rejects(ask(), /changed/);
+  c.save("test", visual);
+  b.approve = async () => {
+    invalidateCatalog(visual);
+    return true;
+  };
+  await assert.rejects(ask(), /changed/);
+  await adapter.listModels(signal);
+  b.approve = async () => {
+    writeFileSync(after, scene(false));
+    return true;
+  };
+  await assert.rejects(ask(), /changed/);
+  assert.equal(requests.length, 0);
+  assert.equal(db.charges(s.id).length, 0);
+  placeScenes(root, home);
+  b.approve = async () => true;
+  const dispatch = db.assertDispatch.bind(db);
+  db.assertDispatch = (session, key) => {
+    dispatch(session, key);
+    writeFileSync(after, scene(false));
+  };
+  await assert.rejects(ask(), /changed/);
+  assert.equal(requests.length, 0);
+  assert.equal(httpStats(db, s.id).withheld, 1);
+  assert.equal(db.usage(s.id).pending, 0);
+  db.assertDispatch = dispatch;
+  placeScenes(root, home);
+  await ask();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.model, visual.model);
+});
+test("F094 F297 paired upload suppresses echo, never retries a 429 and retains one hold for unknown usage", async (t) => {
+  const { c, b, s, p, db, root, home, requests } = await fixture(
+    t,
+    "responses",
+    (body) =>
+      decodeWire(body)
+        .map((frame) => frame.data)
+        .join(" and "),
+  );
+  placeScenes(root, home);
+  const ask = () => imageCommand(c, b, s, compare + " mark?", signal);
+  assert.equal(await ask(), "[image] and [image]");
+  c.save("test", { ...p, model: "limited" });
+  await assert.rejects(ask(), /429/);
+  c.save("test", { ...p, model: "unmetered" });
+  assert.match(await ask(), /Usage unknown/);
+  assert.equal(requests.length, 3);
+  assert.equal(db.usage(s.id).pending, 1);
+  assert.equal(db.usage(s.id).httpAttempts, 3);
+  for (const { body } of requests) assert.equal(decodeWire(body).length, 2);
+  const [, refused, uncertain] = db.charges(s.id);
+  assert.deepEqual(refused.actual, { input: 0, output: 0 });
+  assert.equal(uncertain.actual, null);
+});
+test("F185 local comparison requires read permission, rejects ambiguous rectangles and never falls back to full frames", async (t) => {
+  const { c, b, s, root, home, db, requests, approvals } = await fixture(t);
+  const { after } = placeScenes(root, home);
+  const run = (arg: string) => imageCommand(c, b, s, arg, signal);
+  const file = '"before UI.png"';
+  writeFileSync(after, png());
+  for (const arg of [
+    "--crop -1,0,1,1 " + file + " question",
+    "--crop 1,1,0,1 " + file + " question",
+    "--crop 39,1,2,1 " + file + " question",
+    "--crop 1,1,2,2 --mask 0,0,1,1 " + file + " question",
+    "--crop 1,1,1,1 --crop 2,2,1,1 " + file + " question",
+    "--mask 1,1,1,1 ".repeat(9) + file + " question",
+    file + " --crop 1,1,2,2 question",
+    file + " question --mask 1,1,2,2",
+    "--compare " + file + " ../out.png question",
+    "--inspect " + file + " question",
+    compare + " question",
+  ])
+    await assert.rejects(run(arg));
+  s.profile = "demo";
+  b.permission = "custom";
+  c.settings.custom = { read: "allow", network: "deny" };
+  const mismatched = await run(
+    "--inspect --compare " + file + " screenshot:" + capture,
+  );
+  assert.deepEqual(JSON.parse(mismatched).difference, {
+    unavailable: "Different dimensions",
+  });
+  const equal = await run("--inspect --compare " + file + " " + file);
+  assert.deepEqual(JSON.parse(equal).difference, {
+    changedPixels: 0,
+    boundsInSelection: null,
+  });
+  await assert.rejects(run(file + " question"), /policy/);
+  c.settings.custom.read = "deny";
+  await assert.rejects(run("--inspect " + file), /policy/);
+  assert.equal(requests.length, 0);
+  assert.equal(db.charges(s.id).length, 0);
+  assert.equal(approvals.length, 0);
+});
+
 test(
   "F126 live isolated Chrome output reaches loopback visual input after a layout correction",
   { skip: !process.env.DOVETAIL_CHROME_MCP },
   async (t) => {
-    const { c, b, s, home, requests } = await fixture(t);
+    const { c, b, s, home, requests, approvals } = await fixture(
+      t,
+      "responses",
+      (body) =>
+        decodeWire(body)
+          .map((frame) => {
+            const row = Array.from({ length: frame.width }, (_, x) =>
+              frame.rgb(x, 30),
+            );
+            const first = row.indexOf("0000ff");
+            return first === -1
+              ? "marker absent"
+              : "marker visible " + first + ".." + row.lastIndexOf("0000ff");
+          })
+          .join(" -> "),
+    );
     let fixed = false;
     const app = createServer((req, res) => {
       assert.equal(req.headers.cookie, undefined);
@@ -338,7 +699,9 @@ test(
           (fixed ? "#00ff00" : "#ff0000") +
           ";height:120px;width:" +
           (fixed ? "100%" : "850px") +
-          '}</style><main></main><input value="private-marker">',
+          "}i{display:block;position:absolute;top:20px;height:20px;width:20px;background:#00f;left:" +
+          (fixed ? "320px" : "410px") +
+          '}</style><main><i></i></main><input value="private-marker">',
       );
     });
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
@@ -354,6 +717,7 @@ test(
       },
     );
     t.after(() => probe.close());
+    const captures: string[] = [];
     for (const corrected of [false, true]) {
       fixed = corrected;
       const raw = await probe.inspect(
@@ -364,6 +728,7 @@ test(
       assert.equal(result.overflow, !fixed);
       assert.doesNotMatch(raw, /private-marker|PRIVATE|iVBOR/);
       probe.export(home, result.screenshotId);
+      captures.push("screenshot:" + result.screenshotId);
       await imageCommand(
         c,
         b,
@@ -384,6 +749,24 @@ test(
       );
     }
     assert.equal(requests.length, 2);
+    const pair = "--compare --crop 300,0,75,120 " + captures.join(" ");
+    const report = await imageCommand(c, b, s, pair + " marker?", signal);
+    assert.equal(report, "marker absent -> marker visible 20..39");
+    assert.equal(requests.length, 3);
+    assert.equal(approvals.length, 3);
+    for (const id of captures) assert.ok(approvals[2].includes(id));
+    const pairBody = requests[2].body;
+    assert.doesNotMatch(
+      JSON.stringify(pairBody),
+      /private-marker|PRIVATE|screenshot:/,
+    );
+    assert.deepEqual(
+      decodeWire(pairBody).map((f) => [f.width, f.height, f.rgb(0, 0)]),
+      [
+        [75, 120, "ff0000"],
+        [75, 120, "00ff00"],
+      ],
+    );
   },
 );
 
