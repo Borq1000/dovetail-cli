@@ -30,6 +30,7 @@ for (const name of probes) {
 const mandatory = {
   G01: [
     "G01/G06 re-trusting a replacement",
+    "G01 G06 CLI does not expose a prior project",
     "G01 already-open handles",
     "G01 revalidate grant at undo/redo",
     "G01/G09 workers honor revocation",
@@ -42,6 +43,7 @@ const mandatory = {
   G03: [
     "G03 unrelated smoke never creates",
     "G03 unconnected smoke output",
+    "G03 compound product goal stays pending",
     "G03 accepting an exact artifact",
     "G03 manual approval",
   ],
@@ -76,6 +78,8 @@ const mandatory = {
     "G09 candidate failures",
     "G01/G09 workers honor revocation",
     "G09 A22/A18 blocked host tests",
+    "I06 checkout revision must remain the same through replay receipt 1",
+    "I06 checkout revision must remain the same through replay receipt 2",
   ],
   G10: [
     "G10 replace_text binds",
@@ -99,6 +103,7 @@ const suites = [
   "continuity",
   "developer-tools",
   "gates-priority",
+  "integration-revision",
   "mailbox",
   "mcp-v2",
   "obligations",
@@ -114,9 +119,13 @@ const suites = [
 ]
   .map((f) => f + ".test")
   .concat(
-    ["orchestration", "provider-contracts", "worker-protection", "workers"].map(
-      (f) => f + ".e2e",
-    ),
+    [
+      "identity",
+      "orchestration",
+      "provider-contracts",
+      "worker-protection",
+      "workers",
+    ].map((f) => f + ".e2e"),
   );
 const report = {
   version: 1,

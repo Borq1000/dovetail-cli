@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "head": "3e328bb4b31d925a2e69fff9c4136e69e635f5e2",
+  "head": "6fd0b71715fd64334ed8a580d62d0d6049625fcf",
   "node": "v24.24.0",
   "platform": "win32",
   "baselineProbesUnchanged": [
@@ -16,7 +16,7 @@
     "render-probe.mjs",
     "terminal-probe.py"
   ],
-  "started": "2026-12-23T03:09:25.245Z",
+  "started": "2026-12-23T03:18:36.507Z",
   "failures": [],
   "blocked": [],
   "tests": [
@@ -54,13 +54,17 @@
     "F157/F160 whole-file write and unified diff preserve G10, reject shifted and stale hunks",
     "F168 regex grep shows context and late matches, reports missing coverage",
     "F172–174 git pagination and untracked diff preserve index and filter hidden files",
+    "F174 commit summaries require visible paths and a commit object in the selected workspace",
     "F156 large UTF-8 window is read-only, end is bounded and secret is filtered",
     "G04 newer instructions have priority across pending approval • write",
     "G04 newer instructions have priority across pending approval • transmit",
     "G04 newer instructions have priority across pending approval • unchanged",
+    "I06 checkout revision must remain the same through replay receipt 1",
+    "I06 checkout revision must remain the same through replay receipt 2",
     "G04 durable mailbox survives restart, rejects replay and preserves audience boundaries",
     "G04 individual pause, cancellation and parent abort are independent",
     "a paused worker times out, mail never crosses a profile transfer",
+    "G04 G11 superseded approval during MCP rediscovery must prevent tools/call",
     "G11 MCP typed results, local validation and secret boundary",
     "MCP resources and prompts without tools",
     "MCP lifecycle, disabled state, agent allowlist and mutation",
@@ -71,6 +75,7 @@
     "modern SSE and indirect protected arguments",
     "MCP project override, agent allowlist, explicit tool scope, consent to release",
     "MCP delegation requires both agent and tool scope, logs parent effect, and revokes before dispatch",
+    "F113 doctor probes approved links, detects drift and refuses to auto-connect",
     "G03 unrelated smoke never creates a completion receipt without the promised output",
     "G03 wrong output blocks even an explicitly named command",
     "G03 subjective objectives require confirmation despite green tests",
@@ -84,6 +89,8 @@
     "G03 green smoke alone cannot prove Implement CSV parser in parser.ts and document it in README.md",
     "G03 unconnected smoke output and an unchanged unrelated file cannot authorize a product",
     "G05 a pending effect in any project session suspends manual approval",
+    "regression with append requires a preserved prefix, real addition, code change and independent prior failure",
+    "G03 compound product goal stays pending after producing a single correctly named file",
     "A22 conflicting parallel workers, dirty base, explicit selection and real verification",
     "A22 repository-local Git must not be used, even as the only PATH entry",
     "A22 non-overlapping contributors merge once, conflicts stop before any writes",
@@ -155,6 +162,7 @@
     "F094 no repeated upload after 429 and no invented usage on missing receipt",
     "F094 visual reservation enforces request ceiling, input controls, cancellation and credential changes",
     "I05 G08 concurrent /image calls share the parent completion reserve and a live worker hold",
+    "G01 G06 CLI does not expose a prior project's history to a new trusted folder at its address",
     "N02 coordinator delegates two distinct tasks concurrently and receives scoped reports",
     "G04 superseding a coordinator during delegation consent stops the whole stale launch",
     "G07 G08 CLI strict refusal before transport, approved local contract, persistent controls and per-project usage",
@@ -193,7 +201,7 @@
     "parentToolStarts": 0,
     "previewBoth": true
   },
-  "elapsedMs": 130289,
-  "passed": 142,
+  "elapsedMs": 110021,
+  "passed": 150,
   "ok": true
 }
