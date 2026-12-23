@@ -136,8 +136,19 @@ def check(temp, stack):
     term.enter("y")
     transmit(4, "SQL_GUIDE items in data in.sql")
     assert "CSV_GUIDE" not in str(packets[-1])
+    for mode, n in [("plan", 5), ("build", 6)]:
+        task = f"Check CSV imports during {mode}"
+        if mode == "plan":
+            suggest("/plan " + task)
+        else:
+            assert "ACK_5" in term.send("/build " + task, "y/N")
+            assert "CSV_GUIDE" in term.send("y", "y/N")
+        assert len(packets) == n - 1
+        term.enter("y")
+        transmit(n, task)
+        assert sum("CSV_GUIDE" in m["content"] for m in packets[-1]["messages"]) == 1
     term.finish()
-    assert len(packets) == 4
+    assert len(packets) == 6
     for denied in ("refused.ts", "EXIT_OVERRIDE", "CSV_GUIDE_SWAPPED"):
         assert denied not in str(packets), denied
     with closing(sqlite3.connect((home / "history.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -146,7 +157,8 @@ def check(temp, stack):
     assert [(r["source"], r["decision"]) for r in reviews] == [
         ("project:audit", "approved"), ("project:audit", "declined"),
         ("project:opal", "declined"), ("project:opal", "blocked"),
-        ("project:opal", "approved"), ("user:jade", "approved")
+        ("project:opal", "approved"), ("user:jade", "approved"),
+        ("project:opal", "approved"), ("project:opal", "approved")
     ], reviews
     assert "CSV_GUIDE" not in str(reviews) and "report.ts" not in str(reviews)
     print(f"PASS F134 F135 F139 ConPTY, {len(packets)} requests, {len(reviews)} reviews")

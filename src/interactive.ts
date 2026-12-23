@@ -2001,13 +2001,13 @@ export async function interactive(o: Options) {
             "/plan TASK | --show [VERSION] | --history | --approve VERSION | --discard",
           );
         s = db.update(id, { mode: "plan" });
-        if (arg) await task(first === "--" ? rest : arg, signal);
+        if (arg) await promptTask(first === "--" ? rest : arg, signal);
         else status();
         break;
       }
       case "build":
         if (!(await enterBuild(signal))) break;
-        if (arg) await task(arg, signal);
+        if (arg) await promptTask(arg, signal);
         else status();
         break;
       case "ask":
