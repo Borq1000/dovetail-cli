@@ -1320,7 +1320,7 @@ export async function interactive(o: Options) {
             db.acknowledgeOverrun(id, rest, c.clean(evidence));
         } else if (arg) {
           writer();
-          const [key, input, output, cached, reasoning, ...other] =
+          const [key, input, output, cached, reasoning, cacheWrite, ...other] =
             rest.split(/\s+/);
           if (
             first !== "reconcile" ||
@@ -1328,19 +1328,26 @@ export async function interactive(o: Options) {
             other.length ||
             !input ||
             !output ||
-            [input, output, cached, reasoning]
-              .filter((v) => v !== undefined)
+            [input, output, cached, reasoning, cacheWrite]
+              .filter((v, i) => v !== undefined && !(i >= 2 && v === "-"))
               .some(
                 (v) =>
                   !v || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)),
               )
           )
-            fail("/cost reconcile ID input output [cached reasoning]");
+            fail(
+              "/cost reconcile ID input output [cached reasoning cacheWrite] (- = unknown)",
+            );
           const actual = {
             input: Number(input),
             output: Number(output),
-            ...(cached === undefined ? {} : { cached: Number(cached) }),
-            ...(reasoning === undefined
+            ...(cached === undefined || cached === "-"
+              ? {}
+              : { cached: Number(cached) }),
+            ...(cacheWrite === undefined || cacheWrite === "-"
+              ? {}
+              : { cacheWrite: Number(cacheWrite) }),
+            ...(reasoning === undefined || reasoning === "-"
               ? {}
               : { reasoning: Number(reasoning) }),
           };

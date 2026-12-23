@@ -30,6 +30,7 @@ import {
 import {
   BudgetError,
   strictReservation,
+  settlement,
   type Attribution,
   price,
   cap,
@@ -1035,7 +1036,10 @@ export class Store {
       )
         throw Error("No open reservation");
       this.get(String(row.session), true);
-      const cost = price(usage, JSON.parse(String(row.tariff)) ?? undefined);
+      const { cost, ...pricing } = settlement(
+        usage,
+        JSON.parse(String(row.tariff)) ?? undefined,
+      );
       this.db
         .prepare(
           "UPDATE ledger SET finished=?,actual=?,cost=?,meta=? WHERE id=?",
@@ -1047,6 +1051,7 @@ export class Store {
           this.encode({
             ...JSON.parse(String(row.meta)),
             ...meta,
+            ...pricing,
             overrunReviewed: undefined,
           }),
           key,
@@ -1096,15 +1101,22 @@ export class Store {
         typeof actualUsage !== "object" ||
         Array.isArray(actualUsage) ||
         Object.keys(actualUsage).some(
-          (k) => !["input", "output", "cached", "reasoning"].includes(k),
+          (k) =>
+            !["input", "output", "cached", "reasoning", "cacheWrite"].includes(
+              k,
+            ),
         )
       )
         throw Error("Invalid actual usage");
-      const { input, output, cached, reasoning } = actualUsage;
-      const actual = { input, output, cached, reasoning };
-      const cost = price(actual, JSON.parse(String(row.tariff)) ?? undefined);
+      const { input, output, cached, reasoning, cacheWrite } = actualUsage;
+      const actual = { input, output, cached, reasoning, cacheWrite };
+      const { cost, ...pricing } = settlement(
+        actual,
+        JSON.parse(String(row.tariff)) ?? undefined,
+      );
       const meta = {
         ...JSON.parse(String(row.meta)),
+        ...pricing,
         manual: true,
         evidence: evidence.trim(),
       };

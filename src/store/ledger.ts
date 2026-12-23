@@ -70,6 +70,34 @@ export function price(
   return validate(Number((cost + den - 1n) / den));
 }
 
+// Only price unclassified input at the highest rate still compatible with the
+// reported totals. Never invent cached tokens in usage or replace an explicit
+// zero. Apply this at every settlement: even a non-strict account may later
+// activate a strict cap. The sum is rounded exactly once in price().
+export function settlement(usage: Usage, tariff?: Tariff) {
+  const ordinary = price(usage, tariff);
+  if (!tariff) return { cost: ordinary };
+  const unknown = usage.input - (usage.cached ?? 0) - (usage.cacheWrite ?? 0);
+  const rate = Math.max(
+    tariff.input,
+    usage.cached === undefined ? (tariff.cached ?? tariff.input) : tariff.input,
+    usage.cacheWrite === undefined
+      ? (tariff.cacheWrite ?? tariff.input)
+      : tariff.input,
+  );
+  if (!unknown || rate === tariff.input) return { cost: ordinary };
+  return {
+    cost: price(usage, {
+      ...tariff,
+      input: rate,
+      cached: tariff.cached ?? tariff.input,
+      cacheWrite: tariff.cacheWrite ?? tariff.input,
+    }),
+    unclassifiedInput: unknown,
+    unclassifiedRate: rate,
+  };
+}
+
 // A local token estimate cannot guarantee an external spending cap. In
 // strict mode require a dated, user-attested per-request provider ceiling
 // for this deployment. Never derive such a ceiling from an estimated window.
