@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Broker } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Mcp } from "../src/mcp/index.js";
+import { ManagedStdio } from "../src/mcp/stdio.js";
 import { attachServers } from "../src/runtime/worker-mcp.js";
 import { Store } from "../src/store/index.js";
 
@@ -45,6 +46,7 @@ function server() {
       const { method, params, id } = JSON.parse(line);
       if (id === undefined) return;
       if (method === "tools/call" && params.arguments.wait) {
+        if (fs.existsSync(name + "-crash")) process.exit(1);
         if (fs.existsSync(name + "-invalid")) {
           process.stdout.write("INVALID FRAME\n");
           return;
@@ -314,6 +316,89 @@ test("F119 idle delegated stdio stops after a temporary project override", async
     await close();
   }
 });
+
+test(
+  "F107 Windows checks permission again after Job setup before launching the server",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { home } = fixture(t);
+    let checks = 0;
+    const transport = new ManagedStdio(
+      {
+        command: process.execPath,
+        args: ["-e", 'require("node:fs").writeFileSync("started","1")'],
+        cwd: home,
+        env: {},
+      },
+      () => {
+        if (++checks > 1) throw Error("revoked while starting");
+      },
+    );
+    t.after(() => transport.close());
+    await assert.rejects(transport.start(), /revoked while starting/);
+    assert.equal(checks, 2);
+    assert.equal(existsSync(join(home, "started")), false);
+  },
+);
+
+test("F109 stdio preserves literal argv, environment and large UTF-8 frames", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "dt-stdio-"));
+  const args = ["", "漢字 😀", "a b\\", 'c\\"d', '"', "x\n$(& %PATH%)"];
+  const value = "вход 🧪";
+  const script = [
+    "setTimeout(() => process.exit(), 30000).unref()",
+    'require("node:readline").createInterface({ input: process.stdin }).on("line", line => {',
+    "const { id, params } = JSON.parse(line)",
+    "const result = { ...params, args: process.argv.slice(1), value: process.env.DT_FIXTURE }",
+    'console.log(JSON.stringify({ jsonrpc: "2.0", id, result }))',
+    "})",
+  ].join(";\n");
+  const transport = new ManagedStdio(
+    {
+      command: process.execPath,
+      args: ["-e", script, "--", ...args],
+      cwd: home,
+      env: { DT_FIXTURE: value },
+    },
+    () => {},
+  );
+  t.after(async () => {
+    await transport.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  });
+  let response: unknown;
+  transport.onmessage = (msg) => {
+    response = msg;
+  };
+  await transport.start();
+  const text = "π☀️💻".repeat(28000);
+  await transport.send({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "echo",
+    params: { text },
+  });
+  await until(() => !!response, "missing stdio response");
+  assert.deepEqual(response, {
+    jsonrpc: "2.0",
+    id: 1,
+    result: { text, args, value },
+  });
+});
+
+test(
+  "F109 Windows job closes detached descendants when the server exits first",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { home, cmd, tree, invoke } = fixture(t);
+    await cmd("connect lab");
+    const first = await tree("lab");
+    writeFileSync(join(home, "lab-crash"), "1");
+    await assert.rejects(invoke("lab", true), /Reconcile/);
+    await stopped(first);
+    assert.equal(await cmd("tools"), "[]");
+  },
+);
 
 test("F109 invalid stdio frame closes a still-running server and its descendants", async (t) => {
   const { home, cmd, tree, invoke } = fixture(t);

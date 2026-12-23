@@ -1,7 +1,6 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { join } from "node:path";
-import { promisify } from "node:util";
+import { windowsJob } from "./windows-job.js";
 import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
   ReadBuffer,
@@ -11,28 +10,24 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
 const windows = process.platform === "win32";
-const run = promisify(execFile);
 
-// Keep stdin open until the tree is targeted. Otherwise a well-behaved server
-// can exit on EOF, leaving taskkill without the parent of its descendants.
 async function terminate(child: ChildProcess) {
   const pid = child.pid;
   const running = () => child.exitCode === null && child.signalCode === null;
   if (!pid || !running()) return;
   try {
     if (windows) {
-      await run(
-        join(process.env.SystemRoot!, "System32", "taskkill.exe"),
-        ["/PID", String(pid), "/T", "/F"],
-        { windowsHide: true, timeout: 5000, env: getDefaultEnvironment() },
-      );
+      // Kill the sole Job handle owner, including during startup.
+      // kill() may return false for an exit still pending in libuv. In
+      // either case require the original child handle to signal exit.
+      child.kill("SIGKILL");
     } else {
       // Only our detached child is a new process-group leader.
       process.kill(-pid, "SIGKILL");
     }
   } catch {
     if (running()) {
-      child.kill("SIGKILL");
+      if (!windows) child.kill("SIGKILL");
       throw Error("MCP process tree cleanup could not be verified");
     }
   }
@@ -69,14 +64,18 @@ export class ManagedStdio implements Transport {
   async start() {
     if (this.child || this.closing) throw Error("MCP transport already used");
     this.check();
-    const child = spawn(this.server.command, this.server.args ?? [], {
-      shell: false,
-      windowsHide: true,
-      detached: !windows,
-      cwd: this.server.cwd,
-      stdio: ["pipe", "pipe", "ignore"],
-      env: { ...getDefaultEnvironment(), ...this.server.env },
-    });
+    const { command, args = [], cwd } = this.server;
+    const env = { ...getDefaultEnvironment(), ...this.server.env };
+    const job = windows ? windowsJob(command, args, cwd, env) : undefined;
+    const child =
+      job?.child ??
+      spawn(command, args, {
+        shell: false,
+        detached: true,
+        cwd,
+        stdio: ["pipe", "pipe", "ignore"],
+        env,
+      });
     this.child = child;
     const stop = () =>
       void this.close().catch((error) => this.onerror?.(error));
@@ -90,6 +89,17 @@ export class ManagedStdio implements Transport {
     child.stdin.on("error", fail);
     child.stdout.once("end", stop);
     child.stdout.on("error", fail);
+    if (job) {
+      try {
+        await job.ready();
+        if (this.closing) throw Error("MCP disconnected");
+        this.check();
+        job.launch();
+      } catch (error) {
+        await this.close();
+        throw error;
+      }
+    }
     child.stdout.on("data", (chunk: Buffer) => {
       if (this.closing) return;
       try {
@@ -112,7 +122,7 @@ export class ManagedStdio implements Transport {
         stop();
       }
     }, 500).unref();
-    await once(child, "spawn");
+    if (!job) await once(child, "spawn");
   }
 
   async send(message: JSONRPCMessage) {

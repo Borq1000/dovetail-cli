@@ -1472,6 +1472,10 @@ export class Mcp implements Extension {
     } catch (e) {
       await client.close();
       if (e instanceof OAuthRequired) throw Error(e.message + " " + id);
+      if (e instanceof Error && e.message === "MCP Windows Job unavailable")
+        throw Error(
+          "MCP Windows Job unavailable. Check Windows PowerShell, Add-Type and Job Object support.",
+        );
       if (
         e instanceof Error &&
         /^(?:MCP tools denied|MCP catalogue contains credentials|Browser MCP is restricted|MCP changed|MCP disabled|Unsupported MCP schema|Oversized MCP schema|MCP catalogue too large|Invalid MCP tool ID)/.test(
