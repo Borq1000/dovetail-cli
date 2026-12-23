@@ -253,6 +253,62 @@ test("A21 redirected stdout does not block waiting for a keyboard", async () => 
   assert.equal(io.listenerCount("data"), 0);
 });
 
+test("N06 steering and stopping a sibling cannot answer another worker's question", async (t) => {
+  const commands: string[] = [];
+  const { term, io } = harness(false, {
+    control(command) {
+      commands.push(command);
+      if (command.includes("unknown")) throw Error("No recipient");
+      return true;
+    },
+  });
+  t.after(() => term.close());
+  const submitted: string[] = [];
+  const run = term.run(async (text) => {
+    submitted.push(text);
+  });
+  io.send("draft");
+  const approval = { owner: "alpha", preview: "alpha review preview" };
+  const prompt = term.ask("Allow once? [y/N]", false, approval);
+  const enter = (value: string) => {
+    io.send(value);
+    io.send("\r");
+  };
+  enter("/tell unknown keep this");
+  assert.match(io.output, /No recipient/);
+  io.send("\x15");
+  enter("/tell charlie private note");
+  enter("/agent bravo stop");
+  enter("n");
+  assert.equal(await prompt, "n");
+  assert.deepEqual(commands, [
+    "/tell unknown keep this",
+    "/tell charlie private note",
+    "/agent bravo stop",
+  ]);
+  assert.match(io.output, /alpha review preview/);
+  const cancelled = term.ask("Allow once? [y/N]", false, approval);
+  enter("/agent alpha stop");
+  await assert.rejects(cancelled, { name: "AbortError" });
+  const pasted = term.ask("Allow once? [y/N]", false, approval);
+  io.send("\x1b[200~/tell bravo pasted\x1b[201~");
+  io.send("\r");
+  io.send("\x15");
+  enter("n");
+  assert.equal(await pasted, "n");
+  assert.equal(commands.length, 4);
+  const dismissed = term.ask("Allow once? [y/N]", false, approval);
+  io.send("y");
+  io.send("\x1b");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(await dismissed, "n");
+  io.send("\r");
+  await tick();
+  assert.deepEqual(submitted, ["draft"]);
+  term.close();
+  await run;
+});
+
 test("slash menu identifies actual recipient and explains a policy restriction", () => {
   const label = menu(
     "build",

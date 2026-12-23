@@ -2,6 +2,8 @@ import type { Broker } from "../broker.js";
 import type { Specialist } from "./registry.js";
 import { Mcp } from "../mcp/index.js";
 
+export type WorkerApproval = "MCP setup" | "MCP call" | "MCP result";
+
 // Only external calls can ask the operator. File, shell and network checks
 // retain the worker's independent, non-interactive approval callback.
 export async function attachServers(
@@ -10,8 +12,13 @@ export async function attachServers(
   role: Specialist,
   agent: string,
   signal: AbortSignal,
-  approve: (msg: string) => Promise<boolean>,
+  approve: (
+    msg: string,
+    action: WorkerApproval,
+    operation?: string,
+  ) => Promise<boolean>,
   guard: () => void,
+  exclusive: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
 ) {
   guard();
   if (
@@ -32,10 +39,13 @@ export async function attachServers(
     )
       throw Error("Delegation revoked");
   };
-  const ask = async (msg: string) => {
+  let operation: string | undefined;
+  const ask = async (msg: string, invocation = false) => {
     check();
     const yes = await approve(
       parent.config.clean(agent + " (" + role.name + ") • " + msg),
+      invocation ? "MCP call" : operation ? "MCP result" : "MCP setup",
+      invocation ? undefined : operation,
     );
     check();
     return yes;
@@ -55,7 +65,7 @@ export async function attachServers(
   try {
     for (const id of role.mcp) await client.command("connect " + id, signal);
     check();
-    child.approveExtension = ask;
+    child.approveExtension = (msg) => ask(msg, true);
     child.extension = {
       get tools() {
         return client.tools.filter(
@@ -63,22 +73,32 @@ export async function attachServers(
         );
       },
       async call(request, abort, current) {
-        check();
-        if (!this.tools.some((t) => t.name === request.name))
-          throw Error("Tool outside delegated scope");
-        const content = await parent.effect(
-          { agent, name: request.name, role: role.name },
-          async () => {
-            check();
-            return {
-              content: parent.config.clean(
-                await client.call(request, abort, current),
-              ),
-            };
-          },
-          "mcp",
-        );
-        return content.content;
+        return exclusive(async () => {
+          // A sibling may have spent time reviewing its own result.
+          abort.throwIfAborted();
+          current?.();
+          check();
+          if (!this.tools.some((t) => t.name === request.name))
+            throw Error("Tool outside delegated scope");
+          const content = await parent.effect(
+            { agent, name: request.name, role: role.name },
+            async (id) => {
+              operation = id;
+              try {
+                check();
+                return {
+                  content: parent.config.clean(
+                    await client.call(request, abort, current),
+                  ),
+                };
+              } finally {
+                operation = undefined;
+              }
+            },
+            "mcp",
+          );
+          return content.content;
+        });
       },
     };
     return close;

@@ -41,6 +41,7 @@ export interface Options {
 type Dispatch = (line: string, signal: AbortSignal) => Promise<void | boolean>;
 type Prompt = {
   label: string;
+  approval?: { owner: string; preview: string };
   secret: boolean;
   editor: boolean;
   resolve: (v: string) => void;
@@ -321,8 +322,8 @@ export class Terminal {
       this.close();
     }
   }
-  async ask(label: string, secret = false) {
-    return this.question(label, secret, false, "");
+  async ask(label: string, secret = false, approval?: Prompt["approval"]) {
+    return this.question(label, secret, false, "", approval);
   }
   async editor(initial = "") {
     return this.question(
@@ -340,6 +341,7 @@ export class Terminal {
     secret: boolean,
     editor: boolean,
     initial: string,
+    approval?: Prompt["approval"],
   ) {
     if (this.pending) throw new Error("Prompt already open");
     this.flush();
@@ -349,6 +351,7 @@ export class Terminal {
     return new Promise<string>((resolve, reject) => {
       this.pending = {
         label: line(label),
+        approval,
         secret,
         editor,
         resolve,
@@ -370,6 +373,29 @@ export class Terminal {
     const p = this.pending;
     if (!p) return;
     const text = this.buffer.text;
+    if (!cancel && p.approval && !p.secret && !p.editor) {
+      const command = text.trim();
+      const stop = /^\/agent (\S+) stop$/.exec(command);
+      if (this.buffer.pasted) {
+        this.write(
+          this.tr("Введите ответ вручную", "Type your decision manually"),
+        );
+        return;
+      }
+      if (/^\/tell\s/.test(command) || (stop && stop[1] !== p.approval.owner)) {
+        try {
+          if (!this.options.control?.(command))
+            throw Error("Command not available");
+          this.buffer = new BufferLine();
+          // A receipt or a roster update can scroll the preview out of sight.
+          this.write(p.approval.preview);
+          if (this.plain) this.write(p.label);
+        } catch (e) {
+          this.write(this.tr("Не отправлено · ", "Not sent · ") + String(e));
+        }
+        return;
+      }
+    }
     if (!cancel && !p.secret && !p.editor && !this.buffer.pasted) {
       const command = text.trim();
       if (
@@ -721,7 +747,12 @@ export class Terminal {
       this.output.write("\x1b[2J\x1b[H");
       this.frame = [];
     } else if (name === "escape") {
-      if (this.pending) this.answer(true);
+      if (this.pending?.approval) {
+        // Dismissing a worker's result preview withholds it. A completed
+        // external call must not become an unknown effect on Escape.
+        this.buffer = new BufferLine("n");
+        this.answer();
+      } else if (this.pending) this.answer(true);
       else this.hideMenu();
     } else if (
       (name === "enter" && !this.pending?.editor) ||

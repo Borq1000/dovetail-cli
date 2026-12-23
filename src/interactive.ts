@@ -26,6 +26,7 @@ import { statusFields, widgets, type Widget } from "./tui/menu.js";
 import { contextLabel, usageLabel } from "./tui/dashboard.js";
 import { type Theme } from "./tui/index.js";
 import { Team } from "./runtime/team.js";
+import type { WorkerApproval } from "./runtime/worker-mcp.js";
 import { memoryRecipient } from "./store/memory.js";
 import { knowledgeCommand } from "./store/commands.js";
 import { criteria } from "./obligations.js";
@@ -502,7 +503,7 @@ export async function interactive(o: Options) {
     if (!request && scope && approvals.has(scope)) return true;
     const ask = (label: string) =>
       queued
-        ? ui.ask(label)
+        ? ui.ask(label, false, { owner, preview: text })
         : team.decision(
             owner,
             category ??
@@ -1407,6 +1408,7 @@ export async function interactive(o: Options) {
               .filter(
                 (e) =>
                   e.type === "permission.decision" ||
+                  e.type === "runtime.approval" ||
                   e.type === "extension.review",
               )
               .slice(-100)
@@ -1423,6 +1425,9 @@ export async function interactive(o: Options) {
                   : {
                       seq,
                       time,
+                      agent: data.agent,
+                      batch: data.batch,
+                      operation: data.operation,
                       name: data.name,
                       effect: data.effect,
                       approved: data.approved,
@@ -2822,9 +2827,18 @@ export async function interactive(o: Options) {
       )
         fail("Worker permission revoked", 3);
     };
-    const authorize = () => {
+    const authorize = (review?: string) => {
       verifyWorker();
-      db.assertResolved();
+      if (review === undefined) db.assertResolved();
+      else {
+        const open = db.outstanding();
+        if (
+          open.length !== 1 ||
+          open[0].session !== s.id ||
+          open[0].operationId !== review
+        )
+          fail("MCP result no longer belongs to the active operation", 3);
+      }
       if (broker.files.hasPending())
         fail("Interrupted patch • /recover before workers", 3);
     };
@@ -2848,25 +2862,57 @@ export async function interactive(o: Options) {
       show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
     let sequence = 0;
     let pending = Promise.resolve();
-    function prompts(msg: string, owner: string) {
-      const predecessor = pending;
-      const response = team.decision(owner, "MCP", async () => {
-        await predecessor;
-        authorize();
-        return approve(
+    // Both the terminal and the parent effect journal are single-writer.
+    // Queue approvals and effects together, including the full result review.
+    function exclusive<T>(run: () => Promise<T>) {
+      const response = pending.then(run);
+      pending = response.then(
+        () => {},
+        () => {},
+      );
+      return response;
+    }
+    function prompts(
+      msg: string,
+      owner: string,
+      action: WorkerApproval,
+      operation?: string,
+    ) {
+      const ask = async () => {
+        authorize(operation);
+        if (action === "MCP call") {
+          const worker = team.active.get(owner);
+          if (!worker || worker.signal.aborted || worker.pending())
+            fail("MCP request superseded. Review /mail.", 3);
+        }
+        const approved = await approve(
           msg,
           undefined,
           undefined,
           undefined,
           owner,
-          "MCP",
+          action,
           true,
         );
-      });
-      pending = response.then(
-        () => {},
-        () => {},
+        authorize(operation);
+        record("runtime.approval", {
+          batch,
+          agent: owner,
+          name: action,
+          effect: "external",
+          operation,
+          request: hash(msg),
+          decision: approved ? "approved" : "refused",
+          approved,
+        });
+        return approved;
+      };
+      // Only a result for the currently journalled operation re-enters.
+      // Queuing it behind itself would block every subsequent decision.
+      const response = team.decision(owner, action, () =>
+        operation ? ask() : exclusive(ask),
       );
+      ui.refresh();
       return response;
     }
     // A hierarchical batch has one active specialist. A failed descendant
@@ -3008,8 +3054,10 @@ export async function interactive(o: Options) {
                 spec,
                 agentId,
                 signal,
-                (msg) => prompts(msg, agentId),
+                (msg, action, operation) =>
+                  prompts(msg, agentId, action, operation),
                 verifyWorker,
+                exclusive,
               );
             }
             const start = performance.now();
@@ -3120,7 +3168,7 @@ export async function interactive(o: Options) {
               ledger: { db, id: s.id },
             });
             workerStatus = out.status;
-            authorize();
+            await exclusive(async () => authorize());
             if (
               detail &&
               out.paths.some((path) => !ownsPath(detail.job.paths, path))
@@ -3179,6 +3227,15 @@ export async function interactive(o: Options) {
                 store.close();
               }
             }
+            // compare() checks the parent journal again as soon as run()
+            // returns. A sibling may have queued another MCP operation while
+            // we disconnected. Wait for the queue to drain, then let that
+            // check reject any genuinely unresolved effect.
+            let tail: Promise<void>;
+            do {
+              tail = pending;
+              await tail;
+            } while (tail !== pending);
           }
         },
         async choose(previews, drafts) {
