@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
   writeFileSync,
   readFileSync,
   existsSync,
@@ -282,4 +285,308 @@ test("G09 candidate failures, interrupted checks and user changes never cross th
   );
   assert.equal(applies, 0);
   assert.equal(readFileSync(file, "utf8"), "dirty");
+});
+
+function scopedRepo(t: test.TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-scope-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
+      cwd,
+      windowsHide: true,
+      encoding: "utf8",
+      stdio: "pipe",
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+      },
+    }).trim();
+  git(root, "init", "--template=", "-q");
+  mkdirSync(join(root, "Src"));
+  const file = "Src/read.txt",
+    other = "Src2.txt",
+    hidden = "Src/hidden.txt";
+  writeFileSync(join(root, ".gitignore"), hidden + "\n");
+  writeFileSync(join(root, hidden), "HIDDEN_ORIGINAL");
+  writeFileSync(join(root, file), "STAGED_VERSION");
+  writeFileSync(join(root, other), "OTHER_ONLY");
+  git(root, "add", "--", ".");
+  const staged = git(root, "rev-parse", ":" + file);
+  const denied = git(root, "rev-parse", ":" + other);
+  writeFileSync(join(root, file), "permitted dirty file");
+  writeFileSync(join(root, "README"), "extra allowed file");
+  return {
+    settings: {
+      root,
+      home: join(root, "state"),
+      signal: new AbortController().signal,
+    },
+    git,
+    file,
+    other,
+    hidden,
+    staged,
+    denied,
+  };
+}
+
+test("F048 each restricted worker has only its permitted files, Git objects and metadata, integration sees the full snapshot", async (t) => {
+  const { settings, git, file, other, hidden, staged, denied } = scopedRepo(t);
+  const { root } = settings;
+  const trees = new Set<string>();
+  const options = {
+    ...settings,
+    profiles: ["limited", "empty", "full"],
+    readPaths: [["Src", "README"], [], undefined],
+    async run(tree: string, profile: string) {
+      trees.add(tree);
+      const empty = profile === "empty";
+      const full = profile === "full";
+      const expected = empty
+        ? []
+        : full
+          ? [".gitignore", "README", file, other]
+          : ["README", file];
+      assert.deepEqual(
+        git(tree, "ls-files").split("\n").filter(Boolean),
+        expected,
+      );
+      assert.deepEqual(
+        git(tree, "ls-tree", "-r", "--name-only", "HEAD")
+          .split("\n")
+          .filter(Boolean),
+        expected,
+      );
+      const objects = git(
+        tree,
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objectname)",
+      ).split("\n");
+      assert.equal(objects.includes(staged), false);
+      assert.equal(objects.includes(denied), full);
+      assert.equal(objects.includes(git(root, "hash-object", file)), !empty);
+      assert.equal(git(tree, "remote"), "");
+      assert.equal(existsSync(join(tree, hidden)), false);
+      assert.equal(existsSync(join(tree, other)), full);
+      if (!full) {
+        assert.deepEqual(
+          readdirSync(tree).sort(),
+          empty ? [".git"] : [".git", "README", "Src"],
+        );
+        assert(statSync(join(tree, ".git")).isDirectory());
+        assert(
+          !existsSync(join(tree, ".git", "objects", "info", "alternates")),
+        );
+        assert.equal(git(tree, "rev-list", "--all", "--count"), "1");
+        assert.equal(
+          git(tree, "worktree", "list", "--porcelain").match(/^worktree /gm)
+            ?.length,
+          1,
+        );
+      }
+      if (!empty)
+        assert.equal(
+          readFileSync(join(tree, file), "utf8"),
+          "permitted dirty file",
+        );
+      if (profile === "limited") writeFileSync(join(tree, file), "revised");
+      return {
+        code: 0,
+        answer: profile,
+        checks: [],
+        paths: profile === "limited" ? [file] : [],
+      };
+    },
+    async choose(output: string) {
+      assert.doesNotMatch(output, /Unavailable/);
+      assert.equal(trees.size, 3);
+      return 0;
+    },
+    async verify(tree: string) {
+      assert.equal(readFileSync(join(tree, file), "utf8"), "revised");
+      assert.equal(readFileSync(join(tree, other), "utf8"), "OTHER_ONLY");
+      assert.equal(git(tree, "rev-parse", ":" + other), denied);
+      return { passed: true, summary: "verified" };
+    },
+    async apply(
+      changes: { path: string; after: string | null }[],
+      fresh: () => void,
+    ) {
+      assert.deepEqual(
+        changes.map((x) => x.path),
+        [file],
+      );
+      fresh();
+      writeFileSync(join(root, file), changes[0].after!);
+    },
+  };
+  assert.equal(await compare(options), "verified");
+  assert.equal(readFileSync(join(root, file), "utf8"), "revised");
+  assert.equal(git(root, "rev-parse", ":" + file), staged);
+  for (const tree of trees) assert(!existsSync(tree));
+});
+
+test("F048 reject sibling paths, case aliases and invisible originals before preview, even if a callback widens the input array", async (t) => {
+  const { settings, file, other, hidden } = scopedRepo(t);
+  const readPaths = [["Src"], ["src"], ["Src"]];
+  let observed = false;
+  const options = {
+    ...settings,
+    profiles: ["prefix", "alias", "ignored"],
+    readPaths,
+    async run(tree: string, profile: string) {
+      readPaths[0].push(other);
+      const path =
+        profile === "prefix" ? other : profile === "alias" ? file : hidden;
+      if (profile === "alias") {
+        assert(!existsSync(join(tree, file)));
+        mkdirSync(join(tree, "Src"), { recursive: true });
+      }
+      // The ignored original is absent from both this tree and its index.
+      // Listing it alongside a real edit must invalidate the entire proposal.
+      if (profile !== "ignored") writeFileSync(join(tree, path), "outside");
+      else writeFileSync(join(tree, file), "approved edit");
+      return {
+        code: 0,
+        answer: profile,
+        checks: [],
+        paths: profile === "ignored" ? [file, path] : [path],
+      };
+    },
+    async choose(output: string, _drafts: unknown, available: number[]) {
+      assert.deepEqual(available, []);
+      assert.doesNotMatch(
+        output,
+        /OTHER_ONLY|HIDDEN_ORIGINAL|permitted dirty file|approved edit/,
+      );
+      assert.equal(
+        output.match(/Unavailable: Error: .*read scope/g)?.length,
+        3,
+        output,
+      );
+      observed = true;
+      return 0;
+    },
+    async verify(): Promise<never> {
+      throw Error("unexpected verification");
+    },
+    async apply(): Promise<never> {
+      throw Error("unexpected write");
+    },
+  };
+  await assert.rejects(compare(options), /Unavailable selection/);
+  assert(observed);
+  assert.equal(readFileSync(join(settings.root, other), "utf8"), "OTHER_ONLY");
+  assert.equal(
+    readFileSync(join(settings.root, hidden), "utf8"),
+    "HIDDEN_ORIGINAL",
+  );
+  assert.equal(
+    readFileSync(join(settings.root, file), "utf8"),
+    "permitted dirty file",
+  );
+});
+
+test("F048 malformed, sparse or misaligned scope arrays fail before dispatch", async (t) => {
+  const { settings } = scopedRepo(t);
+  let launched = 0;
+  for (const readPaths of [
+    null,
+    [],
+    [undefined, undefined],
+    [null],
+    Array(1),
+    [Array(1)],
+    ["Src"],
+    [["Src/../other"]],
+    [[".git"]],
+    [["Src/*"]],
+    [[".env"]],
+    [["Src", "Src"]],
+    [Array.from({ length: 65 }, (_, i) => "a" + i)],
+  ]) {
+    await assert.rejects(
+      compare({
+        ...settings,
+        profiles: ["worker"],
+        readPaths,
+        async run() {
+          launched++;
+          throw Error("unexpected worker");
+        },
+      } as unknown as Comparison),
+      /read scope/,
+    );
+  }
+  assert.equal(launched, 0);
+});
+
+test("F048 a case-only grant cannot create an alias of a hidden original", async (t) => {
+  const { settings, file } = scopedRepo(t);
+  const alias = file.toLowerCase();
+  await assert.rejects(
+    compare({
+      ...settings,
+      profiles: ["limited"],
+      readPaths: [[alias]],
+      async run(tree) {
+        mkdirSync(join(tree, "src"));
+        writeFileSync(join(tree, alias), "alias");
+        return { code: 0, answer: "attempt", checks: [], paths: [alias] };
+      },
+      async choose(output, _drafts, available) {
+        assert.deepEqual(available, []);
+        assert.match(output, /Unavailable: Error: .*read scope/);
+        assert.doesNotMatch(output, /permitted dirty file/);
+        return 0;
+      },
+      async verify() {
+        throw Error("unexpected verification");
+      },
+      async apply() {
+        throw Error("unexpected write");
+      },
+    }),
+    /Unavailable selection/,
+  );
+  assert.equal(
+    readFileSync(join(settings.root, file), "utf8"),
+    "permitted dirty file",
+  );
+});
+
+test("F048 revocation during dispatch fences the next worker and preview and cleans up the private repository", async (t) => {
+  const { settings, file } = scopedRepo(t);
+  let revoked = false;
+  const launched: string[] = [];
+  await assert.rejects(
+    compare({
+      ...settings,
+      profiles: ["first", "second"],
+      readPaths: [[file], undefined],
+      authorize() {
+        if (revoked) throw Error("grant revoked");
+      },
+      async run(tree, profile) {
+        launched.push(tree);
+        revoked = true;
+        return { code: 0, answer: profile, checks: [], paths: [] };
+      },
+      async choose() {
+        throw Error("unexpected disclosure");
+      },
+      async verify() {
+        throw Error("unexpected verification");
+      },
+      async apply() {
+        throw Error("unexpected write");
+      },
+    }),
+    /grant revoked/,
+  );
+  assert.equal(launched.length, 1);
+  assert(!existsSync(launched[0]));
 });

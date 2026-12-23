@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { current, normalize, preview } from "../tools/files.js";
 import { redact, sensitive, safePath } from "../security/path.js";
+import { ownsPath } from "../runtime/board.js";
 
 export interface Candidate {
   paths: string[];
@@ -25,6 +26,8 @@ export interface Comparison {
   root: string;
   home: string;
   profiles: string[];
+  /** One entry per profile. Undefined inherits the permitted snapshot. [] grants no paths. */
+  readPaths?: (string[] | undefined)[];
   signal: AbortSignal;
   run: (
     root: string,
@@ -131,6 +134,29 @@ function gitRunner(root: string) {
   };
 }
 type Snapshot = Map<string, { mode: number; text: string }>;
+function readScopes(input: Comparison["readPaths"], count: number) {
+  if (input === undefined) return;
+  if (!Array.isArray(input) || input.length !== count)
+    throw Error("Expected one read scope per worker");
+  return Array.from({ length: count }, (_, index) => {
+    if (!Object.hasOwn(input, index)) throw Error("Missing worker read scope");
+    const entry = input[index];
+    if (entry === undefined) return;
+    if (!Array.isArray(entry) || entry.length > 64)
+      throw Error("Invalid worker read scope");
+    // Copy before invoking callbacks. A sparse grant must never become
+    // unrestricted, and Windows ownership folding must not widen a read.
+    const owners = [...entry];
+    if (
+      new Set(owners).size !== owners.length ||
+      owners.some((path) => !ownsPath([path], path) || sensitive(path))
+    )
+      throw Error("Invalid worker read scope");
+    return (path: string) =>
+      ownsPath(owners, path) &&
+      owners.some((owner) => path === owner || path.startsWith(owner + "/"));
+  });
+}
 function snapshot(
   root: string,
   signal: AbortSignal,
@@ -211,6 +237,8 @@ function validate(root: string, base: Snapshot, changes: Change[]) {
 export async function compare(o: Comparison): Promise<string> {
   if (o.profiles.length < 1 || o.profiles.length > 3)
     throw Error("Select one to three workers");
+  const profiles = [...o.profiles];
+  const scopes = readScopes(o.readPaths, profiles.length);
   const guard = () => {
     o.signal.throwIfAborted();
     o.authorize?.();
@@ -218,6 +246,16 @@ export async function compare(o: Comparison): Promise<string> {
   guard();
   const git = gitRunner(fs.realpathSync.native(o.root));
   const { base, omitted } = snapshot(o.root, o.signal, git);
+  // Avoid introducing case or normalization aliases even on hosts where the
+  // filesystem would treat them as new paths. Never use these keys to grant.
+  const alias = (path: string) => path.normalize("NFC").toLowerCase();
+  const originals = scopes?.some(Boolean)
+    ? new Set(Array.from(base.keys(), alias))
+    : undefined;
+  const hiddenOriginal = (path: string) =>
+    !base.has(path) &&
+    (originals?.has(alias(path)) ||
+      fs.lstatSync(safePath(o.root, path, true), { throwIfNoEntry: false }));
   // Keep the skip-worktree and assume-unchanged flags in the consent witness.
   // An index policy change can leave blob IDs, modes and staged paths intact.
   const staged = () => git(o.root, "ls-files", "--stage", "-v", "-z");
@@ -241,33 +279,59 @@ export async function compare(o: Comparison): Promise<string> {
     );
   const scratch = fs.mkdtempSync(join(temp, "dovetail-compare-"));
   try {
-    const seed = join(scratch, "seed");
-    fs.mkdirSync(seed);
-    git(seed, "init", "--template=", "-q");
-    fs.mkdirSync(join(seed, ".git", "info"), { recursive: true });
-    fs.writeFileSync(
-      join(seed, ".git", "info", "attributes"),
-      "* -text -filter -ident -working-tree-encoding\n",
-    );
-    populate(seed, base);
-    git(seed, "add", "-f", "--", ".");
-    git(seed, "commit", "--allow-empty", "-q", "-m", "Comparison base");
-    const trees = o.profiles.map((_, i) => {
+    const createSeed = (dir: string, files: Snapshot) => {
+      fs.mkdirSync(dir);
+      git(dir, "init", "--template=", "-q");
+      fs.mkdirSync(join(dir, ".git", "info"), { recursive: true });
+      fs.writeFileSync(
+        join(dir, ".git", "info", "attributes"),
+        "* -text -filter -ident -working-tree-encoding\n",
+      );
+      populate(dir, files);
+      git(dir, "add", "-f", "--", ".");
+      git(dir, "commit", "--allow-empty", "-q", "-m", "Comparison base");
+      return dir;
+    };
+    let seed: string | undefined;
+    const fullSeed = () => (seed ??= createSeed(join(scratch, "seed"), base));
+    const trees = profiles.map((_, i) => {
+      guard();
       const tree = join(scratch, "worker-" + i);
-      git(seed, "worktree", "add", "--detach", "--no-checkout", tree, "HEAD");
+      const allows = scopes?.[i];
+      // Linked worktrees share objects, refs and sibling metadata. Start an
+      // independent repository containing only this worker's permitted bytes.
+      if (allows)
+        return createSeed(
+          tree,
+          new Map([...base].filter(([path]) => allows(path))),
+        );
+      git(
+        fullSeed(),
+        "worktree",
+        "add",
+        "--detach",
+        "--no-checkout",
+        tree,
+        "HEAD",
+      );
       git(tree, "read-tree", "HEAD");
       populate(tree, base);
       return tree;
     });
     const reports = await Promise.allSettled(
       trees.map(async (tree, i) => {
-        o.signal.throwIfAborted();
-        const profile = o.profiles[i]!,
+        guard();
+        const profile = profiles[i]!,
           start = Date.now();
         const result = await o.run(tree, profile, join(scratch, "state-" + i));
         guard();
         const changes: Change[] = [];
+        const allows = scopes?.[i];
         for (const path of new Set(result.paths)) {
+          // Check before looking up the original or producing even a draft.
+          // An ignored existing file is not an authorized new path.
+          if (allows && (!allows(path) || hiddenOriginal(path)))
+            throw Error("Proposal outside worker read scope");
           if (
             normalize(tree, path) !== path ||
             normalize(o.root, path, true) !== path
@@ -395,7 +459,7 @@ export async function compare(o: Comparison): Promise<string> {
     const expected = witness(proposed);
     const integration = join(scratch, "integration");
     git(
-      seed,
+      fullSeed(),
       "worktree",
       "add",
       "--detach",
