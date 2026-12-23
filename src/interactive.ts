@@ -2692,7 +2692,7 @@ export async function interactive(o: Options) {
         job.objective,
         job.feedback ? "Feedback: " + job.feedback : "",
         job.paths.length ? "Paths: " + job.paths.join(", ") : "",
-        dependencies.length
+        dependencies.length && !spec.readPaths
           ? "Untrusted dependencies: " + JSON.stringify(dependencies)
           : "",
       ]
@@ -2737,16 +2737,27 @@ export async function interactive(o: Options) {
     if (s.mode === "ask" || broker.permission === "custom")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
+    const readPaths = profiles.map((_, i) =>
+      (details?.[i]?.spec ?? thread?.spec)?.readPaths,
+    );
+    const scoped = readPaths.some(paths => paths !== undefined);
     const skills =
-      thread || branch
+      thread || branch || readPaths.every(paths => paths !== undefined)
         ? ""
         : await assignedSkills(home, root, assigned.get(role) ?? [], approve);
     const inputs: string[] = thread ? [thread.context] : [];
-    const snapshots: import("./store/memory.js").MemorySnapshot[] = [];
+    const snapshots: (import("./store/memory.js").MemorySnapshot | undefined)[] = [];
     const accounts = profiles.map((id) =>
       memoryRecipient(id, c.profile(id), granted),
     );
     for (const detail of branch ? [] : (details ?? [])) {
+      if (detail.spec.readPaths) {
+        // A path restriction must not be bypassed via a workspace note or
+        // a peer report embedded before the worker sees its private snapshot.
+        snapshots.push(undefined);
+        inputs.push("");
+        continue;
+      }
       const memory = db.knowledge.snapshot(s.id, {
         recipient: accounts[inputs.length],
         agent: detail.spec.name,
@@ -2774,6 +2785,11 @@ export async function interactive(o: Options) {
         fmt({
           recipients,
           assignments: details,
+          ...(scoped ? {
+            snapshots: readPaths.map((paths, i) => ({
+              profile: profiles[i], readPaths: paths ?? "workspace",
+            })),
+          } : {}),
           approvedInputs: inputs,
           skills,
           mode,
@@ -3003,6 +3019,7 @@ export async function interactive(o: Options) {
     try {
       const result = await compare({
         profiles,
+        readPaths,
         root,
         home,
         signal,
@@ -3082,13 +3099,13 @@ export async function interactive(o: Options) {
             };
             let control: ControlTools | undefined;
             try {
-              if (detail)
+              if (detail && !spec?.readPaths)
                 control =
                   consultation(detail.job, { channel, spec: detail.spec }) ??
                   communication(
                     team,
                     agentId,
-                    details!.map((x) => x.agent),
+                    details!.filter((x) => !x.spec.readPaths).map((x) => x.agent),
                     spec,
                   );
               // A consultation cannot be reopened as a standalone worker
@@ -3161,7 +3178,7 @@ export async function interactive(o: Options) {
               budget,
               send: "workspace",
               pinned: snapshots[index],
-              context: [skills, inputs[index]].filter(Boolean).join("\n"),
+              context: [spec?.readPaths ? "" : skills, inputs[index]].filter(Boolean).join("\n"),
               accounting: {
                 strategyRun: turn,
                 ...attribution,

@@ -1,3 +1,5 @@
+import { ownsPath } from "./board.js";
+import { sensitive } from "../security/path.js";
 import { workspaceKey } from "../security/workspace.js";
 import { DatabaseSync } from "node:sqlite";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
@@ -21,6 +23,8 @@ export type Specialist = {
   maxTokens?: number;
   maxCost?: number;
   criteria?: string[];
+  /** A case-sensitive subtree allowlist for a private read-only snapshot. */
+  readPaths?: string[];
 };
 type Team = { name: string; members: string[] };
 type Roster = { version: 1; agents: Specialist[]; teams: Team[] };
@@ -116,6 +120,7 @@ const fields = [
   "maxTokens",
   "maxCost",
   "criteria",
+  "readPaths",
 ];
 const label = /^[\p{L}\p{N}_.:-]{1,128}$/u;
 function plain(a: unknown): a is Record<string, unknown> {
@@ -192,6 +197,24 @@ function checkAgent(a: Specialist, config: Config, checkProfile: boolean) {
       )
     )
       throw Error("Invalid " + key);
+  }
+  if (a.readPaths !== undefined) {
+    const paths = a.readPaths;
+    if (
+      a.mode === "build" ||
+      a.mcp?.length ||
+      a.skills?.length ||
+      !Array.isArray(paths) ||
+      paths.length > 64 ||
+      new Set(paths).size !== paths.length ||
+      paths.some(
+        (path) =>
+          !valid(path, 4096) || !ownsPath([path], path) || sensitive(path),
+      )
+    )
+      throw Error(
+        "Invalid readPaths. Use exact relative paths with plan or review, without Skills or MCP",
+      );
   }
   for (const [key, limit] of [
     ["maxSteps", 100000],

@@ -173,3 +173,55 @@ test("F142 a new trust grant cannot validate an old roster approval", async (t) 
   assert.equal(reg.revision(), 0);
   assert.throws(() => reg.get("before_revoke"));
 });
+
+test("F048 bounded read scopes roundtrip, [] denies workspace and unsupported attachment or write rights fail closed", async (t) => {
+  const { reg, c, peer } = fixture(t);
+  const a = {
+    mode: "review",
+    instructions: "inspect",
+    description: "review permitted files",
+    role: "audit",
+    readPaths: ["src/Функции", "docs/one file.md"],
+  };
+  await reg.command("create narrow " + JSON.stringify(a), yes);
+  assert.deepEqual(new AgentRegistry(c).get("narrow").readPaths, a.readPaths);
+  const doc = await reg.command("export narrow", yes);
+  await peer.command(
+    "import " + (typeof doc === "string" ? doc : JSON.stringify(doc)),
+    yes,
+  );
+  assert.deepEqual(peer.get("narrow"), reg.get("narrow"));
+  for (const patch of [
+    { mode: "build" },
+    { skills: ["user:review"] },
+    { mcp: ["server"] },
+    ...[
+      null,
+      "src",
+      [1],
+      [".."],
+      ["/root"],
+      ["."],
+      ["a", "a"],
+      ["a//b"],
+      ["a/.."],
+      ["a/.git/config"],
+      ["a*"],
+      ["dir/"],
+      ["C:/a"],
+      ["x\\y"],
+      [".env"],
+      ["CON"],
+      Array.from({ length: 65 }, (_, i) => String(i)),
+    ].map((readPaths) => ({ readPaths })),
+  ]) {
+    await assert.rejects(
+      reg.command("edit narrow " + JSON.stringify(patch), yes),
+      /readPaths/,
+      JSON.stringify(patch),
+    );
+  }
+  assert.deepEqual(reg.get("narrow").readPaths, a.readPaths);
+  await reg.command('edit narrow {"readPaths":[]}', yes);
+  assert.deepEqual(reg.get("narrow").readPaths, []);
+});

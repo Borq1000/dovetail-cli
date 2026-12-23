@@ -30,6 +30,7 @@ export function consultants(
   if (
     !parent ||
     parent.mode === "build" ||
+    parent.readPaths !== undefined ||
     (parent.tools && !parent.tools.includes("team_consult"))
   )
     return [];
@@ -37,6 +38,7 @@ export function consultants(
     .filter(
       (child) =>
         child.mode === parent.mode &&
+        child.readPaths === undefined &&
         !child.mcp?.length &&
         !child.skills?.length &&
         (!child.profile || child.profile === profile) &&
