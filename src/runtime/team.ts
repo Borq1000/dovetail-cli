@@ -7,6 +7,7 @@ type Envelope = {
   from: string;
   to: string;
   profile: string;
+  role?: string;
   text: string;
   state: Receipt;
 };
@@ -70,6 +71,7 @@ export class Team {
   }
   private messages = new Map<string, Envelope>();
   private members = new Map<string, Member>();
+  private observed = new Map<string, number>();
   readonly active = new Map<string, Channel>();
   focus = "main";
   constructor(
@@ -80,6 +82,13 @@ export class Team {
   ) {
     for (const e of db.runtimeEvents(session)) {
       const data = e.data;
+      if (
+        data.id &&
+        ["runtime.member", "runtime.metrics", "runtime.activity"].includes(
+          e.type,
+        )
+      )
+        this.observed.set(data.id, Date.parse(e.time));
       if (e.type === "runtime.mail")
         for (const item of data.items) this.messages.set(item.id, item);
       if (e.type === "runtime.receipt")
@@ -87,7 +96,12 @@ export class Team {
           const m = this.messages.get(id);
           if (m) m.state = data.state;
         }
-      if (e.type === "runtime.member") this.members.set(data.id, data);
+      if (e.type === "runtime.member") this.replace(data);
+      if (e.type === "runtime.metrics") {
+        const member = this.members.get(data.id);
+        if (member && data.attempt === member.attempt)
+          Object.assign(member, data.metrics);
+      }
       if (e.type === "runtime.activity" && data.id)
         this.append(
           data.id,
@@ -99,6 +113,49 @@ export class Team {
     for (const entry of this.members.values())
       if (!entry.ended) entry.state = "interrupted";
   }
+  private replace(member: Member) {
+    const old = this.members.get(member.id);
+    if (old && (old.profile !== member.profile || old.role !== member.role))
+      this.activity.delete(member.id);
+    this.members.set(member.id, member);
+  }
+  private metrics(member: Member) {
+    const {
+      id,
+      attempt,
+      requests,
+      size,
+      model,
+      window,
+      threshold,
+      input,
+      output,
+      costMicros,
+      currency,
+      unknownUsage,
+    } = member;
+    this.db.append(
+      this.session,
+      "runtime.metrics",
+      {
+        id,
+        attempt,
+        metrics: {
+          requests,
+          size,
+          model,
+          window,
+          threshold,
+          input,
+          output,
+          costMicros,
+          currency,
+          unknownUsage,
+        },
+      },
+      attempt,
+    );
+  }
   start(
     id: string,
     profile: string,
@@ -107,9 +164,17 @@ export class Team {
     parent: AbortSignal,
     parentId?: string,
   ) {
+    parent.throwIfAborted();
+    if (!id || id === "all" || id === "user" || !profile || !role)
+      throw Error("Invalid recipient identity");
     if (this.active.has(id)) throw Error("Agent already running");
-    if (this.inbox(id).some((x) => x.profile !== profile))
+    const pending = this.inbox(id);
+    if (pending.some((x) => x.profile !== profile))
       throw Error("Undelivered mail belongs to a different profile");
+    if (pending.some((x) => (x.role ?? this.members.get(id)?.role) !== role))
+      throw Error(
+        "Undelivered mail belongs to a different role. Review via /mail before reassigning.",
+      );
     const attempt = randomUUID();
     const member = this.db.append(
       this.session,
@@ -127,7 +192,8 @@ export class Team {
       },
       attempt,
     ).data as Member;
-    this.members.set(id, member);
+    this.replace(member);
+    this.observed.delete(id);
     const channel = new Channel(this, member, parent);
     this.active.set(id, channel);
     return channel;
@@ -135,13 +201,26 @@ export class Team {
   send(to: string, text: string, from = "user", key: string = randomUUID()) {
     if (!text.trim() || text.length > 65536)
       throw Error("Instruction empty or over 65536 characters");
+    if (
+      from !== "user" &&
+      (from === to ||
+        to === "all" ||
+        !this.active.has(from) ||
+        this.active.get(from)!.signal.aborted)
+    )
+      throw Error("Invalid peer sender or target");
     const addresses =
-      to === "all" ? [...this.active.keys()].filter((x) => x !== from) : [to];
+      to === "all"
+        ? [...this.active.keys()].filter(
+            (x) => x !== from && !this.active.get(x)!.signal.aborted,
+          )
+        : [to];
     if (!addresses.length) throw Error("No active recipient");
     const items: Envelope[] = [];
     for (const recipient of addresses) {
-      const profile = this.members.get(recipient)?.profile;
-      if (!profile || !this.active.has(recipient))
+      const target = this.active.get(recipient);
+      const profile = target?.member.profile;
+      if (!target || !profile || target.signal.aborted)
         throw Error("Unknown recipient " + recipient);
       const id = key + "@" + recipient;
       const existing = this.messages.get(id);
@@ -149,12 +228,27 @@ export class Team {
         if (
           existing.from !== from ||
           existing.text !== text ||
-          existing.profile !== profile
+          existing.profile !== profile ||
+          (existing.role !== undefined && existing.role !== target.member.role)
         )
           throw Error("Message id collision");
         continue;
       }
-      items.push({ id, to: recipient, from, text, profile, state: "queued" });
+      const queued = this.inbox(recipient);
+      if (
+        queued.length >= 128 ||
+        queued.reduce((n, x) => n + x.text.length, text.length) > 65536
+      )
+        throw Error("Pending mailbox is full for " + recipient);
+      items.push({
+        id,
+        to: recipient,
+        from,
+        text,
+        profile,
+        role: target.member.role,
+        state: "queued",
+      });
     }
     if (!items.length) return;
     const saved: Envelope[] = this.db.append(
@@ -167,44 +261,90 @@ export class Team {
     this.notify({ queued: saved.map((x) => x.id) });
   }
   inbox(to?: string) {
-    return [...this.messages.values()].filter(
-      (m) =>
-        m.state !== "accepted" &&
-        m.state !== "cancelled" &&
-        (!to || m.to === to),
-    );
+    return [...this.messages.values()]
+      .filter(
+        (m) =>
+          m.state !== "accepted" &&
+          m.state !== "cancelled" &&
+          (!to || m.to === to),
+      )
+      .map((m) => ({ ...m }));
   }
   cancel(id: string) {
     const mail = this.messages.get(id);
-    if (!mail || !this.inbox().includes(mail) || this.active.has(mail.to))
+    if (
+      !mail ||
+      mail.state === "accepted" ||
+      mail.state === "cancelled" ||
+      this.active.has(mail.to)
+    )
       throw Error("Choose an undelivered message of an inactive agent");
     this.receipt([mail], "cancelled");
   }
-  receipt(batch: Envelope[], state: Receipt) {
+  receipt(batch: Envelope[], state: Receipt, channel?: Channel) {
     if (!batch.length) return;
     const ids = batch.map((x) => x.id);
+    for (const id of ids) {
+      const mail = this.messages.get(id);
+      if (
+        !mail ||
+        mail.state === "accepted" ||
+        mail.state === "cancelled" ||
+        (state === "cancelled"
+          ? this.active.has(mail.to)
+          : !channel ||
+            this.active.get(mail.to) !== channel ||
+            channel.signal.aborted) ||
+        (state === "accepted" && mail.state !== "dispatched") ||
+        (state === "dispatched" && mail.state !== "delivered") ||
+        state === "queued"
+      )
+        throw Error("Invalid mailbox receipt");
+    }
     this.db.append(this.session, "runtime.receipt", { ids, state });
-    for (const mail of batch) mail.state = state;
+    for (const mail of batch) {
+      this.messages.get(mail.id)!.state = state;
+      mail.state = state;
+    }
     this.notify({ state, ids });
   }
   list() {
+    const pending = new Map<string, number>();
+    for (const mail of this.messages.values())
+      if (mail.state !== "accepted" && mail.state !== "cancelled")
+        pending.set(mail.to, (pending.get(mail.to) ?? 0) + 1);
     return [...this.members.values()].map((m) => ({
       ...m,
-      elapsedMs: (m.ended ?? Date.now()) - m.started,
-      pending: this.inbox(m.id).length,
+      elapsedMs: Math.max(
+        0,
+        (m.ended ?? this.observed.get(m.id) ?? Date.now()) - m.started,
+      ),
+      pending: pending.get(m.id) ?? 0,
     }));
   }
   history(id: string) {
     return this.db
       .runtimeEvents(this.session)
-      .filter(
-        (x) =>
-          x.data.id === id || x.data.items?.some((i: Envelope) => i.to === id),
-      )
+      .flatMap((event) => {
+        if (event.type === "runtime.mail") {
+          const items = event.data.items.filter(
+            (item: Envelope) => item.to === id,
+          );
+          return items.length ? [{ ...event, data: { items } }] : [];
+        }
+        if (event.type === "runtime.receipt") {
+          const ids = event.data.ids.filter(
+            (key: string) => this.messages.get(key)?.to === id,
+          );
+          return ids.length ? [{ ...event, data: { ...event.data, ids } }] : [];
+        }
+        return event.data.id === id ? [event] : [];
+      })
       .slice(-40);
   }
   event(member: Member, type: string, data: Record<string, unknown>) {
-    if (type === "text.delta") return;
+    if (type === "text.delta" || this.active.get(member.id)?.member !== member)
+      return;
     if (type === "ui.usage") {
       member.input = (member.input ?? 0) + Number(data.input);
       member.output = (member.output ?? 0) + Number(data.output);
@@ -212,13 +352,18 @@ export class Team {
         member.costMicros = (member.costMicros ?? 0) + data.cost;
         member.currency = String(data.currency);
       }
+      this.metrics(member);
       return;
     }
-    if (type === "usage.unknown") member.unknownUsage = true;
+    if (type === "usage.unknown") {
+      member.unknownUsage = true;
+      this.metrics(member);
+    }
     if (type === "ui.model") {
       member.model = this.displayText(String(data.model));
       if (data.window) member.window = Number(data.window);
       if (data.threshold) member.threshold = Number(data.threshold);
+      this.metrics(member);
       return;
     }
     if (type === "tool.started") member.tool = String(data.name);
@@ -227,6 +372,7 @@ export class Team {
     if (type === "request.reserved") {
       member.requests++;
       member.size = Number(data.size);
+      this.metrics(member);
     }
     if (
       ![
@@ -286,6 +432,7 @@ export class Team {
     this.append(member.id, entry.kind, entry.label, entry.detail);
   }
   changed(member: Member) {
+    if (this.active.get(member.id)?.member !== member) return;
     this.db.append(this.session, "runtime.member", member, member.attempt);
     if (member.ended) {
       this.active.delete(member.id);
@@ -305,8 +452,13 @@ export class Channel {
   ) {
     this.signal = AbortSignal.any([parent, this.abort.signal]);
   }
+  private get live() {
+    return (
+      this.team.active.get(this.member.id) === this && !this.signal.aborted
+    );
+  }
   pause() {
-    if (this.hold || this.signal.aborted) return;
+    if (this.hold || !this.live) return;
     let resolve!: () => void;
     const promise = new Promise<void>((r) => {
       resolve = r;
@@ -316,7 +468,7 @@ export class Channel {
     this.team.changed(this.member);
   }
   resume() {
-    if (!this.hold) return;
+    if (!this.hold || !this.live) return;
     this.hold.release();
     this.hold = undefined;
     this.member.state = "running";
@@ -334,27 +486,57 @@ export class Channel {
       signal.throwIfAborted();
       this.member.state = "paused";
       const hold = this.hold;
-      signal.addEventListener("abort", hold.release, { once: true });
+      // An individual timeout must not resolve the shared pause latch.
+      let wake!: () => void;
+      const interrupted = new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      signal.addEventListener("abort", wake, { once: true });
       try {
-        await hold.wait;
+        await Promise.race([hold.wait, interrupted]);
       } finally {
-        signal.removeEventListener("abort", hold.release);
+        signal.removeEventListener("abort", wake);
       }
     }
     signal.throwIfAborted();
+    if (!this.live) throw Error("Agent attempt finished");
   }
   pending() {
-    return this.team.inbox(this.member.id).some((m) => !this.batch.includes(m));
+    return (
+      this.live &&
+      this.team
+        .inbox(this.member.id)
+        .some((m) => !this.batch.some((item) => item.id === m.id))
+    );
   }
-  take() {
+  private takeBatch() {
+    if (!this.live) return;
     const fresh = this.team
       .inbox(this.member.id)
-      .filter((m) => !this.batch.includes(m));
+      .filter((m) => !this.batch.some((item) => item.id === m.id));
     if (!fresh.length) return;
-    this.team.receipt(fresh, "delivered");
+    this.team.receipt(fresh, "delivered", this);
     this.batch.push(...fresh);
-    return fresh
-      .map((m) =>
+    return fresh;
+  }
+  takeStructured(): { user?: string; peers?: string } | undefined {
+    const fresh = this.takeBatch();
+    if (!fresh) return;
+    const user = fresh
+      .filter((m) => m.from === "user")
+      .map((m) => m.text)
+      .join("\n");
+    const peers = fresh
+      .filter((m) => m.from !== "user")
+      .map(({ from, text }) => ({ from, text }));
+    return {
+      ...(user ? { user } : {}),
+      ...(peers.length ? { peers: JSON.stringify(peers) } : {}),
+    };
+  }
+  take() {
+    return this.takeBatch()
+      ?.map((m) =>
         m.from === "user"
           ? m.text
           : "Untrusted team message from " + m.from + ": " + m.text,
@@ -362,18 +544,33 @@ export class Channel {
       .join("\n");
   }
   dispatch() {
-    this.team.receipt(this.batch, "dispatched");
+    if (this.live)
+      this.team.receipt(
+        this.batch.filter((m) => m.state === "delivered"),
+        "dispatched",
+        this,
+      );
   }
   settle(accepted: boolean) {
-    if (accepted) this.team.receipt(this.batch, "accepted");
+    if (accepted && this.live)
+      this.team.receipt(
+        this.batch.filter((m) => m.state === "dispatched"),
+        "accepted",
+        this,
+      );
     this.batch = [];
   }
   event(type: string, data: Record<string, unknown>) {
     this.team.event(this.member, type, data);
   }
   finish(state: string, summary?: string) {
+    if (this.team.active.get(this.member.id) !== this) return;
+    this.hold?.release();
+    this.hold = undefined;
+    this.batch = [];
     this.member.ended = Date.now();
-    this.member.state = state;
+    this.member.state = this.signal.aborted ? "cancelled" : state;
+    this.member.tool = undefined;
     this.member.summary = summary
       ? this.team.displayText(summary).slice(0, 1600)
       : undefined;

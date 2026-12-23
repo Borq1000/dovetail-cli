@@ -16,6 +16,7 @@ export type Report = {
   paths: string[];
   checks: unknown[];
   risk?: string;
+  truncated?: boolean;
 };
 export type Job = Assignment & {
   board: string;
@@ -61,7 +62,40 @@ export function strategy(
     return "review";
   return "single";
 }
+function safeOwner(path: string) {
+  return (
+    typeof path === "string" &&
+    path.length > 0 &&
+    path.length <= 4096 &&
+    !/[\\:*?"<>|\x00-\x1f\x7f]/.test(path) &&
+    path
+      .split("/")
+      .every(
+        (part) =>
+          !!part &&
+          part.length <= 255 &&
+          !/[ .]$|^\.git$|^(?:con|nul|prn|aux|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/i.test(
+            part,
+          ) &&
+          !(process.platform === "win32" && /~\d/.test(part)),
+      )
+  );
+}
+const identity = (path: string) =>
+  process.platform === "win32" ? path.toLowerCase() : path;
+export function ownsPath(owners: string[], path: string) {
+  if (!safeOwner(path)) return false;
+  const actual = identity(path);
+  return owners.some(
+    (owner) =>
+      safeOwner(owner) &&
+      (identity(owner) === actual || actual.startsWith(identity(owner) + "/")),
+  );
+}
 function conflicts(a: string[], b: string[]) {
+  // Serialize aliases conservatively, but never expand an actual write grant.
+  a = a.map((x) => x.normalize("NFC").toLowerCase());
+  b = b.map((x) => x.normalize("NFC").toLowerCase());
   return a.some((x) =>
     b.some((y) => x === y || x.startsWith(y + "/") || y.startsWith(x + "/")),
   );
@@ -74,18 +108,21 @@ function validate(entries: Assignment[]) {
   for (const e of entries) {
     if (!/^[a-zA-Z][\w-]{0,40}$/.test(e.key) || ids.has(e.key))
       throw Error("Duplicate or invalid task ID");
-    if (!e.objective.trim() || e.objective.length > 4000 || !e.agent)
+    if (
+      !e.objective.trim() ||
+      e.objective.length > 4000 ||
+      !/^[a-z][a-z0-9_-]{0,62}$/.test(e.agent)
+    )
       throw Error("Invalid objective or specialist");
     const key = e.objective.replace(/\s+/g, " ").trim().toLowerCase();
     if (seen.has(key)) throw Error("Duplicated objective");
+    if (!Array.isArray(e.after) || new Set(e.after).size !== e.after.length)
+      throw Error("Invalid or duplicate dependency");
     if (
-      e.paths.some(
-        (x) =>
-          !x ||
-          x.includes("\\") ||
-          x.includes(":") ||
-          x.split("/").some((part) => !part || part === "." || part === ".."),
-      )
+      !Array.isArray(e.paths) ||
+      e.paths.length > 32 ||
+      e.paths.some((path) => !safeOwner(path)) ||
+      new Set(e.paths.map(identity)).size !== e.paths.length
     )
       throw Error("Unsafe ownership path");
     ids.set(e.key, e);
@@ -117,8 +154,13 @@ export class Board {
     if (snapshot) {
       this.version = snapshot.seq;
       this.jobs = snapshot.data.jobs;
-      for (const job of this.jobs)
+      for (const job of this.jobs) {
         if (job.state === "running") job.state = "interrupted";
+        if (job.state === "waiting" && job.tries >= 3) {
+          job.state = "blocked";
+          job.feedback = "Attempt limit reached";
+        }
+      }
     }
   }
   list() {
@@ -141,7 +183,7 @@ export class Board {
         profile: e.profile,
         objective: e.objective,
         after: e.after,
-        paths: e.paths.map((p) => p.toLowerCase()),
+        paths: [...e.paths],
         board,
         tries: 0,
         state: "waiting",
@@ -159,6 +201,7 @@ export class Board {
       throw Error("Expected concurrency from 1 to 3");
     const jobs = this.list();
     if (jobs.some((j) => j.state === "running")) throw Error("Active batch");
+    if (jobs.length) validate(jobs);
     const ready = jobs.filter(
       (j) =>
         j.state === "waiting" &&
@@ -167,11 +210,14 @@ export class Board {
         ),
     );
     const result: Job[] = [];
+    let selectedGroup: string | undefined;
     for (const job of ready) {
       if (result.length === width) break;
-      if (result.length && group(result[0]) !== group(job)) continue;
+      const lane = group(structuredClone(job));
+      if (result.length && selectedGroup !== lane) continue;
       if (result.some((other) => conflicts(job.paths, other.paths))) continue;
       if (job.tries >= 3) throw Error("Attempt limit for " + job.key);
+      selectedGroup = lane;
       job.state = "running";
       job.attempt = randomUUID();
       job.tries++;
@@ -189,17 +235,59 @@ export class Board {
     const jobs = this.list();
     const job = jobs.find(
       (j) =>
+        j.board === lease.board &&
+        j.agent === lease.agent &&
+        j.profile === lease.profile &&
         j.key === lease.key &&
         j.attempt === lease.attempt &&
         j.state === "running",
     );
     if (!job) throw Error("Stale attempt");
-    if (!report.summary.trim()) throw Error("Missing report");
+    if (
+      typeof report.ok !== "boolean" ||
+      !report.summary.trim() ||
+      !Array.isArray(report.paths) ||
+      !Array.isArray(report.checks)
+    )
+      throw Error("Missing report");
+    if (report.paths.some((path) => !ownsPath(job.paths, path)))
+      throw Error("Report outside task ownership");
+    // Only the compact, visible evidence fields belong in another worker's
+    // context. A reported command is a reference, never a proof of success.
+    const checks: unknown[] = [];
+    for (const raw of report.checks.slice(-12)) {
+      if (!raw || typeof raw !== "object") continue;
+      const { command, exitCode, revision } = raw as Record<string, unknown>;
+      if (
+        typeof command !== "string" ||
+        command.length > 1024 ||
+        !Number.isSafeInteger(exitCode)
+      )
+        continue;
+      checks.push({
+        command,
+        exitCode,
+        ...(typeof revision === "string" && revision.length <= 128
+          ? { revision }
+          : {}),
+      });
+    }
+    const paths = report.paths.slice(0, 100);
+    while (paths.length && JSON.stringify(paths).length > 4096) paths.pop();
+    const risk = report.risk?.slice(0, 512);
     job.report = {
-      ...report,
+      ok: report.ok,
       summary: report.summary.slice(0, 2000),
-      paths: report.paths.slice(0, 100),
-      checks: report.checks.slice(-12),
+      paths,
+      checks,
+      ...(risk ? { risk } : {}),
+      ...(report.truncated ||
+      paths.length !== report.paths.length ||
+      checks.length !== report.checks.length ||
+      report.summary.length > 2000 ||
+      risk !== report.risk
+        ? { truncated: true }
+        : {}),
     };
     job.state = report.ok ? "reported" : "blocked";
     job.ended = Date.now();
@@ -211,14 +299,14 @@ export class Board {
     const job = jobs.find((x) => x.key === key);
     if (
       !job ||
-      !agent ||
+      !/^[a-z][a-z0-9_-]{0,62}$/.test(agent) ||
       !feedback.trim() ||
       feedback.length > 2000 ||
       job.tries >= 3
     )
       throw Error("Unknown assignment, invalid feedback or attempt limit");
+    if (job.agent !== agent) delete job.profile;
     job.agent = agent;
-    delete job.profile;
     job.feedback = feedback;
     const stale = new Set([key]);
     for (let i = 0; i < jobs.length; i++)
@@ -226,7 +314,13 @@ export class Board {
         if (child.after.some((x) => stale.has(x))) stale.add(child.key);
     for (const item of jobs)
       if (stale.has(item.key)) {
-        item.state = "waiting";
+        // Reworking a parent must not make an exhausted downstream lease
+        // runnable. A blocked descendant leaves independent branches usable.
+        item.state = item.tries >= 3 ? "blocked" : "waiting";
+        if (item.state === "blocked")
+          item.feedback = "Attempt limit after dependency changed";
+        item.attempt = "";
+        delete item.started;
         delete item.report;
         delete item.ended;
       }
@@ -263,6 +357,15 @@ export function coordinator(
   policy: Strategy,
   dispatch: (signal: AbortSignal) => Promise<void>,
 ): ControlTools {
+  const allowed = new Set(roles);
+  const scope = (jobs: Assignment[]) => {
+    if (
+      policy === "single" ||
+      (policy === "review" && jobs.length > 2) ||
+      jobs.some((j) => !allowed.has(j.agent))
+    )
+      throw Error("Assignment outside approved roster or strategy");
+  };
   const agent = { ...word, enum: roles };
   const plan = commandTool(
     "team_plan",
@@ -310,11 +413,15 @@ export function coordinator(
         string,
         any
       >;
+      if (call.name !== "team_plan") scope(board.list());
       switch (call.name) {
         case "team_plan":
+          scope(assignments);
           board.plan(assignments);
           break;
         case "team_retry":
+          if (!allowed.has(agent))
+            throw Error("Specialist outside approved roster");
           board.retry(key, agent, feedback);
           break;
         case "team_run":
@@ -325,18 +432,35 @@ export function coordinator(
         default:
           throw Error("Unknown team operation");
       }
-      return JSON.stringify(
-        board
-          .list()
-          .map(({ key, state, agent, report, after, tries }) => ({
+      signal.throwIfAborted();
+      const jobs = board.list();
+      scope(jobs);
+      // Shrink details before serialization, never cut a JSON string or lose
+      // the last blocked task just because earlier reports were verbose.
+      for (const limit of [undefined, 384, 0]) {
+        const payload = JSON.stringify(
+          jobs.map(({ key, state, agent, report, after, tries }) => ({
             key,
             state,
             agent,
             after,
             tries,
-            report,
+            report:
+              !report || limit === undefined
+                ? report
+                : {
+                    ok: report.ok,
+                    truncated: true,
+                    summary: report.summary.slice(0, limit),
+                    risk: report.risk?.slice(0, Math.min(128, limit)),
+                    pathsCount: report.paths.length,
+                    checksCount: report.checks.length,
+                  },
           })),
-      ).slice(0, 24000);
+        );
+        if (payload.length <= 24000) return payload;
+      }
+      throw Error("Task board exceeds model response limit");
     },
   };
 }
