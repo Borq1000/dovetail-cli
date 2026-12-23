@@ -204,6 +204,7 @@ export async function dependencyTest(
   signal: AbortSignal,
   route?: Route,
 ) {
+  const start = performance.now();
   const audit =
     route?.audit ??
     new PermissionAttempt(
@@ -223,7 +224,7 @@ export async function dependencyTest(
     outcome = result.ok ? "ok" : result.denied ? "denied" : "failed";
     return result;
   } finally {
-    if (!route) audit.finish(outcome, signal);
+    if (!route) audit.finish(outcome, signal, Math.round(performance.now() - start));
   }
 }
 
