@@ -11,6 +11,7 @@ export interface Summary {
   to: number;
   focus: string;
   goal: unknown;
+  initialObjective?: string;
   decisions: Record<string, string>;
   paths: Record<string, string>;
   checks: Record<string, unknown>;
@@ -240,6 +241,9 @@ export function summarize(
     to: events.at(-1)!.seq,
     focus,
     goal: prior?.goal ?? null,
+    ...(prior?.initialObjective
+      ? { initialObjective: prior.initialObjective }
+      : {}),
     decisions: { ...prior?.decisions },
     proposals: { ...prior?.proposals },
     experiments: [...(prior?.experiments ?? [])],
@@ -264,6 +268,14 @@ export function summarize(
         else summary.decisions[seq] = d.content;
         break;
       case "goal.updated":
+        if (
+          typeof summary.goal === "object" &&
+          summary.goal &&
+          "objective" in summary.goal &&
+          typeof summary.goal.objective === "string" &&
+          summary.goal.objective !== d.objective
+        )
+          summary.initialObjective ??= summary.goal.objective;
         if (typeof summary.goal === "string")
           summary.decisions[seq] = summary.goal;
         summary.goal = d;

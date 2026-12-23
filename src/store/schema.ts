@@ -1,3 +1,4 @@
+import { memorySchema } from "./memory.js";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS budget_limits (account TEXT PRIMARY KEY, policy TEXT 
 INSERT OR IGNORE INTO budget_limits
  SELECT account, data FROM events JOIN budget_members USING(session)
  WHERE type='budget' ORDER BY time DESC, seq DESC;`,
+  memorySchema,
 ];
 
 export function open(root: string, home: string) {

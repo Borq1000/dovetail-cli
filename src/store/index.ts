@@ -1,3 +1,4 @@
+import { Knowledge } from "./memory.js";
 import { randomUUID } from "node:crypto";
 import {
   linkSync,
@@ -68,6 +69,7 @@ export class Store {
   }
   private readonly db;
   private readonly patchHome?: string;
+  readonly knowledge: Knowledge;
   constructor(
     root: string,
     home = dataHome(),
@@ -75,6 +77,13 @@ export class Store {
   ) {
     this.root = realpathSync.native(root);
     this.db = open(this.root, home);
+    this.knowledge = new Knowledge(
+      this.db,
+      this.root,
+      (id, write) => ({ reset: Number(this.get(id, write).reset) }),
+      (value) => this.encode(value),
+      (fn) => this.transaction(fn),
+    );
     if (home !== ":memory:") this.patchHome = realpathSync.native(home);
   }
   private encode(data: unknown) {
@@ -443,7 +452,9 @@ export class Store {
       this.db
         .prepare("UPDATE sessions SET meaningful=1, updated=? WHERE id=?")
         .run(Date.now(), id);
-    return { seq, time, turnId, type, data: JSON.parse(json) };
+    const event = { seq, time, turnId, type, data: JSON.parse(json) };
+    this.knowledge.observe(id, event);
+    return event;
   }
   append(
     id: string,
@@ -670,6 +681,7 @@ export class Store {
       id,
       ...Object.fromEntries(counts),
       unresolved: this.unknown(id),
+      notes:this.knowledge.count(id),
       sharedAccounting: linked
         ? "retain anonymized usage for linked sessions"
         : "delete",
@@ -739,6 +751,7 @@ export class Store {
         .run(this.root);
       this.db.prepare("DELETE FROM sessions WHERE workspace=?").run(this.root);
       this.db.prepare("DELETE FROM memory WHERE workspace=?").run(this.root);
+      this.knowledge.forgetProject();
     });
   }
   outstanding() {

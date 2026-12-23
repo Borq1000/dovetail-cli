@@ -108,3 +108,281 @@ test("G06 a too-large auto compact never replaces the last good summary", () => 
     db.close();
   }
 });
+
+test("R04 eight memory scopes, optimistic edits, recipient grant invalidation, redaction and deletion", (t) => {
+  const { root, home, peer } = fixture(t);
+  const db = new Store(root, home, (v) => v.replaceAll("PRIVATE", "[masked]"));
+  const other = new Store(peer, home);
+  try {
+    const { id } = db.create("one");
+    const b = other.create("one");
+    const k = db.knowledge;
+    const attrs = {
+      agent: "qa",
+      team: "dev",
+      task: "T1",
+      recipient: "endpoint A",
+    };
+    for (const scope of [
+      "agent:qa",
+      "team:dev",
+      "task:T1",
+      "global",
+      "project",
+      "decision",
+      "session",
+      "knowledge",
+    ]) {
+      const f = k.add(
+        id,
+        scope,
+        "PRIVATE " + scope,
+        scope === "decision"
+          ? { reason: "more stable", alternative: "custom" }
+          : {},
+      );
+      assert.match(f.text, /masked/);
+      assert.doesNotMatch(JSON.stringify(k.list(id)), /PRIVATE/);
+      k.pin(id, f, "endpoint A");
+    }
+    assert.equal(k.pins(id, "endpoint A").length, 8);
+    assert.equal(k.context(id, attrs).length, 3);
+    assert.deepEqual(
+      k
+        .context(id, attrs)
+        .map(
+          (line) => JSON.parse(line.slice("Pinned user memory ".length)).scope,
+        ),
+      ["agent:qa", "team:dev", "task:T1"],
+    );
+    assert.equal(
+      k.context(id, { ...attrs, agent: "other", team: "other", task: "other" })
+        .length,
+      0,
+    );
+    assert.equal(k.context(id, { recipient: "endpoint A" }).length, 5);
+    assert.equal(k.context(id, { ...attrs, recipient: "wrong" }).length, 0);
+    assert.equal(other.knowledge.list(b.id).length, 1);
+    assert.equal(other.knowledge.context(b.id, attrs).length, 0);
+    const global = k.list(id).find((f) => f.scope === "global")!;
+    other.knowledge.pin(b.id, global, "endpoint A");
+    assert.equal(
+      other.knowledge.context(b.id, { recipient: attrs.recipient }).length,
+      1,
+    );
+    const replaced = k.edit(id, global, "New");
+    assert.equal(replaced.version, 2);
+    assert.equal(
+      other.knowledge.context(b.id, { recipient: attrs.recipient }).length,
+      0,
+    );
+    assert.throws(() => other.knowledge.edit(b.id, global, "Race"), /changed/);
+    assert.equal(other.knowledge.context(b.id, attrs).length, 0);
+    k.remove(id, replaced);
+    assert.deepEqual(other.knowledge.list(b.id), []);
+    const fork = db.fork(id);
+    assert.equal(
+      k.list(fork.id).some((f) => f.scope === "session"),
+      false,
+    );
+    assert.equal(k.context(fork.id, attrs).length, 0);
+    db.transfer(id, "two", "empty");
+    assert.deepEqual(k.context(id, attrs), []);
+    db.transfer(id, "one", "empty");
+    assert.deepEqual(k.context(id, attrs), []);
+    db.forgetProject();
+    assert.deepEqual(k.list(db.create("one").id), []);
+  } finally {
+    db.close();
+    other.close();
+  }
+});
+test("R04 automatic project status only when enabled, saved across restarts without project files", (t) => {
+  const { root, home } = fixture(t);
+  let db = new Store(root, home);
+  try {
+    const { id } = db.create("one");
+    db.append(id, "goal.updated", {
+      objective: "import CSV",
+      constraints: ["local only"],
+    });
+    assert.equal(db.knowledge.status().enabled, false);
+    db.knowledge.toggle(id, true);
+    db.append(id, "task.queue", {
+      id: "t1",
+      objective: "fix parser",
+      state: "queued",
+      dependencies: ["t0"],
+    });
+    db.append(id, "project.note", { field: "architecture", text: "Modular" });
+    db.append(id, "tool.result", {
+      name: "test",
+      content: "PRIVATE OUTPUT",
+      ok: false,
+      check: {
+        summary: "2 failed",
+        command: "npm test",
+        revision: "abc",
+        exitCode: 1,
+      },
+    });
+    db.close();
+    db = new Store(root, home);
+    db.resume();
+    const status = JSON.stringify(db.knowledge.status());
+    for (const key of [
+      "import CSV",
+      "local only",
+      "fix parser",
+      "t0",
+      "Modular",
+      "2 failed",
+    ])
+      assert.ok(status.includes(key), key);
+    assert.doesNotMatch(status, /PRIVATE OUTPUT/);
+    const exported = db.knowledge.document("STATUS.md");
+    assert.match(exported, /fix parser/);
+    assert.throws(() => db.knowledge.document("../STATUS.md"));
+    db.knowledge.toggle(id, false);
+    db.append(id, "project.note", { field: "architecture", text: "ignored" });
+    assert.doesNotMatch(JSON.stringify(db.knowledge.status()), /ignored/);
+    assert.deepEqual(readdirSync(root), []);
+    db.forget(id);
+    assert.doesNotMatch(JSON.stringify(db.knowledge.status()), /fix parser/);
+  } finally {
+    db.close();
+  }
+});
+
+import { Config } from "../src/config.js";
+import { Broker } from "../src/broker.js";
+import { memoryRecipient } from "../src/store/memory.js";
+import { knowledgeCommand } from "../src/store/commands.js";
+import { readFileSync, writeFileSync } from "node:fs";
+
+test("R04 confirmed commands, version conflicts, expiry and trust changes while previewing", async (t) => {
+  const { root, home } = fixture(t);
+  const db = new Store(root, home);
+  try {
+    const s = db.create("demo", "build"),
+      c = new Config(home, db.root);
+    let allow = true,
+      revoke = false;
+    const previews: string[] = [];
+    const broker = new Broker(
+      c,
+      db,
+      s.id,
+      async (text) => {
+        previews.push(text);
+        if (revoke) c.trust(false);
+        return allow;
+      },
+      "workspace",
+    );
+    const run = (cmd: string, arg: string) =>
+      knowledgeCommand(cmd, arg, s, broker, new AbortController().signal);
+    await assert.rejects(run("autostatus", "on"), /requires trust/);
+    c.trust(true);
+    await run("memory", "save decision Rust | No runtime | Python");
+    const fact = db.knowledge.list(s.id)[0];
+    assert.equal(fact.reason, "No runtime");
+    const main = { recipient: memoryRecipient("demo") };
+    assert.deepEqual(db.knowledge.context(s.id, main), []);
+    await run("memory", "pin " + fact.id);
+    assert.match(db.knowledge.context(s.id, main)[0], /No runtime/);
+    await run("memory", "edit " + fact.id + " Go | Lower latency | Rust");
+    assert.equal(db.knowledge.context(s.id, main).length, 0);
+    await run("memory", "withdraw " + fact.id);
+    await assert.rejects(run("memory", "pin " + fact.id), /Inactive/);
+    await run("memory", "forget " + fact.id);
+    await assert.rejects(
+      run("memory", "save knowledge --days=0 expires"),
+      /Expiration/,
+    );
+    await run("autostatus", "on");
+    await run("project", "set description Hello");
+    await run("project", "export PROJECT.md");
+    const path = join(root, "PROJECT.md");
+    assert.match(readFileSync(path, "utf8"), /Hello/);
+    assert.ok(
+      previews.some((x) => x.includes("diff") && x.includes("PROJECT.md")),
+    );
+    await run("project", "set description Bye");
+    await run("project", "export PROJECT.md");
+    assert.match(readFileSync(path, "utf8"), /Bye/);
+    writeFileSync(path, "manual");
+    await assert.rejects(run("project", "export PROJECT.md"), /Preserve/);
+    assert.equal(readFileSync(path, "utf8"), "manual");
+    allow = false;
+    await assert.rejects(run("project", "export STATUS.md"), /approved/);
+    allow = true;
+    revoke = true;
+    await assert.rejects(run("project", "export MEMORY.md"), /trust/);
+    assert.deepEqual(readdirSync(root), ["PROJECT.md"]);
+  } finally {
+    db.close();
+  }
+});
+
+import { DatabaseSync } from "node:sqlite";
+test("R04 v3 project memory migrates once without inheriting egress grants", (t) => {
+  const { root, home } = fixture(t);
+  let db = new Store(root, home);
+  const { id } = db.create("demo");
+  db.remember("Legacy note");
+  db.close();
+  const sql = new DatabaseSync(join(home, "history.sqlite"));
+  sql.exec("PRAGMA user_version=3");
+  sql.close();
+  for (let n = 0; n < 2; n++) {
+    db = new Store(root, home);
+    try {
+      assert.equal(db.resume(id).id, id);
+      const fields = db.knowledge.list(id);
+      assert.equal(fields.length, 1);
+      assert.equal(fields[0].text, "Legacy note");
+      assert.deepEqual(db.memory(), []);
+      assert.deepEqual(
+        db.knowledge.context(id, { recipient: memoryRecipient("demo") }),
+        [],
+      );
+    } finally {
+      db.close();
+    }
+  }
+  assert.ok(
+    readdirSync(home).some((f) => f.includes(".v3.") && f.endsWith(".bak")),
+  );
+});
+test("G06 a changed objective preserves original intent separately and retires superseded constraints", () => {
+  const db = new Store(process.cwd(), ":memory:");
+  try {
+    const { id } = db.create("demo");
+    db.append(id, "goal.updated", {
+      objective: "Original",
+      constraints: ["only for original task"],
+    });
+    db.append(id, "tool.result", {
+      name: "read_file",
+      ok: true,
+      content: "abcdef".repeat(2000),
+    });
+    db.compact(id);
+    db.append(id, "goal.updated", {
+      objective: "Current",
+      constraints: ["new instruction"],
+    });
+    db.append(id, "tool.result", {
+      name: "read_file",
+      ok: true,
+      content: "abcdef".repeat(2000),
+    });
+    const summary = db.compact(id);
+    assert.equal(summary.initialObjective, "Original");
+    assert.doesNotMatch(summary.text, /only for original task/);
+    assert.match(summary.text, /new instruction/);
+  } finally {
+    db.close();
+  }
+});

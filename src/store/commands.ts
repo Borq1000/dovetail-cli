@@ -1,0 +1,170 @@
+import { randomUUID } from "node:crypto";
+import type { Broker } from "../broker.js";
+import type { Session } from "./index.js";
+import { memoryRecipient, validateNote } from "./memory.js";
+import { hash } from "../config.js";
+
+function split(text: string) {
+  const [, word = "", tail = ""] =
+    text.trim().match(/^(\S+)(?:\s+([\s\S]*))?$/) ?? [];
+  return [word, tail];
+}
+function entry(scope: string, value: string) {
+  const [, days, rest] = value.match(/^--days=(\d+)\s+([\s\S]+)$/) ?? [];
+  const expiresAt = days ? Date.now() + Number(days) * 86400000 : undefined;
+  const [text, reason, alternative] =
+    scope === "decision" ? (rest ?? value).split(/\s+\|\s+/) : [rest ?? value];
+  return { text, reason, alternative, expiresAt };
+}
+const memoryUsage = [
+  "/memory add TEXT | save SCOPE [--days=N] TEXT",
+  "global · project · session · knowledge · agent:ID · team:ID · task:ID",
+  "/memory save decision CHOICE | REASON | ALTERNATIVE",
+  "/memory edit ID TEXT | pin ID [PROFILE] | unpin ID | withdraw ID | forget ID",
+].join("\n");
+export async function knowledgeCommand(
+  name: string,
+  arg: string,
+  s: Session,
+  broker: Broker,
+  signal: AbortSignal,
+) {
+  const { id } = s,
+    { config: c, db } = broker,
+    k = db.knowledge;
+  const [op, rest] = split(arg),
+    [ref, tail] = split(rest);
+  function check() {
+    signal.throwIfAborted();
+    if (
+      !c.trusted ||
+      (broker.permission === "custom" && c.settings.custom?.read !== "allow")
+    )
+      throw Error("Project access requires trust and read permission");
+  }
+  async function confirm(details: unknown) {
+    if (!(await broker.approve(c.clean(JSON.stringify(details, null, 2)))))
+      throw Error("Not approved");
+    check();
+  }
+  check();
+  if (name === "autostatus") {
+    if (!["", "on", "off"].includes(op) || rest)
+      throw Error("/autostatus on|off");
+    if (op) k.toggle(id, op === "on");
+    return {
+      autostatus: k.enabled,
+      storage: "local SQLite",
+      files: "only explicit /project export",
+    };
+  }
+  if (name === "project") {
+    if ((!op || op === "status") && !rest) return k.status();
+    if (op === "set") {
+      if (!k.enabled) throw Error("Use /autostatus on first");
+      validateNote(ref, tail);
+      db.append(id, "project.note", { field: ref, text: tail });
+      return k.status();
+    }
+    if (op !== "export" || !rest)
+      throw Error(
+        "/project status | set FIELD TEXT | export STATUS.md, PROJECT.md, ROADMAP.md, DECISIONS.md or MEMORY.md",
+      );
+    if (
+      s.mode !== "build" ||
+      broker.permission === "read-only" ||
+      (broker.permission === "custom" && c.settings.custom?.write === "deny")
+    )
+      throw Error("Export requires /build and write permission");
+    const path = rest;
+    const content = k.document(path);
+    const previous = db
+      .events(id)
+      .findLast(
+        (e) => e.type === "project.export" && e.data.path === path,
+      )?.data;
+    let action = "create_file",
+      args: Record<string, string> = { path, content };
+    if (previous) {
+      // A previous export grants no permission to overwrite manual edits.
+      const file = JSON.parse(broker.files.read("read_file", { path }));
+      if (file.truncated || file.hash !== previous.hash)
+        throw Error(
+          "Previous export changed or too large. Preserve the existing file.",
+        );
+      if (file.content === content) return { path, unchanged: true };
+      action = "replace_text";
+      args = { path, old: file.content, new: content, hash: file.hash };
+    }
+    const patch = broker.files.prepare(action, args);
+    if (c.clean(patch.diff) !== patch.diff)
+      throw Error("Export would contain a protected value");
+    await confirm({ path, diff: patch.diff });
+    if (k.document(path) !== content)
+      throw Error("Status changed during approval. Review again.");
+    const result = await broker.execute(
+      { name: action, arguments: args, id: randomUUID() },
+      "build",
+      signal,
+    );
+    if (!result.ok) throw Error(result.content);
+    db.append(id, "project.export", { path, hash: hash(content) });
+    return { path, bytes: Buffer.byteLength(content) };
+  }
+  const recipient = memoryRecipient(s.profile, c.profile(s.profile));
+  if (op === "add" || op === "save") {
+    const scope = op === "add" ? "project" : ref;
+    const { text, ...details } = entry(scope, op === "add" ? rest : tail);
+    if (!text.trim()) throw Error(memoryUsage);
+    await confirm({
+      scope,
+      text,
+      ...details,
+      action: "Save locally. Use /memory pin ID to include in model context.",
+    });
+    return k.add(id, scope, text, details);
+  }
+  if (op === "forget" && rest && db.memory().includes(rest)) {
+    await confirm({ removeLegacy: rest });
+    db.forgetMemory(rest);
+  } else if (op && !["list", "help"].includes(op)) {
+    if (!ref || !["forget", "edit", "withdraw", "pin", "unpin"].includes(op))
+      throw Error(memoryUsage);
+    const fact = k.find(id, ref);
+    if (op === "edit") {
+      const { text, ...details } = entry(fact.scope, tail);
+      await confirm({
+        change: fact,
+        text,
+        ...details,
+        action: "Editing invalidates all pins",
+      });
+      return k.edit(id, fact, text, details);
+    }
+    if (op === "pin") {
+      const profile = tail || s.profile,
+        p = c.profile(profile);
+      await confirm({
+        pin: fact,
+        profile,
+        model: p?.model,
+        endpoint: p?.baseURL,
+        session: id,
+      });
+      k.pin(id, fact, memoryRecipient(profile, p));
+    } else {
+      if (tail) throw Error(memoryUsage);
+      await confirm({ action: op, fact });
+      if (op === "forget") k.remove(id, fact);
+      if (op === "withdraw") k.withdraw(id, fact);
+      if (op === "unpin") k.unpin(id, fact);
+    }
+  }
+  if (op === "help") return memoryUsage;
+  return {
+    facts: k.list(id),
+    legacy: db.memory(),
+    pinnedHere: k.pins(id, recipient).map((f) => f.id),
+    usage: memoryUsage,
+  };
+}

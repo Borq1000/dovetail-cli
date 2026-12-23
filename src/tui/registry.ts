@@ -110,7 +110,24 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   ["pause", "", "Приостановить задачу", "Pause task"],
   ["continue", "", "Возобновить работу", "Continue task", true],
-  ["memory", "[add|forget] [text]", "Память проекта", "Manage project memory"],
+  [
+    "memory",
+    "[help|list|add|save|edit|pin|unpin|withdraw|forget] [args]",
+    "Управление памятью и получателями",
+    "Manage memory and recipients",
+  ],
+  [
+    "project",
+    "[status|set|export] [args]",
+    "Статус проекта и экспорт",
+    "Project status and export",
+  ],
+  [
+    "autostatus",
+    "[on|off]",
+    "Собирать состояние проекта",
+    "Track local project status",
+  ],
   ["skills", "[name] [args]", "Навыки", "Inspect skills", true],
   [
     "commands",

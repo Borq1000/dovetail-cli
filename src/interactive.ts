@@ -1,4 +1,6 @@
 import { Team } from "./runtime/team.js";
+import { memoryRecipient } from "./store/memory.js";
+import { knowledgeCommand } from "./store/commands.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
@@ -107,6 +109,7 @@ export async function interactive(o: Options) {
       case "trust":
         if (arg !== "off") return false;
         c.trust(false);
+        db.knowledge.revoke();
         approvals.clear();
         for (const channel of team.active.values()) channel.stop();
         show("Доверие отозвано");
@@ -363,7 +366,7 @@ export async function interactive(o: Options) {
       end: end ? +end : start ? +start : undefined,
     });
   }
-  function context() {
+  function context(taskId?: string) {
     refreshEvidence();
     let history = db.context(s.id);
     const fragments = [...attached].map(attachment);
@@ -373,27 +376,46 @@ export async function interactive(o: Options) {
           fragments.map((x) => JSON.parse(x).path),
         )
       : "";
-    const memory = db.memory();
+    const memory = canRead()
+      ? [
+          ...db.memory(),
+          ...db.knowledge.context(s.id, {
+            recipient: memoryRecipient(s.profile, profile()),
+            task: taskId,
+          }),
+        ]
+      : [];
     const compose = () =>
       [history, project, ...memory, ...fragments].filter(Boolean).join("\n");
+    const available = Math.max(
+      0,
+      Math.floor(windowOf(profile()) * 0.75) -
+        estimate(compose()) +
+        estimate(history) -
+        estimate(JSON.stringify(broker.tools(s.mode as Mode, !profile()))) -
+        512,
+    );
     if (!s.readOnly) {
-      const available = Math.max(
-        0,
-        Math.floor(windowOf(profile()) * 0.75) -
-          estimate(compose()) +
-          estimate(history) -
-          estimate(JSON.stringify(broker.tools(s.mode as Mode, !profile()))) -
-          512,
-      );
       const fit = db.fit(s.id, available);
       history = fit.text;
-      if (fit.compacted)
+      if (fit.overflow)
+        show(
+          "Оценка контекста превышает доступный ввод. Проверьте /context и /memory.",
+        );
+      else if (fit.compacted)
         show("Контекст сжат • " + fit.originalBytes + " → " + fit.bytes + " B");
     }
     const text = compose();
     size = estimate(text);
     return {
       text,
+      capacity: {
+        historyBudget: available,
+        remainingInput: Math.max(0, available - estimate(history)),
+        compactIn: Math.max(0, Math.floor(available * 0.8) - estimate(history)),
+        overflow: estimate(history) > available,
+        unit: "approximate tokens (conservative UTF-8 bytes)",
+      },
       bytes: {
         history: estimate(history),
         rules: estimate(project),
@@ -456,7 +478,7 @@ export async function interactive(o: Options) {
             content: [
               text,
               carry ? fmt(carry) : "",
-              ...db.memory(),
+              ...(canRead() ? db.memory() : []),
               canRead() ? rules(root, []) : "",
             ].join("\n"),
           },
@@ -591,7 +613,12 @@ export async function interactive(o: Options) {
       goal,
       limits,
       budget,
-      context: [context().text, extra].filter(Boolean).join("\n"),
+      context: [
+        context((goal as { queueId?: string } | undefined)?.queueId).text,
+        extra,
+      ]
+        .filter(Boolean)
+        .join("\n"),
       channel: team.start("main", s.profile, "main", text, signal),
     });
     calls = db.usage(s.id).calls;
@@ -752,6 +779,7 @@ export async function interactive(o: Options) {
           (arg === "on" && (await approve("Доверять каталогу " + root + "?")))
         ) {
           c.trust(arg === "on");
+          if(arg==="off")db.knowledge.revoke();
           await reset(s);
         } else status();
         break;
@@ -813,14 +841,17 @@ export async function interactive(o: Options) {
         else attached.clear();
         show([...attached]);
         break;
-      case "context":
+      case "context": {
+        const { bytes, capacity } = context(db.currentGoal(id)?.queueId);
         show({
           attachments: [...attached],
-          bytes: context().bytes,
+          bytes,
+          capacity,
           window: windowOf(profile()),
           estimate: "UTF-8 upper estimate before protocol overhead",
         });
         break;
+      }
       case "editor": {
         const text = await ui.editor(arg);
         if (text) await task(text, signal);
@@ -1037,7 +1068,7 @@ export async function interactive(o: Options) {
                 root,
                 sessions: sessions.map((item) => item.id),
                 unresolved: db.outstanding(),
-                memory: db.memory().length,
+                memory: db.memory().length, notes:db.knowledge.count(),
                 paths,
                 action:
                   "Delete project history, memory and trust. Local backups remain.",
@@ -1303,9 +1334,9 @@ export async function interactive(o: Options) {
         break;
       }
       case "memory":
-        if (first === "add" && rest && (await approve(rest))) db.remember(rest);
-        else if (first === "forget" && rest) db.forgetMemory(rest);
-        show(db.memory());
+      case "project":
+      case "autostatus":
+        show(await knowledgeCommand(name, arg, s, broker, signal));
         break;
       case "skills":
       case "commands": {
