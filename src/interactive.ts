@@ -1,6 +1,7 @@
 import { Team } from "./runtime/team.js";
 import { memoryRecipient } from "./store/memory.js";
 import { knowledgeCommand } from "./store/commands.js";
+import { criteria } from "./obligations.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
@@ -456,7 +457,8 @@ export async function interactive(o: Options) {
         text = summary.text;
         const goal = latest("goal.updated");
         if (goal) {
-          const { queueId, ...approved } = goal;
+          const { queueId, verification, attemptId, failures, ...approved } =
+            goal;
           carry = { ...approved, doneEvidence: [], artifacts: [] };
         }
       } else if (method === "select") {
@@ -596,31 +598,59 @@ export async function interactive(o: Options) {
     const side =
       mode === "review" ||
       (mode !== "build" && latest("goal.updated")?.mode === "build");
-    const out = await run({
-      broker,
-      profile: p,
-      profileId: s.profile,
-      verifyObjective: o.verifyObjective,
-      mode,
-      task: text,
-      signal,
-      emit: (type, data) =>
-        record(
-          side && type === "goal.updated" ? mode + ".updated" : type,
-          data,
-        ),
-
-      goal,
-      limits,
-      budget,
-      context: [
-        context((goal as { queueId?: string } | undefined)?.queueId).text,
-        extra,
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      channel: team.start("main", s.profile, "main", text, signal),
-    });
+    // Model builds without a queue ID also need a durable target for review.
+    let implicit: GoalQueue | undefined;
+    if (mode === "build" && p && !goal?.queueId) {
+      trusted();
+      const queue = new GoalQueue(db, s.id, canRead);
+      const item = queue.add(
+        goal?.objective ?? text,
+        goal?.constraints,
+        goal?.acceptanceChecks,
+      );
+      queue.command("start " + item.id);
+      goal = { ...goal, objective: item.objective, queueId: item.id };
+      implicit = queue;
+    }
+    let out: Awaited<ReturnType<typeof run>> | undefined;
+    try {
+      out = await run({
+        broker,
+        profile: p,
+        profileId: s.profile,
+        verifyObjective: o.verifyObjective,
+        mode,
+        task: text,
+        signal,
+        emit: (type, data) =>
+          record(
+            side && type === "goal.updated" ? mode + ".updated" : type,
+            data,
+          ),
+        channel: team.start("main", s.profile, "main", text, signal),
+        goal,
+        limits,
+        budget,
+        context: [context(goal?.queueId).text, extra].filter(Boolean).join("\n"),
+      });
+    } finally {
+      if (implicit && goal?.queueId) {
+        const saved = implicit.finish(goal.queueId, out ?? false);
+        if (
+          signal.aborted &&
+          signal.reason === "stop" &&
+          saved.state === "paused"
+        )
+          show(implicit.command("cancel " + goal.queueId));
+        else if (saved.state === "stale" && out)
+          out = {
+            ...out,
+            status: "blocked",
+            code: 6,
+            next: "Workspace changed • /continue",
+          };
+      }
+    }
     calls = db.usage(s.id).calls;
     show({
       status: out.status,
@@ -639,8 +669,19 @@ export async function interactive(o: Options) {
     prior?: Partial<Goal>,
   ) {
     if (s.mode !== "build") fail("/build required", 3);
+    trusted();
+    if (item.state === "cancelled" || item.state === "completed")
+      fail("Task already closed");
+    if (prior?.queueId !== item.id) prior = queue.previous(item.id);
+    if (
+      prior?.objective !== item.objective ||
+      JSON.stringify(prior?.acceptanceChecks) !==
+        JSON.stringify(item.acceptanceChecks) ||
+      JSON.stringify(prior?.constraints) !== JSON.stringify(item.constraints)
+    )
+      prior = undefined;
     queue.command("start " + item.id);
-    let completed = false;
+    let completed: Awaited<ReturnType<typeof task>> | false = false;
     try {
       const goal = {
         ...prior,
@@ -657,9 +698,17 @@ export async function interactive(o: Options) {
         goal,
         "build",
       );
-      completed = result.code === 0;
+      completed = result;
     } finally {
-      queue.finish(item.id, completed);
+      const saved = queue.finish(item.id, completed);
+      if (
+        signal.aborted &&
+        signal.reason === "stop" &&
+        saved.state === "paused"
+      )
+        show(queue.command("cancel " + item.id));
+      else if (saved.state === "stale")
+        show("Task changed after verification • /continue");
     }
   }
   async function processCommand(
@@ -1203,13 +1252,28 @@ export async function interactive(o: Options) {
         }
         show(limits);
         break;
+      case "todo":
+      case "goals":
       case "tasks": {
         refreshEvidence();
-        const queue = new GoalQueue(db, id);
+        const queue = new GoalQueue(db, id, canRead);
+        if (name === "goals" || (name === "todo" && !arg)) {
+          show(
+            queue
+              .list()
+              .filter(
+                (t) =>
+                  name === "goals" ||
+                  !["cancelled", "completed"].includes(t.state),
+              ),
+          );
+          break;
+        }
         if (!arg) {
           show({ goal: latest("goal.updated"), queue: queue.list() });
           break;
         }
+        writer();
         if (first === "start" || first === "next") {
           const item =
             first === "start"
@@ -1227,28 +1291,128 @@ export async function interactive(o: Options) {
         break;
       }
       case "goal": {
-        if (!arg) fail("/goal task");
+        refreshEvidence();
+        const queue = new GoalQueue(db, id, canRead);
+        const prior = latest("goal.updated");
+        const items = queue.list();
+        const target = rest
+          ? items.find((t) => t.id === rest)
+          : (queue.active() ??
+            items.find((t) => t.id === prior?.queueId) ??
+            items.at(-1));
+        if (!arg || first === "status") {
+          if (rest && !target) fail("Unknown task ID");
+          show({
+            current: target ?? prior,
+            ...(target ? { requirements: criteria(target) } : {}),
+          });
+          break;
+        }
+        writer();
+        if (["edit", "pause", "resume", "stop", "approve"].includes(first)) {
+          if (!target) fail("No matching task");
+          if (first === "pause" || first === "stop") {
+            show(
+              queue.command(
+                (first === "pause" ? "pause " : "cancel ") + target.id,
+              ),
+            );
+            break;
+          }
+          trusted();
+          if (first === "approve") {
+            const receipt = target.receipt;
+            if (target.state !== "awaiting_confirmation" || !receipt)
+              fail("No current verification awaits approval");
+            if (
+              await approve(
+                fmt(target) +
+                  "\nПодтвердить все ручные условия для этой ревизии?",
+              )
+            ) {
+              trusted();
+              show(
+                queue.approve(
+                  target.id,
+                  receipt.attemptId,
+                  receipt.evaluation.revision,
+                ),
+              );
+            }
+          } else if (first === "resume") {
+            if (s.mode !== "build") fail("/build required", 3);
+            await startQueued(queue, target, signal, prior);
+          } else {
+            const text = await ui.ask("Цель (Enter сохранить) ");
+            const constraints = await ui.ask(
+              "Ограничения (|), Enter сохранить, - очистить ",
+            );
+            const checks = await ui.ask(
+              "Критерии (|), Enter сохранить, - очистить ",
+            );
+            const change = (input: string, old: string[]) =>
+              !input ? old : input === "-" ? [] : input.split("|");
+            const edited = {
+              objective: text.trim() || target.objective,
+              constraints: change(constraints, target.constraints),
+              acceptanceChecks: change(checks, target.acceptanceChecks),
+            };
+            if (
+              (text || constraints || checks) &&
+              (await approve(fmt({ ...edited, criteria: criteria(edited) })))
+            )
+              show(
+                queue.edit(
+                  target.id,
+                  edited.objective,
+                  edited.constraints,
+                  edited.acceptanceChecks,
+                ),
+              );
+          }
+          break;
+        }
         trusted();
+        const input = first === "--" || first === "add" ? rest : arg;
+        const objective = input.replace(/^"([\s\S]*)"$/, "$1").trim();
+        if (!objective) fail("/goal [--] task");
         const constraints = await ui.ask("Ограничения (|) ");
         const checks = await ui.ask(
-          "Проверки (|), human:… или Enter для тестов ",
+          "Проверки (|) команда, file:путь=значение, human:… или Enter для предложения ",
         );
         const goal = {
-          objective: arg,
-          constraints: constraints.split("|").filter(Boolean),
-          acceptanceChecks: checks.split("|").filter(Boolean),
+          objective,
+          constraints: constraints
+            .split("|")
+            .map((x) => x.trim())
+            .filter(Boolean),
+          acceptanceChecks: checks
+            .split("|")
+            .map((x) => x.trim())
+            .filter(Boolean),
         };
-        const queue = new GoalQueue(db, id);
+        const proposed = criteria(goal);
         const item = queue.add(
           goal.objective,
           goal.constraints,
           goal.acceptanceChecks,
         );
         show(item.id);
-        if (await approve(fmt({ goal, limits, budget, mode: "build" }))) {
+        if (
+          await approve(
+            fmt({ goal, criteria: proposed, limits, budget, mode: "build" }),
+          )
+        ) {
+          trusted();
           if (s.mode !== "build") s = db.update(id, { mode: "build" });
           await startQueued(queue, item, signal);
-        }
+        } else
+          show(
+            "Сохранён черновик • /goal edit " +
+              item.id +
+              " • /tasks start " +
+              item.id,
+          );
         break;
       }
       case "continue": {
@@ -1308,7 +1472,7 @@ export async function interactive(o: Options) {
           s.mode !== "build"
         )
           fail("/build required", 3);
-        const queue = new GoalQueue(db, id);
+        const queue = new GoalQueue(db, id, canRead);
         const queued = goal?.queueId
           ? queue.list().find((t) => t.id === goal.queueId)
           : queue.active();

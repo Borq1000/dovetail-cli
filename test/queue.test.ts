@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { Store } from "../src/store/index.js";
+import { runAgent, demoTool } from "../src/core/index.js";
+import { revision } from "../src/evidence.js";
 import { GoalQueue } from "../src/queue.js";
 
-test("task queue priority, FIFO ties, verification and state recovery after a real restart", (t) => {
+test("task queue priority, FIFO ties, verification and state recovery after a real restart", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "queue "));
   const root = join(dir, "root"),
     home = join(dir, "home");
@@ -30,7 +32,7 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
   assert.throws(() => q.command("done " + b.id), /evidence/);
   db.close();
   db = new Store(root, home);
-  q = new GoalQueue(db, db.resume().id);
+  q = new GoalQueue(db, db.resume().id, () => true);
   assert.deepEqual(q.active(), {
     ...b,
     priority: 3,
@@ -42,7 +44,50 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
   q.finish(b.id, false);
   assert.equal(q.next()?.id, b.id);
   q.command("start " + b.id);
-  q.finish(b.id, true);
+  assert.throws(() => q.finish(b.id, true), /evidence/);
+  let ran = false;
+  const item = q.active()!;
+  const out = await runAgent({
+    task: item.objective,
+    mode: "build",
+    signal: new AbortController().signal,
+    tools: [{ ...demoTool, name: "test" }],
+    goal: {
+      queueId: item.id,
+      constraints: item.constraints,
+      acceptanceChecks: item.acceptanceChecks,
+    },
+    currentRevision: () => revision(root),
+    verificationRoot: () => root,
+    emit: (type, data) => db.append(id, type, data),
+    adapter: {
+      async *generate() {
+        if (!ran)
+          yield {
+            type: "tool.complete",
+            call: { id: "t", name: "test", arguments: {} },
+          };
+        else yield { type: "text.delta", text: "Done" };
+        yield { type: "completed" };
+      },
+    },
+    execute: async () => {
+      ran = true;
+      return {
+        ok: true,
+        content: "pass",
+        check: {
+          command: "node --test",
+          exitCode: 0,
+          revision: revision(root),
+          summary: "pass",
+        },
+      };
+    },
+  });
+  const result = q.finish(item.id, out);
+  assert.equal(result.state, "awaiting_confirmation");
+  q.approve(item.id, result.receipt!.attemptId, revision(root));
   assert.equal(JSON.parse(q.command("done " + b.id)).state, "completed");
   assert.throws(() => q.command("check " + b.id + " extra"), /closed/);
   q.command("cancel " + a.id);

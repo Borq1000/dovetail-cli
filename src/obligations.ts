@@ -1,0 +1,207 @@
+import { createHash } from "node:crypto";
+import { readChecked, safePath } from "./security/index.js";
+import type { Goal, Check } from "./core/index.js";
+
+type ArtifactKind = "file" | "sha256" | "contains" | "maxBytes" | "exists";
+type Criterion =
+  | { kind: ArtifactKind; path: string; expected: string }
+  | {
+      kind: "command" | "regression" | "output";
+      command: string;
+      expected: string;
+    }
+  | { kind: "human" | "review"; expected: string };
+
+export type Evaluation = {
+  revision: string;
+  criteria: Criterion[];
+  missing: string[];
+  pending: string[];
+  passed: number[];
+  // A digest proves which bytes were observed without retaining the file body.
+  artifacts: { path: string; sha256: string; bytes: number }[];
+};
+
+const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+
+function criterion(input: string): Criterion {
+  const value = input.trim();
+  const field = value.indexOf(":");
+  const kind = field < 0 ? "" : value.slice(0, field);
+  const arg = value.slice(field + 1).trim();
+  if (!value || !arg) throw Error("Empty criterion");
+  if (kind === "human" || kind === "review") return { kind, expected: arg };
+  if (kind === "regression")
+    return { kind, command: arg, expected: "fail then pass" };
+  if (kind === "exists") return { kind, path: arg, expected: "exists" };
+  if (
+    kind === "file" ||
+    kind === "sha256" ||
+    kind === "contains" ||
+    kind === "maxBytes" ||
+    kind === "output"
+  ) {
+    const equal = arg.indexOf("=");
+    if (equal <= 0) throw Error("Expected " + kind + ":name=value");
+    const name = arg.slice(0, equal).trim();
+    let expected = arg.slice(equal + 1);
+    if (expected.startsWith('"')) {
+      const literal = JSON.parse(expected);
+      if (typeof literal !== "string") throw Error("Expected JSON string");
+      expected = literal;
+    }
+    if (!name || (!expected && kind !== "file"))
+      throw Error("Missing criterion value");
+    if (kind === "sha256" && !/^[0-9a-f]{64}$/.test(expected))
+      throw Error("Expected lowercase SHA256");
+    if (
+      kind === "maxBytes" &&
+      (!/^\d+$/.test(expected) || !Number.isSafeInteger(Number(expected)))
+    )
+      throw Error("Expected byte limit");
+    if (kind === "output") return { kind, command: name, expected };
+    return { kind, path: name, expected };
+  }
+  if (value === "*")
+    return {
+      kind: "human",
+      expected: "Confirm objective (wildcard test is insufficient)",
+    };
+  return { kind: "command", command: value, expected: "exit 0" };
+}
+
+type Contract = Pick<Goal, "objective" | "acceptanceChecks" | "constraints">;
+
+/** Only narrow, unambiguous forms can supply a machine-checkable contract.
+ * Free text, review and constraints require a separate user decision. */
+export function criteria(goal: Contract): Criterion[] {
+  const list = goal.acceptanceChecks.map(criterion);
+  const artifact = goal.objective
+    .trim()
+    .match(
+      /^(?:create|write|создай(?:те)?|запиши(?:те)?)\s+(?:(?:the )?file |файл )?[`"']?([\p{L}\p{N}_.\/-]+\.[\p{L}\p{N}_-]+)[`"']?(?:\s+(?:containing the exact text|с точным текстом)\s+("[^"\n]*"|[\p{L}\p{N}_-]+))?/iu,
+    );
+  let subjective =
+    !list.length ||
+    list.every((c) => c.kind === "exists" || c.kind === "maxBytes");
+  if (artifact) {
+    const [, path, value] = artifact;
+    const exact = value && artifact[0] === goal.objective.trim();
+    if (exact && value)
+      list.push({
+        kind: "file",
+        path,
+        expected: value.startsWith('"') ? value.slice(1, -1) : value,
+      });
+    else list.push({ kind: "exists", path, expected: "exists" });
+    subjective =
+      !exact &&
+      !(
+        artifact[0] === goal.objective.trim() &&
+        list.some(
+          (c) =>
+            "path" in c &&
+            c.path === path &&
+            ["file", "sha256", "contains"].includes(c.kind),
+        )
+      );
+  }
+  if (
+    subjective &&
+    !list.some((c) => c.kind === "human" || c.kind === "review")
+  )
+    list.push({ kind: "human", expected: goal.objective });
+  for (const text of goal.constraints)
+    list.push({ kind: "human", expected: "Constraint: " + text });
+  return list;
+}
+
+export function evaluate(
+  goal: Contract & { doneEvidence: Check[] },
+  revision: string,
+  root: () => string,
+): Evaluation {
+  const criteriaList = criteria(goal);
+  const result: Evaluation = {
+    revision,
+    criteria: criteriaList,
+    missing: [],
+    pending: [],
+    passed: [],
+    artifacts: [],
+  };
+  const latest = new Map(
+    goal.doneEvidence
+      .filter((c) => !c.stale && c.revision === revision)
+      .map((c) => [c.command, c]),
+  );
+  for (const c of latest.values())
+    if (c.exitCode !== 0 || !c.command || /^(?:human|review):/.test(c.command))
+      result.missing.push("Failed check: " + c.command);
+  for (const [index, c] of criteriaList.entries()) {
+    if ("path" in c) {
+      try {
+        if (
+          c.path
+            .split(/[\\/]/)
+            .some((p) =>
+              [
+                "node_modules",
+                ".git",
+                ".venv",
+                "__pycache__",
+                ".pytest_cache",
+                "..",
+              ].includes(p),
+            )
+        )
+          throw Error();
+        const data = readChecked(safePath(root(), c.path), 4 * 1024 * 1024);
+        const digest = sha(data);
+        if (
+          (c.kind === "file" && !data.equals(Buffer.from(c.expected))) ||
+          (c.kind === "contains" && !data.includes(Buffer.from(c.expected))) ||
+          (c.kind === "sha256" && digest !== c.expected) ||
+          (c.kind === "maxBytes" && data.length > Number(c.expected))
+        )
+          throw Error();
+        result.artifacts.push({
+          path: c.path,
+          sha256: digest,
+          bytes: data.length,
+        });
+      } catch {
+        result.missing.push(
+          "Missing, inaccessible or incorrect " + c.kind + ": " + c.path,
+        );
+        continue;
+      }
+    } else if ("command" in c) {
+      const check = latest.get(c.command);
+      const reproduced = goal.doneEvidence.some(
+        (old) =>
+          old.command === c.command &&
+          old.exitCode !== 0 &&
+          old.revision &&
+          old.revision !== revision,
+      );
+      if (
+        !check ||
+        check.exitCode !== 0 ||
+        !check.revision ||
+        (c.kind === "output" && !check.summary.includes(c.expected)) ||
+        (c.kind === "regression" && !reproduced)
+      ) {
+        result.missing.push(
+          c.kind + ": " + c.command + " (" + c.expected + ")",
+        );
+        continue;
+      }
+    } else {
+      result.pending.push(c.kind + ": " + c.expected);
+      continue;
+    }
+    result.passed.push(index);
+  }
+  return result;
+}

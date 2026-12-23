@@ -126,16 +126,30 @@ async function runInner(o: Run) {
   db.assertResolved();
   if (!config.trusted && mode !== "ask" && (p || mode !== "plan"))
     fail("Project trust required • /trust on", 3);
+  function verificationRoot() {
+    verifyGrant();
+    if (
+      !config.trusted ||
+      (broker.permission === "custom" &&
+        config.settings.custom?.read !== "allow")
+    )
+      fail("Read access required for verification", 3);
+    if (broker.db.unknown(broker.id).length)
+      fail("Unresolved effect during verification", 3);
+    return config.root;
+  }
   let previous = 0;
   return runAgent({
     mode,
     ...(o.verifyObjective ? { verifyObjective: true } : {}),
     maxInputBytes: p ? windowOf(p) - outputOf(p) - 512 : undefined,
     currentRevision: () => {
-      verifyGrant();
-      if (restricted || !generation) fail("Read not authorized", 3);
+      verificationRoot();
       return revision(config.root);
     },
+    ...(o.goal?.queueId || (p && !o.ledger) || o.goal?.acceptanceChecks?.length
+      ? { verificationRoot }
+      : {}),
     task: o.task,
     signal,
     emit,

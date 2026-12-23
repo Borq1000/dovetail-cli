@@ -1,5 +1,6 @@
-﻿import { Ajv } from "ajv";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { evaluate, type Evaluation } from "../obligations.js";
+import { Ajv } from "ajv";
 import { compactTurn } from "./context.js";
 import { requestsRegressionTest, TestChanges } from "./regression.js";
 import type {
@@ -19,6 +20,10 @@ export interface Check {
   stale?: boolean;
 }
 export interface Goal {
+  queueId?: string;
+  attemptId?: string;
+  verification?: Evaluation;
+  failures?: Record<string, number>;
   mode?: Mode;
   objective: string;
   constraints: string[];
@@ -71,6 +76,8 @@ export interface AgentOptions {
   ): void | Promise<void>;
   steer?(): string | undefined;
   currentRevision?(): string;
+  /** Configured for real builds and queued goals. Must recheck read access. */
+  verificationRoot?(): string;
   maxOutputTokens?: number;
   maxInputBytes?: number;
   verifyObjective?: boolean;
@@ -85,6 +92,7 @@ export type State =
   | "verifying"
   | "paused"
   | "completed"
+  | "awaiting_confirmation"
   | "blocked"
   | "failed"
   | "cancelled";
@@ -223,6 +231,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     ...o.goal,
     mode: o.mode,
   });
+  delete goal.verification;
+  goal.attemptId = randomUUID();
+  const strict = o.mode === "build" && (!!o.verificationRoot || !!goal.queueId);
   // Restored checks are historical until the caller can prove the revision.
   if (!o.currentRevision) goal.doneEvidence.forEach((c) => (c.stale = true));
   const {
@@ -271,13 +282,25 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
   )
     return finish(2, "blocked", "Invalid run limits");
   const signal = AbortSignal.any([o.signal, AbortSignal.timeout(timeoutMs)]);
-  const failures = new Map<string, number>();
+  const failures = new Map(Object.entries(goal.failures ?? {}));
+  function assess(): Evaluation {
+    if (!o.currentRevision || !o.verificationRoot)
+      throw fault(6, "Verification unavailable");
+    const revision = o.currentRevision();
+    if (!revision) throw fault(6, "Missing verification revision");
+    for (const c of goal.doneEvidence)
+      if (c.revision !== revision) c.stale = true;
+    const result = evaluate(goal, revision, o.verificationRoot);
+    if (result.artifacts.length && o.currentRevision() !== revision)
+      throw fault(6, "Workspace changed during verification");
+    return result;
+  }
   let lastRead: string | undefined;
   let reviewRequested = false;
   let correcting = false;
   let corrections = 0;
   const regression =
-    o.verifyObjective &&
+    (o.verifyObjective || strict) &&
     o.mode === "build" &&
     requestsRegressionTest(goal.objective)
       ? new TestChanges()
@@ -292,7 +315,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
     while (step < maxSteps) {
       signal.throwIfAborted();
       const clarification = o.steer?.();
-      if (clarification) user(clarification);
+      if (clarification) {
+        if (strict) goal.constraints.push(clarification);
+        user(clarification);
+      }
       const stepId = randomUUID();
       step++;
       // Append once to preserve the stable prompt prefix and complete tool pairs.
@@ -489,16 +515,31 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         change("verifying", "Check goal evidence");
         const addition = o.steer?.();
         if (addition) {
+          if (strict) goal.constraints.push(addition);
           user(addition);
           continue;
         }
-        if (o.currentRevision && goal.doneEvidence.length) {
+        if (!strict && o.currentRevision && goal.doneEvidence.length) {
           const revision = o.currentRevision();
           for (const check of goal.doneEvidence)
             if (check.revision !== revision) check.stale = true;
         }
-        const missing = o.mode === "build" ? missingChecks(goal) : [];
+        const result = strict ? assess() : undefined;
+        const missing =
+          result?.missing ?? (o.mode === "build" ? missingChecks(goal) : []);
         if (regression?.missing) missing.push(regressionReason);
+        if (result) {
+          goal.verification = result;
+          if (!missing.length && result.pending.length)
+            return finish(
+              6,
+              "awaiting_confirmation",
+              result.pending.join(", ") +
+                (goal.queueId
+                  ? " • /goal approve " + goal.queueId
+                  : " • /tasks"),
+            );
+        }
         if (!missing.length)
           return finish(
             0,
@@ -513,6 +554,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           missing.some((c) => c.startsWith("human:"))
         )
           return finish(6, "blocked", reason);
+        delete goal.verification;
         requestedEvidence = true;
         messages.push({
           role: "user",
@@ -548,9 +590,38 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           for (const path of result.paths ?? []) paths.add(path);
           goal.artifacts = [...paths];
           for (const check of goal.doneEvidence) check.stale = true;
-          if (result.paths?.length) failures.clear();
+          if (result.paths?.length) {
+            failures.clear();
+            goal.failures = {};
+          }
         }
         if (result.check) {
+          // A flat command string is ambiguous when cwd, env or whitespace differ.
+          // Preserve the familiar root form only for unambiguous calls.
+          const { executable, argv, cwd, env } = call.arguments;
+          if (
+            typeof executable === "string" &&
+            Array.isArray(argv) &&
+            ((cwd && cwd !== ".") ||
+              (env && Object.keys(env).length) ||
+              [executable, ...argv].some((arg) => !arg || /\s/.test(arg)))
+          ) {
+            result.check = {
+              ...result.check,
+              command: JSON.stringify({
+                executable,
+                argv,
+                cwd: cwd || ".",
+                ...(env
+                  ? {
+                      envDigest: createHash("sha256")
+                        .update(JSON.stringify(env))
+                        .digest("hex"),
+                    }
+                  : {}),
+              }),
+            };
+          }
           if (!result.ok && result.check.exitCode === 0)
             result.check = {
               ...result.check,
@@ -612,8 +683,20 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
                 call.arguments,
                 clipped.slice(0, 1024),
               ]);
-          const count = (failures.get(key) ?? 0) + 1;
-          failures.set(key, count);
+          const fingerprint = createHash("sha256")
+            .update(key)
+            .update(
+              strict && !result.check && o.currentRevision
+                ? o.currentRevision()
+                : "",
+            )
+            .digest("hex");
+          const count = (failures.get(fingerprint) ?? 0) + 1;
+          failures.set(fingerprint, count);
+          if (failures.size > 100)
+            failures.delete(failures.keys().next().value!);
+          goal.failures = Object.fromEntries(failures);
+          save();
           if (count >= 3)
             return finish(
               6,
@@ -660,6 +743,20 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           content:
             "Repeated read yielded no new evidence. Change approach. Use the existing observations to advance the next outstanding step or explain the blocker.",
         });
+    }
+    if (strict) {
+      const assessment = assess();
+      if (regression?.missing) assessment.missing.push(regressionReason);
+      const pending = [...assessment.missing, ...assessment.pending];
+      return finish(
+        4,
+        "paused",
+        "Step limit · " +
+          (pending.length
+            ? "Unverified: " + pending.join(", ")
+            : "Checks passed, final report incomplete") +
+          " · /continue",
+      );
     }
     return finish(4, "paused", "Step limit · /continue");
   } catch (error) {

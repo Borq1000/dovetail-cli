@@ -1,4 +1,7 @@
 ﻿import { randomUUID } from "node:crypto";
+import { revision } from "./evidence.js";
+import { criteria, type Evaluation } from "./obligations.js";
+import type { Check, Goal, Outcome } from "./core/index.js";
 import type { Store } from "./store/index.js";
 
 export interface QueueItem {
@@ -7,7 +10,21 @@ export interface QueueItem {
   constraints: string[];
   acceptanceChecks: string[];
   priority: number;
-  state: "queued" | "active" | "paused" | "cancelled" | "completed";
+  receipt?: {
+    attemptId: string;
+    verifiedAt: string;
+    approvedAt?: string;
+    checks: Check[];
+    evaluation: Evaluation;
+  };
+  state:
+    | "stale"
+    | "awaiting_confirmation"
+    | "queued"
+    | "active"
+    | "paused"
+    | "cancelled"
+    | "completed";
 }
 function required(s: string) {
   const value = s.trim();
@@ -27,6 +44,7 @@ export class GoalQueue {
   constructor(
     private readonly db: Store,
     private readonly session: string,
+    private readonly readable: () => boolean = () => false,
   ) {}
   list(): QueueItem[] {
     const items = new Map<string, QueueItem>();
@@ -34,8 +52,38 @@ export class GoalQueue {
       if (e.type === "context.reset") items.clear();
       if (e.type === "task.queue") items.set(e.data.id, e.data);
     }
+    const closed = [...items.values()].filter(
+      (item) =>
+        item.state === "completed" || item.state === "awaiting_confirmation",
+    );
+    if (closed.length) {
+      let current: string | undefined;
+      try {
+        current = this.current();
+      } catch {
+        /* No read access or unknown effects. */
+      }
+      for (const item of closed) {
+        if (!current || item.receipt?.evaluation.revision !== current)
+          item.state = "stale";
+      }
+    }
     // Map insertion order makes ties FIFO, including after priority changes.
     return [...items.values()].sort((a, b) => b.priority - a.priority);
+  }
+  private current() {
+    if (!this.readable()) throw Error("Read access required for verification");
+    if (this.db.unknown(this.session).length)
+      throw Error("Reconcile unknown operations first");
+    return revision(this.db.root);
+  }
+  previous(id: string): Goal | undefined {
+    const events = this.db.events(this.session);
+    const reset = events.findLastIndex((e) => e.type === "context.reset");
+    return events
+      .slice(reset + 1)
+      .findLast((e) => e.type === "goal.updated" && e.data.queueId === id)
+      ?.data;
   }
   active() {
     return this.list().find((t) => t.state === "active");
@@ -46,6 +94,7 @@ export class GoalQueue {
     );
   }
   private persist(item: QueueItem): QueueItem {
+    criteria(item);
     return this.db.append(this.session, "task.queue", item).data;
   }
   add(
@@ -62,13 +111,108 @@ export class GoalQueue {
       state: "queued",
     });
   }
-  // Called only by the coordinator after runAgent validates evidence.
-  finish(id: string, completed: boolean) {
+  /** The kernel's receipt and terminal event must belong to this start,
+   * not an old attempt or a side conversation. Commit evidence with the state. */
+  finish(id: string, outcome: Pick<Outcome, "status" | "goal"> | boolean) {
     const item = this.active();
     if (!item || item.id !== id) throw Error("Task is not active");
+    if (outcome === true) throw Error("Completion requires verified evidence");
+    if (
+      !outcome ||
+      !["completed", "awaiting_confirmation"].includes(outcome.status)
+    ) {
+      const updated =
+        outcome &&
+        outcome.goal.queueId === id &&
+        item.constraints.every((v, i) => outcome.goal.constraints[i] === v)
+          ? outcome.goal.constraints
+          : item.constraints;
+      return this.persist({ ...item, constraints: updated, state: "paused" });
+    }
+    const events = this.db.events(this.session);
+    const start = events.findLastIndex(
+      (e) => e.type === "task.queue" && e.data.id === id,
+    );
+    const current = events.slice(start + 1);
+    const last = current.findLast((e) => e.type === "goal.updated");
+    const final = current.findLast((e) => e.type === "state.changed");
+    const goal = last?.data as Goal | undefined;
+    const assessment = goal?.verification;
+    if (
+      !last ||
+      !goal ||
+      !final ||
+      final.seq <= last.seq ||
+      final.data.state !== outcome.status ||
+      !goal.attemptId ||
+      goal.attemptId !== outcome.goal.attemptId ||
+      goal.queueId !== id ||
+      goal.objective !== item.objective ||
+      JSON.stringify(goal.acceptanceChecks) !==
+        JSON.stringify(item.acceptanceChecks) ||
+      item.constraints.some((v, i) => goal.constraints[i] !== v) ||
+      !assessment ||
+      !assessment.criteria.length ||
+      assessment.missing.length ||
+      assessment.passed.length + assessment.pending.length !==
+        assessment.criteria.length ||
+      JSON.stringify(criteria(goal)) !== JSON.stringify(assessment.criteria) ||
+      !!assessment.pending.length !==
+        (outcome.status === "awaiting_confirmation")
+    )
+      throw Error(
+        "Completion requires verified evidence from the current attempt",
+      );
+    if (assessment.revision !== this.current())
+      return this.persist({ ...item, state: "stale" });
     return this.persist({
       ...item,
-      state: completed === true ? "completed" : "paused",
+      constraints: goal.constraints,
+      state: assessment.pending.length ? "awaiting_confirmation" : "completed",
+      receipt: {
+        attemptId: goal.attemptId,
+        verifiedAt: new Date().toISOString(),
+        checks: goal.doneEvidence,
+        evaluation: assessment,
+      },
+    });
+  }
+  approve(id: string, attemptId: string, expectedRevision: string) {
+    const item = this.list().find((t) => t.id === id);
+    const receipt = item?.receipt;
+    if (
+      !item ||
+      item.state !== "awaiting_confirmation" ||
+      !receipt ||
+      receipt.attemptId !== attemptId ||
+      !receipt.evaluation.pending.length ||
+      receipt.evaluation.revision !== expectedRevision ||
+      expectedRevision !== this.current()
+    )
+      throw Error("Manual decision is stale or no longer pending");
+    return this.persist({
+      ...item,
+      state: "completed",
+      receipt: { ...receipt, approvedAt: new Date().toISOString() },
+    });
+  }
+  edit(
+    id: string,
+    objective: string,
+    constraints: string[],
+    acceptanceChecks: string[],
+  ) {
+    const item = this.list().find((t) => t.id === id);
+    if (!item) throw Error("Unknown task ID");
+    editable(item);
+    if (item.state === "active") throw Error("Pause before editing");
+    return this.persist({
+      ...item,
+      objective: required(objective),
+      constraints: constraints.map(required),
+      acceptanceChecks: acceptanceChecks.map(required),
+      state: "queued",
+      receipt: undefined,
     });
   }
   command(arg: string): string {
@@ -100,9 +244,15 @@ export class GoalQueue {
         const list = op === "check" ? item.acceptanceChecks : item.constraints;
         const addition = required(value);
         if (list.includes(addition)) throw Error("Already present");
+        if (item.state === "active") throw Error("Pause before editing");
         list.push(addition);
+        delete item.receipt;
+        item.state = "queued";
         break;
       }
+      case "pause":
+        item.state = "paused";
+        break;
       case "cancel":
         item.state = "cancelled";
         break;
@@ -111,6 +261,7 @@ export class GoalQueue {
           throw Error("Another task is active");
         if (this.db.unknown(this.session).length)
           throw Error("Reconcile unknown operations first");
+        delete item.receipt;
         item.state = "active";
         break;
       default:

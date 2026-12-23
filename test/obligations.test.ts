@@ -1,0 +1,195 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runAgent, demoTool } from "../src/core/index.js";
+import { criteria, evaluate } from "../src/obligations.js";
+import { Store } from "../src/store/index.js";
+import { revision } from "../src/evidence.js";
+import { GoalQueue } from "../src/queue.js";
+
+function fixture(t: test.TestContext) {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "proof-")));
+  const root = join(dir, "root");
+  mkdirSync(root);
+  const db = new Store(root, join(dir, "home"));
+  const id = db.create("demo").id;
+  const queue = new GoalQueue(db, id, () => true);
+  const artifact = join(root, "report.txt");
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const run = async (
+    objective: string,
+    acceptanceChecks: string[] = [],
+    failure = false,
+  ) => {
+    const task = queue.add(objective, [], acceptanceChecks);
+    queue.command("start " + task.id);
+    let step = 0;
+    const out = await runAgent({
+      mode: "build",
+      task: objective,
+      goal: { objective, acceptanceChecks, queueId: task.id },
+      currentRevision: () => revision(root),
+      verificationRoot: () => root,
+      signal: new AbortController().signal,
+      tools: [{ ...demoTool, name: "test" }],
+      verifyObjective: true,
+      emit: (type, data) => db.append(id, type, data),
+      adapter: {
+        async *generate() {
+          if (!step++)
+            yield {
+              type: "tool.complete",
+              call: { id: "t", name: "test", arguments: {} },
+            };
+          else yield { type: "text.delta", text: "Done" };
+          yield { type: "completed" };
+        },
+      },
+      execute: async () => ({
+        ok: !failure,
+        content: "smoke",
+        check: {
+          command: "node --test smoke",
+          exitCode: failure ? 1 : 0,
+          revision: revision(root),
+          summary: "smoke",
+        },
+      }),
+    });
+    return { task, out };
+  };
+  return { root, queue, artifact, run, db, id };
+}
+const objective = "Create report.txt containing the exact text Hello";
+
+test("G03 unrelated smoke never creates a completion receipt without the promised output", async (t) => {
+  const { run } = fixture(t);
+  const { out } = await run(objective);
+  assert.notEqual(out.status, "completed");
+  assert.match(out.next, /report.txt/);
+});
+test("G03 wrong output blocks even an explicitly named command", async (t) => {
+  const { run, artifact } = fixture(t);
+  writeFileSync(artifact, "Hello plus something");
+  const { out } = await run(objective, ["node --test smoke"]);
+  assert.notEqual(out.status, "completed");
+});
+test("G03 subjective objectives require confirmation despite green tests", async (t) => {
+  const { run } = fixture(t);
+  const { out } = await run("Determine whether design is attractive");
+  assert.equal(out.status, "awaiting_confirmation");
+});
+
+test("G03 accepting an exact artifact requires current bytes, stale completion cannot be reused", async (t) => {
+  const { run, queue, artifact } = fixture(t);
+  writeFileSync(artifact, "Hello");
+  const { task, out } = await run(objective);
+  assert.equal(out.status, "completed", out.next);
+  assert.equal(queue.finish(task.id, out).state, "completed");
+  assert.equal(
+    JSON.parse(queue.command("done " + task.id)).receipt.evaluation.artifacts[0]
+      .bytes,
+    5,
+  );
+  writeFileSync(artifact, "changed");
+  assert.equal(queue.list()[0].state, "stale");
+  assert.throws(() => queue.command("done " + task.id), /evidence/);
+  queue.command("start " + task.id);
+  assert.throws(() => queue.finish(task.id, out), /evidence/);
+});
+test("G03 manual approval is revision and attempt scoped", async (t) => {
+  const { run, queue, artifact } = fixture(t);
+  const { task, out } = await run("Determine whether design is attractive", [
+    "human:approve font",
+  ]);
+  const item = queue.finish(task.id, out);
+  assert.equal(item.state, "awaiting_confirmation");
+  const { attemptId, evaluation } = item.receipt!;
+  assert.throws(() => queue.approve(task.id, "wrong", evaluation.revision));
+  writeFileSync(artifact, "drift");
+  assert.throws(() => queue.approve(task.id, attemptId, evaluation.revision));
+});
+test("G03 failed check overrides all successful artifact conditions", async (t) => {
+  const { run, queue, artifact } = fixture(t);
+  writeFileSync(artifact, "Hello");
+  const { task, out } = await run(
+    "Describe output",
+    ["file:report.txt=Hello", "maxBytes:report.txt=5"],
+    true,
+  );
+  assert.notEqual(out.status, "completed");
+  assert.equal(queue.finish(task.id, out).state, "paused");
+});
+
+test("G03 conditions are conjunctive, measurable and scoped to project data", (t) => {
+  const { root, artifact } = fixture(t);
+  writeFileSync(artifact, "Hello");
+  const check = {
+    command: "node --test",
+    summary: "PASS smoke",
+    revision: "new",
+    exitCode: 0,
+  };
+  const goal = {
+    objective: "Проверить отчёт",
+    constraints: [],
+    acceptanceChecks: [
+      "file:report.txt=Hello",
+      "maxBytes:report.txt=5",
+      "contains:report.txt=ell",
+      "output:node --test=PASS",
+      "regression:node --test",
+    ],
+    doneEvidence: [check],
+  };
+  assert.deepEqual(evaluate(goal, "new", () => root).missing, [
+    "regression: node --test (fail then pass)",
+  ]);
+  goal.doneEvidence.unshift({ ...check, exitCode: 1, revision: "old" });
+  assert.equal(evaluate(goal, "new", () => root).passed.length, 5);
+  assert.ok(evaluate(goal, "other", () => root).missing.length);
+  assert.throws(() =>
+    criteria({ ...goal, acceptanceChecks: ["maxBytes:report.txt=-1"] }),
+  );
+  for (const path of ["../report.txt", ".env", "node_modules/demo/foo"]) {
+    const checked = evaluate(
+      { ...goal, acceptanceChecks: ["exists:" + path] },
+      "new",
+      () => root,
+    );
+    assert.ok(checked.missing.length);
+  }
+  assert.equal(
+    criteria({
+      ...goal,
+      objective: "Создай report.txt с точным текстом Hello",
+      acceptanceChecks: [],
+    })[0].kind,
+    "file",
+  );
+});
+test("G03 stale when access revoked or effects unknown, fail closed for legacy completions", async (t) => {
+  const { db, id, queue, artifact, run } = fixture(t);
+  writeFileSync(artifact, "Hello");
+  const { task, out } = await run(objective);
+  queue.finish(task.id, out);
+  const revoked = new GoalQueue(db, id, () => false);
+  assert.equal(revoked.list()[0].state, "stale");
+  db.begin(id, "op", {});
+  assert.equal(queue.list()[0].state, "stale");
+  db.finish(id, "op", {});
+  assert.equal(queue.list()[0].state, "completed");
+  db.append(id, "task.queue", { ...task, state: "completed" });
+  assert.equal(queue.list()[0].state, "stale");
+});
