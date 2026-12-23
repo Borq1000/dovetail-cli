@@ -231,6 +231,12 @@ export const fileTools: FileTool[] = [
     { patch: content },
     ["patch"],
   ),
+  write(
+    "apply_file_diff",
+    "One reviewed transaction for 1–50 paths. Use --- a/path and +++ b/path, exact @@ hunks, /dev/null for creation or full deletion, differing paths for moves. Fully read all sources in previous turns. No overwrite of destinations. Always requires one-time approval.",
+    { patch: { ...content, minLength: 1, maxLength: 120000 } },
+    ["patch"],
+  ),
   write("create_file", "Create new UTF-8 file", { path, content }, [
     "path",
     "content",

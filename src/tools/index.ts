@@ -5,6 +5,7 @@ import {
   type FileRules,
 } from "../security/file-rules.js";
 import { parsePatch, applyPatch, type StructuredPatch } from "diff";
+import { parseFileDiff, applyFileDiff, type FileDiff } from "./file-diff.js";
 import { basename, dirname } from "node:path";
 import { Worker } from "node:worker_threads";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +53,50 @@ function check(name: string, a: Args, effect: string) {
     );
 }
 const key = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+// An absent destination has no identity. Bind the nearest existing parent
+// too, so replacing a directory cannot redirect an approved creation.
+function targetIdentity(root: string, path: string) {
+  const file = objectIdentity(root, path);
+  let parent = dirname(safePath(root, path, true));
+  while (!fs.lstatSync(parent, { throwIfNoEntry: false })) {
+    if (parent === dirname(parent)) throw Error("Conflict: missing parent");
+    parent = dirname(parent);
+  }
+  return JSON.stringify([file, parent, objectIdentity(root, parent)]);
+}
+
+function requestedEdits(name: string, args: Args): Args[] {
+  if (name === "apply_patch") return args.changes as Args[];
+  if (name === "apply_file_diff")
+    return parseFileDiff(String(args.patch)).map((diff) => ({ path: diff.path, diff }));
+  if (name !== "apply_unified_diff") return [args];
+  return parsePatch(String(args.patch)).map((patch) => {
+    const path = patch.oldFileName?.replace(/^a\//, "");
+    if (
+      !path ||
+      path !== patch.newFileName?.replace(/^b\//, "") ||
+      patch.isCreate ||
+      patch.isDelete ||
+      patch.isRename ||
+      patch.isCopy ||
+      patch.isBinary ||
+      path === "/dev/null" ||
+      !patch.hunks.length
+    )
+      throw Error(
+        "Only modifications of existing files with identical paths are supported",
+      );
+    return { path, patch };
+  });
+}
+
+function describeFileChange({ path, move, before, after }: Change) {
+  const file = JSON.stringify(path);
+  if (move) return (before ? "Move from " : "Move to ") + file;
+  if (!after) return "Delete " + file;
+  return (before ? "Edit " : "Create ") + file;
+}
+
 const limit = 32000;
 const cap = (s: string) =>
   s.length > limit ? s.slice(0, limit) + "\n… truncated" : s;
@@ -364,24 +409,7 @@ export class FileTools {
       return { hash, mode };
     };
     let source: { path: string; version: Version } | undefined;
-    const edits: Args[] =
-      name === "apply_patch"
-        ? (args.changes as Args[])
-        : name === "apply_unified_diff"
-          ? parsePatch(String(args.patch)).map((patch) => {
-              const path = patch.oldFileName?.replace(/^a\//, "");
-              if (
-                !path ||
-                path !== patch.newFileName?.replace(/^b\//, "") ||
-                path === "/dev/null" ||
-                !patch.hunks.length
-              )
-                throw Error(
-                  "Only modifications of existing files with identical paths are supported",
-                );
-              return { path, patch };
-            })
-          : [args];
+    const edits = requestedEdits(name, args);
     if (!edits.length || edits.length > 50) throw Error("Expected 1–50 edits");
     for (const arg of edits) {
       const path = normalize(this.root, String(arg.path), true);
@@ -407,13 +435,16 @@ export class FileTools {
       const { text, version } = current(this.root, path);
       const id = key(path);
       const prior = changes.get(id);
-      if (name === "create_file") {
+      const fileDiff =
+        name === "apply_file_diff" ? (arg.diff as FileDiff) : undefined;
+      if (fileDiff && prior) throw Error("Duplicate file patch");
+      if (name === "create_file" || fileDiff?.operation === "create") {
         if (version) throw Error("Destination exists");
         changes.set(id, {
           path,
           before: null,
           after: remember(
-            String(arg.content),
+            fileDiff ? applyFileDiff("", fileDiff) : String(arg.content),
             process.platform === "win32" ? 0o666 : 0o600,
           ),
         });
@@ -421,7 +452,8 @@ export class FileTools {
       }
       if (
         !version ||
-        version.hash !== (arg.hash ?? this.versions.get(id)?.hash)
+        version.hash !== (arg.hash ?? this.versions.get(id)?.hash) ||
+        (fileDiff && version.mode !== this.versions.get(id)?.mode)
       )
         throw Error("Conflict: read_file required on current version");
       const local =
@@ -452,6 +484,7 @@ export class FileTools {
           "delete_file",
           "write_file",
           "apply_unified_diff",
+          "apply_file_diff",
         ].includes(name)
       )
         requireVisible(
@@ -489,16 +522,45 @@ export class FileTools {
         changes.set(key(to), { path: to, before: null, after: version });
       }
       let after: Version = null;
-      if (name === "write_file") {
+      if (fileDiff) {
+        const updated = applyFileDiff(text, fileDiff);
+        if (fileDiff.operation === "move") {
+          const to = normalize(this.root, fileDiff.to!, true);
+          if (
+            key(to) === id ||
+            changes.has(key(to)) ||
+            current(this.root, to).version
+          )
+            throw Error("Duplicate or occupied move destination");
+          changes.set(key(to), {
+            path: to,
+            before: null,
+            after: remember(updated, version.mode),
+            move: true,
+          });
+          changes.set(id, { path, before: version, after: null, move: true });
+          continue;
+        }
+        if (fileDiff.operation === "edit") {
+          if (updated === text) throw Error("File section has no effect");
+          after = remember(updated, version.mode);
+        }
+      } else if (name === "write_file") {
         after = remember(String(arg.content), version.mode);
       } else if (name === "apply_unified_diff") {
         if (prior) throw Error("Duplicate file patch");
         const patch = arg.patch as StructuredPatch;
         const lines = text.split(/\r?\n/);
-        let last = 0;
+        let last = 0,
+          delta = 0;
         for (const h of patch.hunks) {
           const from = h.oldStart - 1;
-          if (from < last || from > lines.length) throw Error("Unordered hunk");
+          if (
+            from < last ||
+            from > lines.length ||
+            h.newStart !== h.oldStart + delta
+          )
+            throw Error("Unordered or shifted hunk");
           const before = h.lines
             .filter((l) => l[0] === " " || l[0] === "-")
             .map((l) => l.slice(1).replace(/\r$/, ""));
@@ -510,6 +572,7 @@ export class FileTools {
               "Conflict: expected exact unified hunk position and content",
             );
           last = from + before.length;
+          delta += h.newLines - h.oldLines;
         }
         const updated = applyPatch(text, patch, { fuzzFactor: 0 });
         if (updated === false) throw Error("Unified diff rejected");
@@ -558,6 +621,27 @@ export class FileTools {
         );
       }
       changes.set(id, { path, before: version, after });
+    }
+    if (name === "apply_file_diff") {
+      if (changes.size > 50) throw Error("Expected at most 50 paths");
+      for (const path of changes.keys()) {
+        for (
+          let parent = dirname(path);
+          parent !== ".";
+          parent = dirname(parent)
+        )
+          if (changes.has(parent))
+            throw Error("Overlapping file and directory paths");
+      }
+      // Some producers encode an exact rename as a delete/add pair.
+      // Splitting the headers must not sidestep either move permission.
+      for (const removed of changes.values()) {
+        if (removed.after || removed.move) continue;
+        for (const created of changes.values()) {
+          if (!created.before && created.after?.hash === removed.before?.hash)
+            removed.move = created.move = true;
+        }
+      }
     }
     const planned = this.prepared(
       name,
@@ -664,11 +748,11 @@ export class FileTools {
     const rules = this.fileRules();
     const move = name === "move_file";
     const askOnce = checkChanges(this.root, rules, patch, move);
-    const identities = patch.map((c) => objectIdentity(this.root, c.path));
+    const identities = patch.map((c) => targetIdentity(this.root, c.path));
     const paths = patch.flatMap((c) =>
       c.rename ? [c.path, c.rename] : [c.path],
     );
-    const diff = patch
+    let diff = patch
       .map((c) =>
         c.before?.directory || c.after?.directory
           ? (c.after ? "Create directory " : "Remove empty directory ") + c.path
@@ -681,6 +765,8 @@ export class FileTools {
               ),
       )
       .join("");
+    if (name === "apply_file_diff")
+      diff = patch.map(describeFileChange).join("\n") + "\n" + diff;
     if (diff.length > 120000) throw Error("Split oversized diff for review");
     return {
       diff,
@@ -689,6 +775,7 @@ export class FileTools {
       paths,
       protected:
         name === "merge" ||
+        name === "apply_file_diff" ||
         ["delete_file", "write_file", "remove_directory", "copy_file"].includes(
           name,
         ) ||
@@ -704,7 +791,7 @@ export class FileTools {
           throw new FileDenied();
         if (
           patch.some(
-            (c, i) => identities[i] !== objectIdentity(this.root, c.path),
+            (c, i) => identities[i] !== targetIdentity(this.root, c.path),
           )
         )
           throw Error("Conflict: object changed after preview");

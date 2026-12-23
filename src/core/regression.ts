@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { readArtifact } from "../obligations.js";
 import { patchVersions } from "./observations.js";
+import { parseFileDiff } from "../tools/file-diff.js";
 import type { Call } from "../providers/index.js";
 import type { Result } from "./index.js";
 
@@ -45,6 +46,33 @@ function code(text: string) {
 
 export type TestEdit = { path: string; sha256: string };
 
+// Context and removed lines are not newly authored tests. A successful
+// deletion or move still invalidates prior evidence for both endpoints.
+function testSections(input: unknown) {
+  if (typeof input !== "string") return [];
+  try {
+    const sections = parseFileDiff(input).map(({ path, operation, hunks }) => {
+      const lines = hunks.flatMap((h) => h.lines);
+      const body = (op: string) =>
+        lines
+          .filter((l) => l.op === op)
+          .map((l) => l.text)
+          .join("\n");
+      return { path, operation, old: body("-"), new: body("+") };
+    });
+    const removed = new Set(
+      sections.filter((s) => s.operation === "delete").map((s) => code(s.old)),
+    );
+    return sections.filter(
+      (s) =>
+        s.operation === "edit" ||
+        (s.operation === "create" && !removed.has(code(s.new))),
+    );
+  } catch {
+    return [];
+  }
+}
+
 // Only the patch journal's post-write hash can survive a restart. Never
 // infer an edit from an existing file, a model answer or a command result.
 export class TestChanges {
@@ -73,19 +101,28 @@ export class TestChanges {
     const removing = call.name === "delete_file" || call.name === "move_file";
     if (
       !removing &&
-      !["replace_text", "replace_lines", "create_file", "apply_patch"].includes(
-        call.name,
-      )
+      ![
+        "replace_text",
+        "replace_lines",
+        "create_file",
+        "apply_patch",
+        "apply_file_diff",
+      ].includes(call.name)
     )
       return;
     const args = call.arguments;
     const hashes = removing ? undefined : patchVersions(result.content);
+    const changes =
+      call.name === "apply_file_diff"
+        ? testSections(args.patch)
+        : Array.isArray(args.changes)
+          ? args.changes
+          : [args];
     for (const original of result.paths) {
       const path = original.replaceAll("\\", "/");
       this.paths.delete(path);
       this.edits.delete(path);
       if (!hashes) continue;
-      const changes = Array.isArray(args.changes) ? args.changes : [args];
       for (const change of changes) {
         if (posix.normalize(String(change.path).replaceAll("\\", "/")) !== path)
           continue;
@@ -99,8 +136,10 @@ export class TestChanges {
           conventional.test(path) ||
           (/\.rs$/u.test(path) && /#\[test\]\s*fn\s/u.test(inserted))
         ) {
-          this.paths.add(path);
           const hash = hashes.get(path);
+          if (call.name === "apply_file_diff" && (!hash || hash === "deleted"))
+            continue;
+          this.paths.add(path);
           if (hash && hash !== "deleted") this.edits.set(path, hash);
         }
       }

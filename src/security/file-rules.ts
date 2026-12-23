@@ -70,6 +70,12 @@ export function fileToolAllowed(rules: FileRules, name: string) {
   const enabled = (op: Operation) =>
     rules.some((r) => r.operation === op && r.decision !== "deny");
   switch (name) {
+    case "apply_file_diff":
+      // The exact operations, both move endpoints and implied parents are
+      // checked against the parsed transaction by checkChanges.
+      return (
+        enabled("edit_file") || enabled("create_file") || enabled("delete_file")
+      );
     case "move_file":
       return (
         enabled("move_from") &&

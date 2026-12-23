@@ -119,6 +119,7 @@ function effectOf(name: string): Effect {
   if (
     [
       "move_file",
+      "apply_file_diff",
       "delete_file",
       "copy_file",
       "write_file",
@@ -140,6 +141,8 @@ function effectOf(name: string): Effect {
 }
 
 function approvalPreview(config: Config, call: Call, detail: string) {
+  if (call.name === "apply_file_diff" && detail)
+    return [config.root, call.name, detail, JSON.stringify(call.arguments)].join("\n");
   return (
     config.root +
     "\n" +
@@ -257,6 +260,9 @@ export class Broker {
       (!!this.approveGit && (name !== "git_push_local" || !!this.publishGit))
     );
   }
+  private fileDiffAvailable() {
+    return process.env.DOVETAIL_FILE_DIFF === "1" && !this.config.delegated;
+  }
   private networkAvailable(name: string) {
     return (
       (!this.config.delegated ||
@@ -272,7 +278,10 @@ export class Broker {
     const processRules = this.config.processRules;
     const tools: Tool[] = fileTools.filter(
       (t) =>
-        t.effect === "read" || (write && fileToolAllowed(fileRules, t.name)),
+        t.effect === "read" ||
+        (write &&
+          fileToolAllowed(fileRules, t.name) &&
+          (t.name !== "apply_file_diff" || this.fileDiffAvailable())),
     );
     if (
       write && !demo && ["ask", "workspace"].includes(this.permission) &&
@@ -571,6 +580,7 @@ export class Broker {
       denied: true,
     };
     const action = fileTools.find((t) => t.name === name);
+    if (name === "apply_file_diff" && !this.fileDiffAvailable()) return denied;
     const gitWrite = gitWrites.find((t) => t.name === name);
     const gitPolicy = gitWrite && config.gitPolicy();
     const { approveGit, publishGit } = this;
@@ -628,6 +638,7 @@ export class Broker {
       !!grant &&
       grant === config.trustVersion &&
       permission === this.permission &&
+      (name !== "apply_file_diff" || this.fileDiffAvailable()) &&
       custom === JSON.stringify(config.settings.custom) &&
       (!reference || (this.reference === reference && reference.reader.active(config))) &&
       (!outbound ||
@@ -1037,6 +1048,12 @@ export class Broker {
           request: hash(JSON.stringify([name, a])),
         });
         return { ...denied, content: error.message };
+      }
+      if (name === "apply_file_diff") {
+        const preview = approvalPreview(config, call, patch.diff);
+        const source = String(a.patch).replace(/\r\n/g, "\n");
+        if (config.clean(preview) !== preview || config.clean(source) !== source)
+          fail("Cannot approve a partially redacted file diff", 3);
       }
       this.previewDiff?.({
         callId: call.id,
