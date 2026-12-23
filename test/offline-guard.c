@@ -3,12 +3,20 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 int main(int argc, char **argv) {
+    // For the two positive controls exec this same binary under the guard.
+    // Avoid invoking host crash collection (including WSL's piped core handler).
+    if (argc == 2 && (!strcmp(argv[1], "ipv4") || !strcmp(argv[1], "ipv6"))) {
+        if (prctl(PR_SET_DUMPABLE, 0)) return 125;
+        socket(!strcmp(argv[1], "ipv4") ? AF_INET : AF_INET6, SOCK_STREAM, 0);
+        return 1; // The filter must terminate us before this statement.
+    }
     struct sock_filter rules[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 4),

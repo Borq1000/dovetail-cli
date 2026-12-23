@@ -165,7 +165,7 @@ class Acceptance(unittest.TestCase):
                  "--check", "sha256:test_rates.py=" + sha256(green["test_rates.py"]).hexdigest(),
                  "--check", "sha256:rates.py=" + sha256(green["rates.py"]).hexdigest(),
                  "Add a new regression test. Fix the student discount in rates.py."],
-                cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=120)
+                cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=180)
             self.assertEqual(output.returncode, 0, output.stderr + output.stdout[-1800:])
             events = [json.loads(line) for line in output.stdout.splitlines()]
             self.assertEqual(events[-1]["type"], "run.finished")
@@ -260,7 +260,11 @@ class Acceptance(unittest.TestCase):
                     wait("disposable project copy")
                     wait("task до конца")
                     enter("y")
+                # Docker Desktop may queue the disposable container behind other runs.
+                if action == TEST:
+                    proc.fileobj.settimeout(120)
                 wait("effect.txt")
+                proc.fileobj.settimeout(35)
                 wait("task до конца")
                 enter("n")
                 wait("Permission required: create_file")

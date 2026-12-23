@@ -26,7 +26,7 @@ const env = {
   LANG: "C.UTF-8",
 };
 function guarded(args, input = "") {
-  const result = spawnSync(launcher, [process.execPath, ...args], {
+  const result = spawnSync(launcher, args, {
     cwd: root + "/project",
     env,
     input,
@@ -36,16 +36,12 @@ function guarded(args, input = "") {
   assert.ifError(result.error);
   return result;
 }
-for (const host of ["127.0.0.1", "::1"]) {
-  const probe = guarded([
-    "-e",
-    "require('node:net').connect(9, process.argv[1])",
-    host,
-  ]);
+for (const family of ["ipv4", "ipv6"]) {
+  const probe = guarded([launcher, family]);
   assert.equal(probe.signal, "SIGSYS", probe.stderr);
 }
 function run(args, input) {
-  const result = guarded([cli, ...args], input);
+  const result = guarded([process.execPath, cli, ...args], input);
   assert.equal(
     result.status,
     0,
