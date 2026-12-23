@@ -85,10 +85,10 @@
   ],
   "F241": [
     "Частично",
-    "src/interactive.ts startQueued и dispatch, src/queue.ts GoalQueue.previous, src/store/index.ts Store.resume",
-    "test/commands.e2e.ts, test/queue.test.ts, scripts/goal-check.mjs",
-    "При /continue после compact и рестарта сохранён ID. Старое доказательство помечено stale, новое учтено, финальный статус blocked.",
-    "Требуется явный запуск продолжения, сверка неоднозначных операций и при необходимости повторный допуск. Не испытан полный рестарт команды."
+    "src/runtime/board.ts, src/store/index.ts, src/interactive.ts, src/runner.ts",
+    "test/team-restart.e2e.ts, test/board.test.ts, docs/team_restore45.md",
+    "После принудительного завершения второго исполнителя восстановлены ID цели, доски и затраты. Отказ при недействительном доверии и бюджете. Перепроверен артефакт без повторной записи.",
+    "При параллельной работе выявлена потеря отчёта закончившего раньше участника. Проверяется исправление."
   ],
   "F242": [
     "Полностью",

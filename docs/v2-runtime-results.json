@@ -28,11 +28,11 @@
     "Окончательный выбор и перенос требуют участия пользователя."
   ],
   "F005": [
-    "Частично",
-    "src/runtime/registry.ts Specialist и src/interactive.ts workers",
-    "test/orchestration.e2e.ts, test/registry-v2.test.ts",
-    "Назначены left, right и review независимо от lead. Фиксированный профиль нельзя заменить полем задания",
-    "Проверено на контрактном адаптере"
+    "Полностью",
+    "src/interactive.ts workers, src/runner.ts, Store.charges",
+    "test/author-models.e2e.ts",
+    "Два автора с разными адресатами и ID моделей. Отчёт и проводки сверены с HTTP. Попытка заменить закреплённый профиль не создала запросов и списаний.",
+    "Проверен Chat Completions с двумя серверами loopback."
   ],
   "F006": [
     "Полностью",

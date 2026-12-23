@@ -148,10 +148,10 @@
   ],
   "F154": [
     "Полностью",
-    "src/store/completion.ts, Store.appendCompletion, GoalQueue.persist, src/cli.ts",
-    "test/completion44.test.ts, test/completion44.e2e.ts, docs/completion44.md",
-    "Пять проверок. Ровно одна запись с ID попытки, ревизией и ссылками. Отказ для неверного теста, новой ревизии и ожидания подтверждения. Сбой откатывает принятие, событие и продолжение.",
-    "Только включённые правила и локальный журнал. Изменения внешнего редактора после проверки возможны."
+    "Store.appendCompletion, src/store/completion.ts, src/store/failed-checks.ts, GoalQueue.persist",
+    "test/completion44.test.ts, test/completion44.e2e.ts, test/obligations.test.ts, docs/completion44.md",
+    "Проверены уникальность и откат записи, доказательства, поздний отказ /test на той же ревизии, перезапуск, повторная приёмка и блокировка старого решения без обработчиков.",
+    "Запись в локальный журнал. Поиск новых ошибок той же проверки в текущем сеансе."
   ],
   "F155": [
     "Полностью",

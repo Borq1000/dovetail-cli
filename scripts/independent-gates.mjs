@@ -76,6 +76,9 @@ const mandatory = {
     "G02 an ask read",
   ],
   G03: [
+    "F154 a later failed /test on identical bytes",
+    "F154 the journal rejects a cached approval",
+    "F154 a failed operation vetoes approval",
     "F241 hard exit during second worker",
     "F154 exec verifies an actual file",
     "F154 a green unrelated test",
@@ -224,6 +227,9 @@ const mandatory = {
     "G10 ordered patch tracks",
   ],
   G11: [
+    "F115 lost revocation reply clears local access",
+    "F070 project refusal at the delegated MCP queue boundary",
+    "F070 project refusal at the delegated MCP result boundary",
     "F106 stale add conflicts",
     "F117 removing a legacy override",
     "F117–F119 transient project override",
