@@ -462,7 +462,7 @@ export class Terminal {
       ? "? "
       : this.paletteDraft && !this.filling
         ? this.tr("Команды › ", "Commands › ")
-        : this.active
+        : this.active || this.target !== "main"
           ? this.target === "main"
             ? "… "
             : fit(this.target, Math.max(1, Math.floor(columns / 3))) + " › "
@@ -489,6 +489,21 @@ export class Terminal {
       .map((item, i) =>
         fit((i + offset === this.selected ? "› " : "  ") + item.label, columns),
       );
+    if (p && this.options.dashboard && rows >= 4) {
+      const requests = this.options.dashboard().decisions ?? [];
+      if (requests.length)
+        frame.push(
+          fit(
+            this.tr("Разрешения ", "Approvals ") +
+              requests.length +
+              " · " +
+              requests
+                .map((x) => line(x.agent) + " " + line(x.action))
+                .join(" / "),
+            columns,
+          ),
+        );
+    }
     if (this.dashboard && !p && this.options.dashboard) {
       try {
         const board = this.options.dashboard();

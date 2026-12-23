@@ -244,7 +244,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "agent",
-    "ID [pause|resume|stop|log]",
+    "ID [open|pause|resume|stop|log]",
     "Адресат и управление",
     "Select and control agent",
   ],

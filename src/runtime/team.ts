@@ -33,11 +33,30 @@ type Member = {
   requests: number;
   ended?: number;
   summary?: string;
+  problem?: string;
 };
 type Notify = (value: unknown) => void;
 export class Team {
   onFinish?: (id: string, state: string) => void;
   private seq = 0;
+  private decisions = new Map<string, { agent: string; action: string }>();
+  // This group only exists while a real user decision is outstanding.
+  // Never recover stale prompts or persist raw arguments after a restart.
+  async decision<T>(agent: string, action: string, ask: () => Promise<T>) {
+    const token = randomUUID();
+    this.decisions.set(token, {
+      agent,
+      action: this.displayText(action).slice(0, 80),
+    });
+    try {
+      return await ask();
+    } finally {
+      this.decisions.delete(token);
+    }
+  }
+  awaiting() {
+    return [...this.decisions.values()].map((item) => ({ ...item }));
+  }
   private activity = new Map<string, import("../tui/dashboard.js").Entry[]>();
   private append(id: string, kind: string, label: string, body: string) {
     const events = this.activity.get(id) ?? [];
@@ -62,6 +81,7 @@ export class Team {
     );
     return {
       target: this.focus,
+      decisions: this.awaiting(),
       members: members.map((m) => ({
         ...m,
         active: this.active.has(m.id),
@@ -330,6 +350,9 @@ export class Team {
         (m.ended ?? this.observed.get(m.id) ?? Date.now()) - m.started,
       ),
       pending: pending.get(m.id) ?? 0,
+      permissions: this.awaiting()
+        .filter((x) => x.agent === m.id)
+        .map((x) => x.action),
     }));
   }
   history(id: string) {
@@ -348,7 +371,12 @@ export class Team {
           );
           return ids.length ? [{ ...event, data: { ...event.data, ids } }] : [];
         }
-        return event.data.id === id ? [event] : [];
+        return event.data.id === id &&
+          ["runtime.member", "runtime.metrics", "runtime.activity"].includes(
+            event.type,
+          )
+          ? [event]
+          : [];
       })
       .slice(-40);
   }
@@ -378,7 +406,31 @@ export class Team {
     }
     if (type === "tool.started") member.tool = String(data.name);
     if (type === "tool.result") member.tool = undefined;
-    if (type === "state.changed") member.state = String(data.state);
+    if (type === "state.changed") {
+      member.state = String(data.state);
+      if (
+        [
+          "failed",
+          "blocked",
+          "awaiting_confirmation",
+          "cancelled",
+          "paused",
+        ].includes(member.state)
+      )
+        member.problem = this.displayText(
+          String(data.reason ?? member.state),
+        ).slice(0, 250);
+    }
+    if (
+      type === "tool.rejected" ||
+      (type === "tool.result" && data.ok === false)
+    )
+      member.problem = this.displayText(
+        String(data.name || "tool") +
+          " · " +
+          String(data.reason ?? data.content ?? "rejected"),
+      ).slice(0, 250);
+    if (type === "tool.result" && data.ok === true) member.problem = undefined;
     if (type === "request.reserved") {
       member.requests++;
       member.size = Number(data.size);
@@ -586,6 +638,14 @@ export class Channel {
     this.member.summary = summary
       ? this.team.displayText(summary).slice(0, 1600)
       : undefined;
+    if (
+      ["blocked", "failed", "cancelled", "awaiting_confirmation"].includes(
+        this.member.state,
+      )
+    ) {
+      this.member.problem ??=
+        this.member.summary?.slice(0, 250) || this.member.state;
+    }
     this.team.changed(this.member);
   }
 }

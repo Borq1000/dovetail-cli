@@ -15,6 +15,8 @@ export type BoardMember = {
   elapsedMs: number;
   requests: number;
   pending: number;
+  permissions?: string[];
+  problem?: string;
   summary?: string;
   input?: number;
   output?: number;
@@ -26,7 +28,11 @@ export type BoardMember = {
   threshold?: number;
   events: Entry[];
 };
-export type Board = { members: BoardMember[]; target: string };
+export type Board = {
+  members: BoardMember[];
+  target: string;
+  decisions?: { agent: string; action: string }[];
+};
 type Cursor = { selected?: number; expanded?: number; offset: number };
 function time(ms: number) {
   const s = Math.floor(Math.max(0, ms) / 1000);
@@ -205,6 +211,7 @@ export class Dashboard {
       s.target +
       " · " +
       (this.composing ? "✎" : this.panel) +
+      (s.decisions?.length ? " · ?" + s.decisions.length : "") +
       " · F6";
     const hints = en
       ? "↑↓ select   Enter open   Tab team / events / diff   End follow   Esc back"
@@ -235,7 +242,9 @@ export class Dashboard {
           (a.tool ? " " + a.tool : "") +
           " " +
           time(a.elapsedMs) +
-          (a.pending ? " ✉" + a.pending : "")
+          (a.pending ? " ✉" + a.pending : "") +
+          (a.permissions?.length ? " ?" + a.permissions.length : "") +
+          (a.problem ? " !" : "")
         );
       });
       const meta = [
@@ -248,6 +257,10 @@ export class Dashboard {
           m.state +
           " " +
           time(m.elapsedMs),
+        ...(m.permissions ?? []).map(
+          (x) => (en ? "Approval " : "Разрешение ") + x,
+        ),
+        ...(m.problem ? ["! " + m.problem] : []),
         (en ? "Task " : "Задача ") + m.task,
         (m.tool ?? "—") + " · " + m.requests + " API · " + usageLabel(m),
         (en ? "Input bound " : "Предел ввода ") + contextLabel(m),
