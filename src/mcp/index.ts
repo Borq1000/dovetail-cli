@@ -729,6 +729,19 @@ export class Mcp implements Extension {
         : [],
     );
   }
+  recipient(name: string) {
+    const id = name.slice(4).split("__")[0];
+    const link = this.live(id);
+    if (!link || !link.tools.some(tool => tool.name === name))
+      throw new McpNotDispatched("MCP tool unavailable");
+    const server: Server = JSON.parse(link.source);
+    // No headers, process arguments, environment or browser session data.
+    const destination = "url" in server ? new URL(server.url).href
+      : "browser" in server ? "local Chromium"
+      : "command" in server ? "stdio " + server.command
+      : "Docker stdio";
+    return clean("MCP → " + id + " · " + destination, link.secrets);
+  }
   private live(id: string) {
     const link = this.links.get(id);
     if (

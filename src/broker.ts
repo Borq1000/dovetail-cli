@@ -106,6 +106,7 @@ export type Registration = {
 };
 export type Extension = {
   tools: Tool[];
+  recipient?: (name: string) => string;
   call: (
     call: Call,
     signal: AbortSignal,
@@ -1311,7 +1312,11 @@ export class Broker {
         () => dispatchPossible, audit.id,
       );
     }
-    if (external && (await check("external", "MCP • external side effects"))) {
+    if (external && (await check("external", [
+      "MCP • external side effects",
+      extension!.recipient?.(name),
+      Buffer.byteLength(JSON.stringify(call.arguments)) + " bytes (JSON arguments)",
+    ].filter(Boolean).join("\n")))) {
       guard();
       if (!extension!.tools.includes(external))
         fail("Tool registration changed", 3);

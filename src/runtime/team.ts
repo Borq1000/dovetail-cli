@@ -38,6 +38,7 @@ type Member = ContextMetrics & {
   boardAttempt?: string;
   started: number;
   stepId?: string;
+  step?: number;
   pausedAt?: number;
   pausedMs?: number;
   state: string;
@@ -705,6 +706,7 @@ export class Team {
       // The kernel can still be finishing a request or preparing a tool.
       // Only Channel.ready() can acknowledge a cooperative pause.
       const state = String(data.state);
+      if (Number.isSafeInteger(data.step)) member.step = Number(data.step);
       if (state === "planning") member.stepId = undefined;
       if (member.state !== "pausing" && member.pausedAt === undefined)
         member.state = state;

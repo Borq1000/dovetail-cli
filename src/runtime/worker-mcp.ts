@@ -78,6 +78,7 @@ export async function attachServers(
     check();
     child.approveExtension = (msg, _s, _r, _e, deny) => ask(msg, true, deny);
     child.extension = {
+      recipient: (name) => client.recipient(name),
       get tools() {
         return client.tools.filter(
           (tool) => !role.tools || role.tools.includes(tool.name),

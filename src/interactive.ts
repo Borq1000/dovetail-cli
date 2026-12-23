@@ -59,7 +59,7 @@ import { compareExperiments } from "./experiments.js";
 import { bindCredential } from "./providers/binding.js";
 import { Transcript } from "./output.js";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import fs from "node:fs";
 import { type Store, type Session } from "./store/index.js";
 import { Terminal, help, suggest } from "./tui/index.js";
@@ -657,6 +657,12 @@ export async function interactive(o: Options) {
   }
   const picker = new MentionPicker(root, () => canRead() ? c.trustVersion : "",
     q => broker.files.complete(q), value => c.clean(value));
+  function recipientHint(name: string) {
+    if (name === "compare") return tr("выбранные профили", "selected profiles");
+    if (name === "delegate") return tr("профиль роли", "role profile");
+    if (name === "mcp") return tr("сервер MCP", "MCP server");
+    if (name === "model" || name === "connect") return tr("новый профиль", "new profile");
+  }
   const ui: Terminal = new Terminal({
     plain: o.plain,
     lang: c.settings.lang,
@@ -687,6 +693,11 @@ export async function interactive(o: Options) {
     complete: (q) =>
       !team.active.size && !selectedThread ? picker.complete(q) : Promise.resolve([]),
     recipient: () => profile()?.baseURL || "demo",
+    route: recipientHint,
+    // Search only titles and IDs. Computing a workspace revision to validate
+    // a completion receipt belongs to /goal status, never a keystroke.
+    tasks: () => canRead() ? new GoalQueue(db, s.id).list() : [],
+    specialists: () => canRead() ? eligible() : [],
     unavailable: (name) =>
       !c.trusted &&
       [
@@ -718,7 +729,9 @@ export async function interactive(o: Options) {
       return {
         model: current?.model ?? s.profile,
         mode: s.mode,
-        step,
+        step: current?.step !== undefined && team.active.has(current.id)
+          ? current.state + " " + current.step
+          : step,
         isolation,
         context: current?.size !== undefined
           ? contextLabel(current, true)
@@ -809,7 +822,7 @@ export async function interactive(o: Options) {
                 : (request?.name ??
                   team.active.get(owner)?.member.tool ??
                   "confirm")),
-            () => ui.ask(label),
+            () => ui.ask(label, false, { owner, preview: text, reviewOnly: true }),
           );
     if (scope?.startsWith("send:")) {
       show(text);
@@ -2143,7 +2156,7 @@ export async function interactive(o: Options) {
         return false;
       case "help":
       case "":
-        show(help(arg, profile()?.baseURL || "demo", c.settings.lang));
+        show(help(arg, profile()?.baseURL || "demo", c.settings.lang, recipientHint));
         break;
       case "status":
         status();
@@ -3723,7 +3736,7 @@ export async function interactive(o: Options) {
         control("/agents");
         break;
       case "palette":
-        show(help(arg, profile()?.baseURL || "demo", c.settings.lang));
+        show(help(arg, profile()?.baseURL || "demo", c.settings.lang, recipientHint));
         break;
       case "follow":
         show("F6 • End");
@@ -3984,11 +3997,16 @@ export async function interactive(o: Options) {
       );
     }
     trusted();
-    const recipients = profiles.map((id) => ({
+    const workerContext = (i: number) =>
+      [readPaths[i] ? "" : skills, inputs[i]].filter(Boolean).join("\n");
+    const recipients = profiles.map((id, i) => ({
       id,
       model: c.profile(id)?.model,
       currency: c.profile(id)?.tariff?.currency,
       url: c.profile(id)?.baseURL,
+      taskBytes: estimate(details?.[i]?.task ?? text),
+      contextBytes: estimate(workerContext(i)),
+      windowTokens: c.profile(id) ? windowOf(c.profile(id)) : undefined,
     }));
     if (
       !(await approve(
@@ -4530,7 +4548,7 @@ export async function interactive(o: Options) {
               budget,
               send: "workspace",
               pinned: snapshots[index],
-              context: [spec?.readPaths ? "" : skills, inputs[index]].filter(Boolean).join("\n"),
+              context: workerContext(index),
               accounting: {
                 strategyRun: turn,
                 goalId: detail?.job.goalId ?? runningGoal?.id,
@@ -4921,24 +4939,14 @@ export async function interactive(o: Options) {
       await catalog(o.provider || "", new AbortController().signal);
       return;
     }
-    show(
-      "Dovetail   " +
-        root +
-        " • " +
-        s.profile +
-        " • " +
-        s.mode +
-        " • " +
-        broker.permission +
-        " • " +
-        isolation,
-    );
+    show(tty ? root : "Dovetail   " +
+      [root, s.profile, s.mode, broker.permission, isolation].join(" • "));
     const currentProfile = c.profiles?.profiles[s.profile];
     if (currentProfile)
       show(
         [
           currentProfile.model,
-          currentProfile.baseURL,
+          ...(tty ? [] : [currentProfile.baseURL]),
           currentProfile.apiKeyEnv
             ? process.env[currentProfile.apiKeyEnv]
               ? tr("ключ доступен", "key configured")
@@ -4947,7 +4955,7 @@ export async function interactive(o: Options) {
           "/doctor --probe",
         ].join(" • "),
       );
-    show(
+    if (!tty || !c.trusted) show(
       c.trusted
         ? tr("Проект доверен", "Trusted project")
         : tr(
@@ -4957,8 +4965,8 @@ export async function interactive(o: Options) {
     );
     show(
       tr(
-        "Отправка данных по согласованию • /connect • /model • /help • F6 команда • Ctrl+P команды • /build для офлайн-демо в профиле demo",
-        "Data transfer requires consent • /connect • /model • /help • F6 team • Ctrl+P commands • /build for the offline demo profile",
+        "Отправка данных по согласованию • /connect • /model • /help • /build для офлайн-демо в профиле demo",
+        "Data transfer requires consent • /connect • /model • /help • /build for the offline demo profile",
       ),
     );
     const found =
@@ -4985,6 +4993,16 @@ export async function interactive(o: Options) {
       }
     if (o.cmd === "resume") await reset(s, "resume");
     if (canRead()) show("Сводка Git • /status");
+    if (tty) show([
+      "Dovetail · " + (basename(root) || root) + " · " +
+        (c.trusted ? tr("доверен", "trusted") : tr("нет доверия", "untrusted")),
+      tr("Профиль ", "Profile ") + s.profile + " · " + s.mode +
+        " · " + broker.permission + " · " + isolation,
+      tr("Адресат ", "To ") + team.focus + " → " +
+        (profile()?.baseURL || tr("локально", "offline")),
+      tr("F6 команда · Ctrl+P поиск · /help · /status",
+         "F6 team · Ctrl+P search · /help · /status"),
+    ].join("\n"));
     await ui.run(async (line, signal, pasted) => {
       commandSignal = signal;
       try {

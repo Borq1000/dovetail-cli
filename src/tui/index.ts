@@ -11,7 +11,7 @@ import {
   type Key,
 } from "./input.js";
 import { menu, statusLine, type Widget } from "./menu.js";
-import { approvalRows, Dashboard, type Board } from "./dashboard.js";
+import { approvalRows, Dashboard, wrap, type Board } from "./dashboard.js";
 export type Theme = "plain" | "dark" | "light";
 export { commands } from "./registry.js";
 export { help, suggest, reference } from "./menu.js";
@@ -35,6 +35,9 @@ export interface Options {
   target?: () => string;
   choose?: (id: string) => void;
   recipient?: () => string;
+  route?: (command: string) => string | undefined;
+  tasks?: () => { id: string; objective: string }[];
+  specialists?: () => { name: string }[];
   clean?: (text: string) => string;
   plain?: boolean;
   lang?: "ru" | "en";
@@ -48,10 +51,20 @@ export interface Options {
   input?: NodeJS.ReadStream;
   output?: NodeJS.WriteStream;
 }
-type Dispatch = (line: string, signal: AbortSignal, pasted?: boolean) => Promise<void | boolean>;
+type Dispatch = (
+  line: string,
+  signal: AbortSignal,
+  pasted?: boolean,
+) => Promise<void | boolean>;
 type Prompt = {
   label: string;
-  approval?: { owner: string; preview: string };
+  approval?: { owner: string; preview: string; reviewOnly?: boolean };
+  review?: {
+    offset: number;
+    columns: number;
+    page: number;
+    lines: ReturnType<typeof wrap>;
+  };
   secret: boolean;
   editor: boolean;
   resolve: (v: string) => void;
@@ -63,7 +76,8 @@ const pasteOn = "\x1b[?2004h",
 const up = (n: number) => (n ? "\x1b[" + n + "A" : "");
 const down = (n: number) => (n ? "\x1b[" + n + "B" : "");
 const goalInterrupt = /^\/goal\s+(pause|stop)(?:\s+([\s\S]+))?$/;
-const goalView = /^\/(?:background(?:\s+--(?:foreground|status))?|goal\s+status(?:\s+[\da-f-]+)?)$/;
+const goalView =
+  /^\/(?:background(?:\s+--(?:foreground|status))?|goal\s+status(?:\s+[\da-f-]+)?)$/;
 
 export class Terminal {
   private input: NodeJS.ReadStream;
@@ -442,7 +456,7 @@ export class Terminal {
     // Use the same target for routing and dismissal. The dispatcher accepts
     // repeated whitespace between the command, worker ID and action.
     const stop = command && /^\/agent\s+(\S+)\s+stop$/.exec(command);
-    if (p.approval && command !== undefined) {
+    if (p.approval && !p.approval.reviewOnly && command !== undefined) {
       if (this.buffer.pasted) {
         this.write(
           this.tr("Введите ответ вручную", "Type your decision manually"),
@@ -573,12 +587,13 @@ export class Terminal {
           : "› ";
     const state = this.options.status();
     const rows = Math.max(1, this.output.rows || 24);
-    const requests = p ? this.options.dashboard?.().decisions ?? [] : [];
+    const requests = p ? (this.options.dashboard?.().decisions ?? []) : [];
+    const reviewing = p?.review && rows >= 5;
     const approvals = approvalRows(
       requests,
       p?.approval?.owner,
       columns,
-      this.plain ? Infinity : rows - 2,
+      this.plain ? Infinity : reviewing ? Math.min(2, rows - 4) : rows - 2,
       this.options.lang,
     );
     if (this.plain) {
@@ -600,15 +615,55 @@ export class Terminal {
       }
       return;
     }
-    const menuSize = Math.max(0, Math.min(rows - 2, 6));
+    const inPalette = !p && this.paletteDraft && !this.filling;
+    const hint = inPalette && rows >= 4;
+    const menuSize = Math.max(0, Math.min(rows - (hint ? 3 : 2), 6));
     const offset = Math.max(0, this.selected - menuSize + 1);
     const frame = this.items
       .slice(offset, offset + menuSize)
       .map((item, i) =>
         fit((i + offset === this.selected ? "› " : "  ") + item.label, columns),
       );
+    if (hint)
+      frame.push(
+        fit(
+          (this.items.length
+            ? this.selected + 1 + "/" + this.items.length
+            : "0") +
+            this.tr(
+              " · @файл #задача >агент · Enter выбрать",
+              " · @file #task >agent · Enter select",
+            ),
+          columns,
+        ),
+      );
     frame.push(...approvals);
-    if (this.dashboard && !p && this.options.dashboard) {
+    if (reviewing && p.review && p.approval) {
+      const review = p.review;
+      if (review.columns !== columns) {
+        review.columns = columns;
+        const preview =
+          this.options.clean?.(p.approval.preview) ?? p.approval.preview;
+        review.lines = wrap(preview + "\n" + p.label, columns);
+      }
+      const count = rows - frame.length - 3;
+      const start = review.lines.findLastIndex(
+        (row) => row.start <= review.offset,
+      );
+      const top = Math.max(
+        0,
+        Math.min(review.lines.length - count, start + review.page * count),
+      );
+      review.page = 0;
+      review.offset = review.lines[top].start;
+      frame.push(
+        fit(top + 1 + "/" + review.lines.length + " · PgUp PgDn", columns),
+        ...review.lines
+          .slice(top, top + count)
+          .map((row) => fit(row.text, columns)),
+      );
+    }
+    if (this.dashboard && !p && !this.paletteDraft && this.options.dashboard) {
       try {
         const board = this.options.dashboard();
         const panel = this.dashboard.rows(
@@ -618,7 +673,8 @@ export class Terminal {
           this.options.lang,
         );
         const safe = this.options.clean?.(panel.join("\n")) ?? panel.join("\n");
-        frame.unshift(...safe.split("\n").map((row) => fit(row, columns)));
+        if (safe)
+          frame.unshift(...safe.split("\n").map((row) => fit(row, columns)));
       } catch {
         frame.unshift(
           fit(this.tr("Панель недоступна", "Dashboard unavailable"), columns),
@@ -628,7 +684,15 @@ export class Terminal {
     if (rows >= 2)
       frame.push(
         p
-          ? fit(p.label, columns)
+          ? p.approval && width(p.label) + 6 > columns
+            ? fit(
+                this.tr(
+                  "! [y/N] y да · N отказ · PgUp PgDn",
+                  "! [y/N] y allow · N deny · PgUp PgDn",
+                ),
+                columns,
+              )
+            : fit(p.label + (p.approval ? " · PgDn" : ""), columns)
           : statusLine(state, columns, this.options.widgets?.()),
       );
     const editor =
@@ -699,6 +763,51 @@ export class Terminal {
     this.hideMenu();
     if (this.pending || this.plain || this.buffer.pasted) return;
     const text = this.buffer.text.slice(0, this.buffer.cursor);
+    if (this.paletteDraft && !this.filling) {
+      const query = text.replace(/^\//, "");
+      const needle = query.slice(1).trim().toLowerCase();
+      const matches = (value: string) => value.toLowerCase().includes(needle);
+      const clean = (value: string) =>
+        line(this.options.clean?.(value) ?? value);
+      try {
+        if (query.startsWith("#")) {
+          this.items = (this.options.tasks?.() ?? [])
+            .filter((task) => matches(task.objective) || matches(task.id))
+            .map((task) => ({
+              label: clean("# " + task.id + " " + task.objective),
+              value: "/goal status " + task.id,
+            }));
+          return;
+        }
+        if (query.startsWith(">")) {
+          const members = this.options.dashboard?.().members ?? [];
+          this.items = members
+            .filter((agent) => matches(agent.id))
+            .map((agent) => ({
+              label: clean("> " + agent.id + " · " + agent.role),
+              value: "/agent " + agent.id + " log",
+            }));
+          this.items.push(
+            ...(this.options.specialists?.() ?? [])
+              .filter((agent) => matches(agent.name))
+              .map((agent) => ({
+                label: clean("> " + agent.name + " · /roster"),
+                value: "/roster get " + agent.name,
+              })),
+          );
+          return;
+        }
+        if (query.startsWith("@")) {
+          this.startIndex = 0;
+          this.complete(query.slice(1));
+          return;
+        }
+      } catch {
+        // A revoked or unavailable source must never fall back to history.
+        this.items = [];
+        return;
+      }
+    }
     if ((this.paletteDraft && !this.filling) || /^\/[^\s/]*$/.test(text)) {
       this.startIndex = 0;
       this.items = menu(
@@ -706,28 +815,32 @@ export class Terminal {
         this.options.recipient?.() ?? this.options.status().model,
         this.options.lang,
         this.options.unavailable,
+        this.options.route,
       );
     } else if (this.options.complete) {
       const match = /(?:^|\s)@([^@\s]*)$/.exec(text);
       if (!match) return;
-      const current = this.revision;
       this.startIndex = text.length - match[1].length - 1;
-      this.options
-        .complete(match[1])
-        .then((matches) => {
-          if (this.revision !== current) return;
-          this.items = matches.slice(0, 100).map((s) => {
-            const ref = typeof s === "string" ? s : s.ref;
-            return {
-              value: this.startIndex ? '@"' + ref + '"' : "@" + ref,
-              label: line(ref),
-              select: typeof s === "string" ? undefined : s.select,
-            };
-          });
-          this.refresh();
-        })
-        .catch(() => {});
+      this.complete(match[1]);
     }
+  }
+  private complete(query: string) {
+    const current = this.revision;
+    this.options
+      .complete?.(query)
+      .then((matches) => {
+        if (this.revision !== current) return;
+        this.items = matches.slice(0, 100).map((s) => {
+          const ref = typeof s === "string" ? s : s.ref;
+          return {
+            value: this.startIndex ? '@"' + ref + '"' : "@" + ref,
+            label: line(ref),
+            select: typeof s === "string" ? undefined : s.select,
+          };
+        });
+        this.refresh();
+      })
+      .catch(() => {});
   }
   private interrupt = () => {
     this.saved = undefined;
@@ -799,6 +912,13 @@ export class Terminal {
       return;
     }
     if (this.pending && ["f6", "ctrl+p"].includes(name)) return;
+    if (this.pending?.approval && (name === "pageup" || name === "pagedown")) {
+      if (!this.pending.review)
+        this.pending.review = { offset: 0, columns: 0, page: 0, lines: [] };
+      else this.pending.review.page += name === "pageup" ? -1 : 1;
+      this.refresh();
+      return;
+    }
     if (!this.pending && this.paletteDraft) {
       if (name === "escape") {
         this.restorePalette();
@@ -806,9 +926,32 @@ export class Terminal {
         return;
       }
       if (!this.filling) {
+        if (["pageup", "pagedown", "up", "down"].includes(name)) {
+          const delta = name === "up" || name === "pageup" ? -1 : 1;
+          const count = this.items.length;
+          if (count) {
+            const rows = this.output.rows || 24;
+            const page = Math.max(1, Math.min(6, rows - 3));
+            this.selected = name.startsWith("page")
+              ? Math.max(0, Math.min(count - 1, this.selected + delta * page))
+              : (this.selected + count + delta) % count;
+          }
+          this.refresh();
+          return;
+        }
         if (name === "tab" || name === "enter") {
           if (this.items.length) {
-            this.buffer = new BufferLine(this.items[this.selected].value + " ");
+            const selected = this.items[this.selected];
+            try {
+              selected.select?.();
+            } catch (error) {
+              this.hideMenu();
+              this.write(String(error));
+              return;
+            }
+            this.buffer = new BufferLine(
+              selected.value + (selected.value.startsWith("@") ? "" : " "),
+            );
             this.filling = true;
             this.hideMenu();
             this.refresh();
@@ -820,6 +963,7 @@ export class Terminal {
       }
     }
     if (name === "f6") {
+      this.restorePalette();
       this.togglePanel();
       return;
     }
@@ -829,6 +973,7 @@ export class Terminal {
     }
     if (
       this.dashboard &&
+      !this.paletteDraft &&
       !this.pending &&
       !this.items.length &&
       this.options.dashboard
@@ -866,7 +1011,7 @@ export class Terminal {
       this.output.write("\x1b[2J\x1b[H");
       this.frame = [];
     } else if (name === "escape") {
-      if (this.pending?.approval) {
+      if (this.pending?.approval && !this.pending.approval.reviewOnly) {
         // Dismissing a worker's result preview withholds it. A completed
         // external call must not become an unknown effect on Escape.
         this.buffer = new BufferLine("n");
@@ -886,8 +1031,9 @@ export class Terminal {
     } else if (this.items.length && name === "tab") {
       const b = this.buffer;
       const rest = b.text.slice(b.cursor);
-      try { this.items[this.selected].select?.(); }
-      catch (error) {
+      try {
+        this.items[this.selected].select?.();
+      } catch (error) {
         this.hideMenu();
         this.write(String(error));
         return;

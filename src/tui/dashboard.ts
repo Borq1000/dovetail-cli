@@ -15,6 +15,7 @@ export type Entry = {
 export type BoardMember = ContextMetrics & {
   id: string;
   attempt?: string;
+  step?: number;
   boardAttempt?: string;
   retry?: { key: string; exhausted: boolean };
   parent?: string;
@@ -126,7 +127,7 @@ function time(ms: number) {
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-function wrap(text: string, columns: number, max = 6001) {
+export function wrap(text: string, columns: number, max = 6001) {
   const out: { text: string; start: number }[] = [];
   let start = 0,
     used = 0;
@@ -205,9 +206,9 @@ function problemDetails(member: BoardMember, en: boolean) {
           ? "Attempt limit reached · /board"
           : "Попытки исчерпаны · /board"
         : `/board retry ${member.retry.key} ${member.role} ` +
-          (en
-            ? "<feedback> · then /board run"
-            : "<уточнение> · затем /board run"),
+            (en
+              ? "<feedback> · then /board run"
+              : "<уточнение> · затем /board run"),
     );
   return rows;
 }
@@ -399,7 +400,7 @@ export class Dashboard {
           ? undefined
           : c.selected.seq;
     } else if (c.expanded !== undefined && key !== "home") {
-      c.move += direction * (key.startsWith("page") ? 6 : 1);
+      c.move += direction * (key.startsWith("page") ? this.page : 1);
     } else {
       c.selected =
         events[
@@ -407,7 +408,10 @@ export class Dashboard {
             ? 0
             : Math.min(
                 events.length - 1,
-                Math.max(0, idx + direction * (key.startsWith("page") ? 6 : 1)),
+                Math.max(
+                  0,
+                  idx + direction * (key.startsWith("page") ? this.page : 1),
+                ),
               )
         ];
       c.offset = 0;
@@ -521,6 +525,9 @@ export class Dashboard {
           m.state +
           " " +
           time(m.elapsedMs),
+        ...(this.panel === "card" && m.step !== undefined
+          ? [(en ? "Step " : "Шаг ") + m.step]
+          : []),
         ...(m.parent
           ? [
               (en ? "Parent " : "Родитель ") +
@@ -574,6 +581,9 @@ export class Dashboard {
             ]
           : []),
         (en ? "Window " : "Окно ") + contextLabel(m),
+        ...(this.panel === "card" && m.threshold !== undefined
+          ? [(en ? "Compact at " : "Порог сжатия ") + m.threshold + " B"]
+          : []),
         ...(m.folded
           ? [(en ? "Folded results " : "Сжато результатов ") + m.folded]
           : []),
@@ -630,10 +640,14 @@ export class Dashboard {
             entries.length +
             (pending ? " · +" + pending : ""),
         );
+        // Retain six-row feed navigation when it fits. On short screens
+        // keep one row of overlap unless only a single row is visible.
+        this.page = Math.max(1, Math.min(6, size - 2));
         if (!event) detail.push(en ? "No activity" : "Пока нет событий");
         else if (c.expanded === event.seq) {
           const reference =
             event.reference && size > 3 ? ["# " + event.reference] : [];
+          this.page = Math.max(1, Math.min(6, size - 3 - reference.length));
           detail.push(
             "− " + event.label,
             ...reference,
