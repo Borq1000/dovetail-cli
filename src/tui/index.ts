@@ -23,6 +23,7 @@ export interface Options {
   lang?: "ru" | "en";
   complete?: (query: string) => Promise<string[]>;
   steer?: (text: string) => void;
+  control?: (text: string) => boolean;
   unavailable?: (name: string) => string | undefined;
   bindings?: Record<string, string>;
   input?: NodeJS.ReadStream;
@@ -55,6 +56,7 @@ export class Terminal {
   private buffer = new BufferLine();
   private frame: string[] = [];
   private below = 0;
+  private lastColumn = 0;
   private history: string[] = [];
   private log: string[] = [];
   private saved?: BufferLine;
@@ -303,6 +305,15 @@ export class Terminal {
       for (const row of following) frame.push(fit("  " + row, columns));
     }
     // Diff from the last row, then put the cursor back on the active line.
+    const nextColumn = Math.min(columns, 1 + width(prefix) + display.cursor);
+    if (
+      frame.length === this.frame.length &&
+      this.lastColumn === nextColumn &&
+      this.below === frame.length - inputRow &&
+      frame.every((r, i) => r === this.frame[i])
+    )
+      return;
+    this.lastColumn = nextColumn;
     if (frame.length !== this.frame.length) this.erase();
     let paint = down(this.below);
     if (!this.frame.length) paint = frame.join("\r\n");
@@ -478,16 +489,23 @@ export class Terminal {
       return;
     }
     if (this.active) {
-      if (["/pause", "/stop"].includes(text.trim())) {
-        this.paused = text.trim() === "/pause";
-        this.active.abort();
-      } else if (this.options.steer && !/^\s*\/(?!\/)/.test(text))
-        this.options.steer(text);
-      else {
+      const command = text.trim().replace(/^\/goal (pause|stop)$/, "/$1");
+      try {
+        if (["/pause", "/stop"].includes(command)) {
+          this.paused = command === "/pause";
+          this.active.abort(command.slice(1));
+        } else if (this.options.steer && !/^\s*\/(?!\/)/.test(text))
+          this.options.steer(text);
+        else if (this.options.control?.(text.trim())) return;
+        else {
+          this.buffer = new BufferLine(text);
+          this.write(
+            this.tr("Занят · /log /pause /stop", "Busy · /log /pause /stop"),
+          );
+        }
+      } catch (error) {
         this.buffer = new BufferLine(text);
-        this.write(
-          this.tr("Занят · /log /pause /stop", "Busy · /log /pause /stop"),
-        );
+        this.write("Не отправлено · " + String(error));
       }
       return;
     }

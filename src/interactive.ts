@@ -1,3 +1,4 @@
+import { Team } from "./runtime/team.js";
 import { cap } from "./store/ledger.js";
 import { revision } from "./evidence.js";
 import { GoalQueue, type QueueItem } from "./queue.js";
@@ -97,15 +98,66 @@ export async function interactive(o: Options) {
     background = "",
     turn = randomUUID();
   const attached = new Set<string>(),
-    steering: string[] = [],
     routes = new Map<string, string>();
+  let team = new Team(db, s.id, show);
+  function control(line: string) {
+    const [cmd, arg] = split(line.slice(1));
+    const [who, action] = split(arg);
+    switch (cmd) {
+      case "trust":
+        if (arg !== "off") return false;
+        c.trust(false);
+        approvals.clear();
+        for (const channel of team.active.values()) channel.stop();
+        show("Доверие отозвано");
+        return true;
+      case "agents":
+      case "background":
+        show({
+          focus: team.focus,
+          agents: team.list(),
+          mail: team.inbox().map(({ text, ...x }) => x),
+        });
+        return true;
+      case "mail":
+        if (!who) show(team.inbox());
+        else {
+          writer();
+          team.send(who, action);
+        }
+        return true;
+      case "agent": {
+        const member = team.active.get(who);
+        if (action === "log") {
+          show(team.history(who));
+          return true;
+        }
+        if (!member && who !== "main" && who !== "all")
+          fail("No active agent " + who);
+        if (!action) team.focus = who;
+        else if (!member) fail("Choose an active agent");
+        else if (action === "pause") member.pause();
+        else if (action === "resume") member.resume();
+        else if (action === "stop") member.stop();
+        else fail("/agent ID [pause|resume|stop|log]");
+        show({ focus: team.focus, agents: team.list() });
+        return true;
+      }
+    }
+    return false;
+  }
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   const ui: Terminal = new Terminal({
     plain: o.plain,
     lang: c.settings.lang,
     bindings: c.settings.bindings,
     clean: (t) => c.clean(t),
-    steer: (t) => steering.push(t),
+    control,
+    steer: (t) => {
+      writer();
+      if (!team.active.size) fail("Сейчас нет активного получателя");
+      team.send(team.focus, t);
+    },
     complete: (q) =>
       canRead() ? broker.files.complete(q) : Promise.resolve([]),
     recipient: () => profile()?.baseURL || "demo",
@@ -275,7 +327,12 @@ export async function interactive(o: Options) {
     budget = nextBudget;
     approvals.clear();
     attached.clear();
-    steering.length = 0;
+    team = new Team(db, s.id, show);
+    if (team.inbox().length)
+      show({
+        unconfirmed: team.inbox().map(({ text, ...x }) => x),
+        inspect: "/mail",
+      });
     routes.clear();
     broker = new Broker(
       c,
@@ -422,6 +479,8 @@ export async function interactive(o: Options) {
       ))
     )
       return;
+    if (team.inbox().length)
+      fail("Resolve pending instructions via /mail before profile transfer");
     if (db.unknown(s.id).length) fail("Reconcile unresolved effects first");
     save?.();
     await reset(db.transfer(s.id, id, text, carry));
@@ -528,11 +587,12 @@ export async function interactive(o: Options) {
           side && type === "goal.updated" ? mode + ".updated" : type,
           data,
         ),
-      steer: () => steering.shift(),
+
       goal,
       limits,
       budget,
       context: [context().text, extra].filter(Boolean).join("\n"),
+      channel: team.start("main", s.profile, "main", text, signal),
     });
     calls = db.usage(s.id).calls;
     show({
@@ -1227,6 +1287,11 @@ export async function interactive(o: Options) {
         show(await mcp.command(arg, signal));
         break;
       }
+      case "agent":
+      case "background":
+      case "mail":
+        control(line);
+        break;
       case "agents":
       case "route":
         if (name === "route" && arg) {
@@ -1240,6 +1305,7 @@ export async function interactive(o: Options) {
         }
         show({
           roles: ["plan", "research", "build", "review"],
+          agents: team.list(),
           routes: Object.fromEntries(routes),
           background,
         });
@@ -1305,6 +1371,9 @@ export async function interactive(o: Options) {
     const { compare } = await import("./parallel/index.js");
 
     background = profiles.length + " workers";
+    team.focus = "all";
+    show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
+    let sequence = 0;
     try {
       let preview = "";
       const result = await compare({
@@ -1334,6 +1403,13 @@ export async function interactive(o: Options) {
             const steps = new Set<unknown>();
             const out = await run({
               broker: worker,
+              channel: team.start(
+                turn.slice(0, 8) + "-" + ++sequence,
+                id,
+                role,
+                text,
+                signal,
+              ),
               profile: c.profile(id),
               profileId: id,
               mode,
@@ -1413,6 +1489,7 @@ export async function interactive(o: Options) {
       record("worker.result", { result, preview, recipients, mode });
     } finally {
       background = "";
+      team.focus = "main";
     }
   }
   try {
@@ -1470,7 +1547,9 @@ export async function interactive(o: Options) {
         show(String(e));
       } finally {
         step = "idle";
-        steering.length = 0;
+        team.focus = "main";
+        if (team.inbox().length)
+          show("Есть неподтверждённые инструкции • /mail");
         output.reset();
         approvals.clear();
       }

@@ -19,6 +19,7 @@ export interface Limits {
 export type Budget = { maxCost: number; currency: string };
 export type Emit = (type: string, data: Record<string, unknown>) => void;
 export type Run = {
+  channel?: import("./runtime/team.js").Channel;
   broker: Broker;
   profile?: Profile;
   profileId: string;
@@ -59,6 +60,32 @@ export function ensureFits(
   return size;
 }
 export async function run(o: Run) {
+  const channel = o.channel;
+  try {
+    const result = await runInner(
+      channel
+        ? {
+            ...o,
+            signal: channel.signal,
+            steer: () => channel.take(),
+            emit: (type, data) => {
+              channel.event(type, data);
+              o.emit(type, data);
+            },
+          }
+        : o,
+    );
+    channel?.finish(result.status, result.answer);
+    return result;
+  } catch (error) {
+    channel?.finish(
+      channel.signal.aborted ? "cancelled" : "failed",
+      String(error),
+    );
+    throw error;
+  }
+}
+async function runInner(o: Run) {
   const { broker, profile: p, profileId, mode, signal, emit, send } = o;
   const { config } = broker;
   const { db, id } = o.ledger || broker;
@@ -132,8 +159,10 @@ export async function run(o: Run) {
       : [],
     maxOutputTokens: outputOf(p),
     async prepare(request, stepId, signal) {
+      await o.channel?.ready();
       verifyGrant();
       if (!p || !adapter) {
+        o.channel?.dispatch();
         broker.files.confirmReads(request.messages);
         return request;
       }
@@ -211,6 +240,7 @@ export async function run(o: Run) {
       signal.throwIfAborted();
       verifyGrant();
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
+      o.channel?.dispatch();
       bindCredential(config.credentialHome, p);
       const reservation = db.reserve(
         id,
@@ -228,6 +258,7 @@ export async function run(o: Run) {
       return clean;
     },
     settle(stepId, usage, timing, completed, rejected) {
+      o.channel?.settle(completed);
       const key = reservations.get(stepId);
       if (key && usage) {
         try {
@@ -256,6 +287,13 @@ export async function run(o: Run) {
       }
     },
     async execute(call, signal, waiting) {
+      await o.channel?.ready();
+      if (o.channel?.pending())
+        return {
+          ok: false,
+          content:
+            "Cancelled by newer user instruction. Read it before retrying.",
+        };
       try {
         verifyGrant();
         const handle = handlers.get(call.name);

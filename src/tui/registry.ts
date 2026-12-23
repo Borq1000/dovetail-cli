@@ -117,6 +117,19 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Manage MCP servers",
     true,
   ],
+  [
+    "agent",
+    "ID [pause|resume|stop|log]",
+    "Адресат и управление",
+    "Select and control agent",
+  ],
+  [
+    "mail",
+    "[ID message]",
+    "Доставка инструкций",
+    "Send or inspect queued instructions",
+  ],
+  ["background", "", "Активные задачи", "Active tasks"],
   ["agents", "", "Роли и исполнители", "Show roles and agents"],
   [
     "delegate",

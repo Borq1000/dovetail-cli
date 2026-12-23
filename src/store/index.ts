@@ -273,7 +273,7 @@ export class Store {
         const s = this.insert(String(row.profile), String(row.mode), id);
         this.db
           .prepare(
-            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=?",
+            "INSERT INTO events SELECT ?,seq,turnId,time,type,data FROM events WHERE session=? AND type NOT GLOB 'runtime.*'",
           )
           .run(s.id, id);
         this.db
@@ -383,7 +383,7 @@ export class Store {
         .run(this.account(id), json);
     }
     const meaningful =
-      /^(message\.|goal\.|tool\.|operation\.|task\.|user$|prompt$)/.test(
+      /^(worker\.|runtime\.|message\.|goal\.|tool\.|operation\.|task\.|user$|prompt$)/.test(
         type,
       ) ||
       (type === "context.reset" && !!JSON.parse(json)?.content);
@@ -400,6 +400,15 @@ export class Store {
     turnId: string = randomUUID(),
   ): Event {
     return this.transaction(() => this.record(id, type, data, turnId));
+  }
+  runtimeEvents(id: string): Event[] {
+    const session = this.get(id);
+    return this.db
+      .prepare(
+        "SELECT seq,turnId,time,type,data FROM events WHERE session=? AND seq>? AND type GLOB 'runtime.*' AND json_valid(data) ORDER BY seq",
+      )
+      .all(id, session.reset!)
+      .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
   }
   events(id: string, afterSeq = 0): Event[] {
     this.get(id);
