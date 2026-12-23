@@ -116,26 +116,33 @@ function verify() {
 
 // Only data is editable. No provider-supplied language runtime or shell code is executed.
 class FixtureBroker extends Broker {
+  // Keep the checker identity stable through discovery and dispatch. Even a
+  // locally owned fixture must register its tool through the broker.
+  extension = {
+    tools: [{
+      name: "check_rates",
+      description: "Run the external pricing regression test",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    }],
+    call(call, signal, guard) {
+      signal.throwIfAborted();
+      guard();
+      if (call.name !== "check_rates") throw Error("Unexpected fixture method");
+      return JSON.stringify(verify());
+    },
+  };
   tools() {
-    return [
-      ...super
-        .tools("build", false)
-        .filter((t) => ["read_file", "replace_text"].includes(t.name)),
-      {
-        name: "check_rates",
-        description: "Run the external pricing regression test",
-        parameters: {
-          type: "object",
-          properties: {},
-          additionalProperties: false,
-        },
-      },
-    ];
+    return super.tools("build", false).filter(
+      (t) => ["read_file", "replace_text", "check_rates"].includes(t.name),
+    );
   }
-  async execute(call, mode, signal, waiting) {
+  async execute(call, mode, signal, waiting, edited, stillRequested) {
     signal.throwIfAborted();
     if (call.name === "check_rates") {
-      const check = verify();
+      const check = JSON.parse(await this.extension.call(call, signal, () => {
+        if (!config.trusted || (stillRequested && !stillRequested()))
+          throw Error("Fixture authorization changed");
+      }));
       report.actions.push({ name: call.name, check });
       return { ok: check.exitCode === 0, content: check.summary, check };
     }
@@ -145,7 +152,7 @@ class FixtureBroker extends Broker {
     )
       throw Error("Only rates.json allowed");
     report.actions.push({ name: call.name });
-    return super.execute(call, mode, signal, waiting);
+    return super.execute(call, mode, signal, waiting, edited, stillRequested);
   }
 }
 try {
@@ -184,6 +191,7 @@ try {
     budget,
     send: "workspace",
     task: "Correct the member discount in rates.json. A member must pay 85 on a base price of 100. Preserve all unrelated fields. Use check_rates before and after the edit, read_file before replace_text. No shell is available.",
+    machineContract: true,
     goal: { acceptanceChecks: ["regression:check_rates", "contains:rates.json=15"] },
     limits: { maxSteps: 10, maxActions: 15, timeoutMs: 180000 },
     emit: (type, data) => db.append(session.id, type, data),

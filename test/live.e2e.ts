@@ -123,6 +123,10 @@ test("Live harness contract only • exact URL, budget, synthetic HTTP challenge
       assert.equal(report.ok, expected === 0);
       assert.equal(resolve(report.folder, ".."), resolve(dir));
       if (expected === 0) {
+        assert.deepEqual(report.actions.map((a: {name:string}) => a.name),
+          ["check_rates","read_file","replace_text","check_rates"]);
+        assert.deepEqual(report.actions[0].check,report.before);
+        assert.deepEqual(report.actions[3].check,report.after);
         assert.equal(report.before.exitCode, 1);
         assert.equal(report.after.exitCode, 0);
         assert.equal(report.usage.pending, 0);

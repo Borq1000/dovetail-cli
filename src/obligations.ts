@@ -133,7 +133,11 @@ export function criteria(goal: Contract, machineContract = false): Criterion[] {
   }
   if (
     subjective &&
-    !list.some((c) => c.kind === "human" || c.kind === "review")
+    !list.some(
+      (c) =>
+        (c.kind === "human" || c.kind === "review") &&
+        c.expected === goal.objective,
+    )
   )
     list.push({ kind: "human", expected: goal.objective });
   for (const text of goal.constraints)

@@ -760,7 +760,10 @@ for (const mode of ["plan", "review", "ask"] as const) {
       const pending = await attempt();
       assert.equal(pending.status, "awaiting_confirmation");
       assert.notEqual(pending.code, 0);
-      assert.deepEqual(pending.goal.verification?.pending, ["human: sign off"]);
+      assert.deepEqual(pending.goal.verification?.pending, [
+        "human: sign off",
+        "human: Check the interface",
+      ]);
     },
   );
 }
