@@ -171,9 +171,6 @@ async function runInner(o: Run) {
   o.channel?.event("ui.model", {
     model: p?.model ?? "demo",
     window: p ? windowOf(p) : undefined,
-    threshold: p
-      ? Math.floor((windowOf(p) - outputOf(p) - 512) * 0.8)
-      : undefined,
   });
   const available =
     p && capabilities(p).tools === "no"
@@ -287,7 +284,7 @@ async function runInner(o: Run) {
         ]
       : [],
     maxOutputTokens: outputOf(p),
-    async prepare(request, stepId, signal) {
+    async prepare(request, stepId, signal, turn) {
       await o.channel?.ready(signal);
       verifyGrant();
       if (!p || !adapter) {
@@ -396,7 +393,16 @@ async function runInner(o: Run) {
         verifyInput(clean);
       },observeHttp(db,id,"generation",p.model,reservation));
       try {
-        emit("request.reserved", { recipient, stepId, size });
+        // The adapter's reservation includes protocol overhead and a safety
+        // margin. Folding compares the internal request against a byte target.
+        emit("request.reserved", {
+          recipient,
+          stepId,
+          size,
+          turnBytes: turn?.after,
+          threshold: turn?.target,
+          folded: turn?.folded,
+        });
         broker.files.confirmReads(clean.messages);
         o.channel?.dispatch();
       } catch (error) {

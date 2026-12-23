@@ -10,12 +10,17 @@ export const revisedObservation = {
 // Keep indices stable for the egress approval cursor. Never alter native
 // continuation packets or split a call from its result. Only the transmitted
 // copy is reduced. The original observation stays available in session history.
-export function compactTurn(request: ModelRequest, limit: number) {
+export function compactTurn(
+  request: ModelRequest,
+  limit: number,
+  beforeFold?: (bytes: number) => void,
+) {
   const before = Buffer.byteLength(JSON.stringify(request));
   const target = Math.floor(limit * 0.8);
   let after = before,
     folded = 0;
-  if (before <= target) return;
+  if (before <= target) return { before, after, folded, target };
+  beforeFold?.(before);
   const messages = request.messages;
   const calls = new Map(
     messages.flatMap((m) => m.calls ?? []).map((c) => [c.id, c]),

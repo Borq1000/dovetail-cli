@@ -1,8 +1,12 @@
 import width from "string-width";
 import { fit, line, sanitize } from "./input.js";
+import {
+  requestContext,
+  type ContextMetrics,
+} from "../runtime/context-metrics.js";
 
 export type Entry = { seq: number; label: string; body: string; kind: string };
-export type BoardMember = {
+export type BoardMember = ContextMetrics & {
   id: string;
   attempt?: string;
   parent?: string;
@@ -22,7 +26,6 @@ export type BoardMember = {
   problem?: string;
   summary?: string;
   input?: number;
-  lastPromptInput?: number | null;
   cached?: number | null;
   cacheWrite?: number | null;
   reasoning?: number | null;
@@ -30,9 +33,6 @@ export type BoardMember = {
   costMicros?: number;
   currency?: string;
   unknownUsage?: boolean;
-  size?: number;
-  window?: number;
-  threshold?: number;
   events: Entry[];
 };
 export type Board = {
@@ -148,18 +148,27 @@ export function usageLabel(
       : "≈" + (m.costMicros / 1000000).toFixed(6) + " " + (m.currency ?? "");
   return tokens + " · " + cost + (m.unknownUsage ? " + ?" : "");
 }
-export function contextLabel(
-  m: Pick<BoardMember, "size" | "window" | "threshold">,
-) {
+export function contextLabel(m: ContextMetrics, short = false) {
   if (m.size === undefined) return "?";
-  const used = m.size + " B";
-  if (!m.window) return used;
+  const c = requestContext(m);
+  if (!c) return m.size + " B";
+  const estimate = m.lastPromptInput == null ? "~" : "";
+  const percent = estimate + c.usedPercent + "%";
+  const left =
+    c.compactInBytes === undefined
+      ? "?"
+      : (c.compactEstimated ? "~" : "") + c.compactInBytes;
+  if (short) return percent + " " + left + "B→C";
   return (
-    used +
-    " (~max) / " +
-    m.window +
+    percent +
+    " · " +
+    estimate +
+    c.usedTokens +
+    " / " +
+    c.windowTokens +
     " tok · " +
-    (m.threshold ? Math.max(0, m.threshold - m.size) + " B → compact" : "?")
+    left +
+    " B → compact"
   );
 }
 export class Dashboard {
@@ -465,7 +474,10 @@ export class Dashboard {
                 (en ? "% left before output" : "% до ответа"),
             ]
           : []),
-        (en ? "Input bound " : "Предел ввода ") + contextLabel(m),
+        (en ? "Window " : "Окно ") + contextLabel(m),
+        ...(m.folded
+          ? [(en ? "Folded results " : "Сжато результатов ") + m.folded]
+          : []),
         ...(m.summary ? [m.summary] : []),
       ];
       const count = wide

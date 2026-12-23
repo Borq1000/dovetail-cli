@@ -77,6 +77,7 @@ export interface AgentOptions {
     request: ModelRequest,
     stepId: string,
     signal: AbortSignal,
+    turn?: ReturnType<typeof compactTurn>,
   ): Promise<ModelRequest>;
   settle?(
     stepId: string,
@@ -498,14 +499,12 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         ...(requestedEvidence ? { toolChoice: "required" as const } : {}),
       };
       change("planning", stepId);
+      let stats;
       if (o.maxInputBytes) {
-        if (o.onCompact) {
-          const bytes = Buffer.byteLength(JSON.stringify(raw));
-          if (bytes > Math.floor(o.maxInputBytes * 0.8))
-            o.onCompact("PreCompact", bytes);
-        }
-        const stats = compactTurn(raw, o.maxInputBytes);
-        if (stats) {
+        stats = compactTurn(raw, o.maxInputBytes, (bytes) =>
+          o.onCompact?.("PreCompact", bytes),
+        );
+        if (stats.before > stats.target) {
           // Don't implicitly restore folded data after egress consent.
           for (let i = 0; i < messages.length; i++)
             if (messages[i].role === "tool") messages[i] = raw.messages[i + 1];
@@ -513,7 +512,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           if (stats.folded) o.onCompact?.("PostCompact", stats.after);
         }
       }
-      const request = o.prepare ? await o.prepare(raw, stepId, signal) : raw;
+      const request = o.prepare
+        ? await o.prepare(raw, stepId, signal, stats)
+        : raw;
       const clock = new RequestClock(request);
       let usage: Usage | undefined,
         native: Message["native"];

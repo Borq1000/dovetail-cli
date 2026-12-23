@@ -118,6 +118,7 @@ export function statusFields(value: unknown): Widget[] | undefined {
 export function statusLine(state: Status, columns: number, order?: Widget[]) {
   const { model, mode, step, warning, isolation, context, usage, background } =
     state;
+  const percent = context?.match(/^~?\d+%/)?.[0];
   const fields = (
     order
       ? [warning, ...order.map((k) => state[k])]
@@ -126,14 +127,29 @@ export function statusLine(state: Status, columns: number, order?: Widget[]) {
           mode,
           step,
           warning,
-          ...(columns >= 70 ? [isolation, context, usage, background] : []),
+          ...(columns >= 70
+            ? [isolation, context, usage, background]
+            : columns >= 40
+              ? [percent]
+              : []),
         ]
   ).filter((x): x is string => !!x);
   let remaining = columns - (fields.length - 1) * 3;
+  // Keep the byte count and unit together. At small widths show just the
+  // percentage rather than a prefix of a potentially much larger number.
+  const index = context && percent ? fields.indexOf(context) : -1;
+  const label =
+    context && index >= 0 && width(context) + 5 * (fields.length - 1) <= remaining
+      ? context
+      : (percent ?? "");
+  const reserved = width(label);
   const parts: string[] = [];
   for (const [i, x] of fields.entries()) {
-    const budget = Math.floor(remaining / (fields.length - i));
-    const part = fit(x, budget);
+    const budget =
+      i < index
+        ? Math.floor((remaining - reserved) / (fields.length - i - 1))
+        : Math.floor(remaining / (fields.length - i));
+    const part = i === index ? label : fit(x, budget);
     parts.push(part);
     remaining -= width(part);
   }

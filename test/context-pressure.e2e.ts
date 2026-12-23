@@ -171,7 +171,10 @@ test("F200 G10 CLI folds six times in one turn, requires a fresh read and isolat
       provider: "custom",
       protocol: "chat-completions",
       baseURL: "http://127.0.0.1:" + address.port,
-      capabilities: { tools: "yes", streaming: "no", contextTokens: 52000 },
+      capabilities: {
+        tools: "yes", streaming: "no",
+        contextTokens: model === "writer" ? 52000 : 72000,
+      },
     });
   const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
   const env = { ...process.env, DOVETAIL_HOME: home };
@@ -289,16 +292,46 @@ test("F200 G10 CLI folds six times in one turn, requires a fresh read and isolat
     Object.defineProperty(process.stdin,"isTTY",{value:true});
     Object.defineProperty(process.stdout,"isTTY",{value:true});
     let answers=[];
-    Terminal.prototype.write=()=>{};
+    let report;
+    Terminal.prototype.write=(text)=>{
+      if (text.startsWith("{") && text.includes('"lastRequest"'))
+        report=JSON.parse(text).lastRequest;
+    };
     Terminal.prototype.ask=async function(label){
       assert(answers.length,"Unexpected prompt "+label);
       return answers.shift();
     };
     Terminal.prototype.run=async function(dispatch){
+      const current=()=>this.options.dashboard().members.find(m=>m.id==="main");
+      const check=async()=>{
+        const m=current();
+        const window=m.model==="writer"?52000:72000;
+        const target=Math.floor((window-4096-512)*.8);
+        assert.equal(m.window,window);
+        assert.equal(m.threshold,target);
+        assert.equal(m.lastPromptInput,120);
+        assert.equal(m.lastPromptOutput,20);
+        assert.equal(this.options.status().context,"1% "+(target-m.turnBytes)+"B→C");
+        report=undefined;
+        await dispatch("/context",new AbortController().signal);
+        assert.equal(report.agent,"main");
+        assert.equal(report.windowTokens,window);
+        assert.equal(report.inputTokens,120);
+        assert.equal(report.outputTokens,20);
+        assert.equal(report.usedTokens,140);
+        assert.equal(report.compactInBytes,target-m.turnBytes);
+        assert.equal(report.compactEstimated,false);
+      };
+      if (!process.env.DT_INPUT.includes('"/compact"')) await check();
       for (const [command,...input] of JSON.parse(process.env.DT_INPUT)){
         answers=input;
         await dispatch(command,new AbortController().signal);
         assert.equal(answers.length,0,command);
+        if (command.startsWith("/ask ")) await check();
+        if (command.startsWith("/model ")) {
+          assert.equal(current(),undefined);
+          assert.doesNotMatch(this.options.status().context,/%/);
+        }
       }
     };
   `,

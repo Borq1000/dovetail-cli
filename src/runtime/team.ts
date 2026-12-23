@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { assertPrompt, fireHook } from "../extensions/hooks.js";
 import type { Store } from "../store/index.js";
 import type { Job } from "./board.js";
+import type { ContextMetrics } from "./context-metrics.js";
 
 type Receipt = "queued" | "delivered" | "dispatched" | "accepted" | "cancelled";
 type TaskSource = "user" | "coordinator";
@@ -16,12 +17,11 @@ type Envelope = {
   text: string;
   state: Receipt;
 };
-type Member = {
+type Member = ContextMetrics & {
   historyScope?: string;
   parent?: string;
   model?: string;
   input?: number;
-  lastPromptInput?: number | null;
   cached?: number | null;
   cacheWrite?: number | null;
   reasoning?: number | null;
@@ -29,8 +29,6 @@ type Member = {
   unknownUsage?: boolean;
   costMicros?: number;
   currency?: string;
-  window?: number;
-  threshold?: number;
   id: string;
   profile: string;
   role: string;
@@ -41,7 +39,6 @@ type Member = {
   pausedMs?: number;
   state: string;
   tool?: string;
-  size?: number;
   requests: number;
   ended?: number;
   summary?: string;
@@ -62,6 +59,10 @@ function verificationProblem(state: string, reason: string) {
 
 export class Team {
   onFinish?: (id: string, state: string) => void;
+  onMetrics?: () => void;
+  focused(): Readonly<Member> | undefined {
+    return this.members.get(this.focus);
+  }
   private seq = 0;
   private decisions = new Map<string, { agent: string; action: string }>();
   // This group only exists while a real user decision is outstanding.
@@ -212,8 +213,11 @@ export class Team {
       model,
       window,
       threshold,
+      turnBytes,
+      folded,
       input,
       lastPromptInput,
+      lastPromptOutput,
       cached,
       cacheWrite,
       reasoning,
@@ -234,8 +238,11 @@ export class Team {
           model,
           window,
           threshold,
+          turnBytes,
+          folded,
           input,
           lastPromptInput,
+          lastPromptOutput,
           cached,
           cacheWrite,
           reasoning,
@@ -247,6 +254,7 @@ export class Team {
       },
       attempt,
     );
+    this.onMetrics?.();
   }
   checkRecipient(id: string, profile: string, role: string, policy?: string) {
     const pending = this.inbox(id);
@@ -511,6 +519,7 @@ export class Team {
       return;
     if (type === "ui.usage") {
       member.lastPromptInput = Number(data.input);
+      member.lastPromptOutput = Number(data.output);
       for (const key of ["cached", "cacheWrite", "reasoning"] as const) {
         const reported = data[key];
         const prior = member[key];
@@ -531,7 +540,7 @@ export class Team {
     if (type === "usage.unknown") {
       member.unknownUsage = true;
       member.cached = member.cacheWrite = member.reasoning = null;
-      member.lastPromptInput = null;
+      member.lastPromptInput = member.lastPromptOutput = null;
       this.metrics(member);
     }
     if (type === "ui.model") {
@@ -577,7 +586,11 @@ export class Team {
     if (type === "request.reserved") {
       member.requests++;
       member.size = Number(data.size);
-      member.lastPromptInput = null;
+      member.turnBytes =
+        typeof data.turnBytes === "number" ? data.turnBytes : undefined;
+      if (typeof data.threshold === "number") member.threshold = data.threshold;
+      member.folded = typeof data.folded === "number" ? data.folded : undefined;
+      member.lastPromptInput = member.lastPromptOutput = null;
       this.metrics(member);
     }
     if (

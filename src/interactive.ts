@@ -28,6 +28,7 @@ import {
 } from "./runtime/hierarchy.js";
 import { statusFields, widgets, type Widget } from "./tui/menu.js";
 import { contextLabel, usageLabel } from "./tui/dashboard.js";
+import { requestContext } from "./runtime/context-metrics.js";
 import { type Theme } from "./tui/index.js";
 import { Team } from "./runtime/team.js";
 import type { WorkerApproval } from "./runtime/worker-mcp.js";
@@ -597,13 +598,17 @@ export async function interactive(o: Options) {
         ? "/trust on"
         : undefined,
     status: () => {
-      const current = team.active.get(team.focus)?.member;
+      const focused = team.focused();
+      const current =
+        focused && focused.id !== "main" && !canRead() ? undefined : focused;
       return {
         model: current?.model ?? s.profile,
         mode: s.mode,
         step,
         isolation,
-        context: current?.size ? contextLabel(current) : size + " B",
+        context: current?.size !== undefined
+          ? contextLabel(current, true)
+          : size + " B",
         usage:
           current?.input !== undefined ? usageLabel(current) : calls + " calls",
         background: runningGoal?.detached
@@ -617,6 +622,7 @@ export async function interactive(o: Options) {
     if (canRead()) ui.notify(id, state);
   }
   team.onFinish = onFinish;
+  team.onMetrics = () => ui.refresh();
   function show(x: unknown) {
     ui.write(c.clean(fmt(x) ?? ""));
   }
@@ -892,6 +898,7 @@ export async function interactive(o: Options) {
     teamDepth = 1;
     roster = "";
     team.onFinish = onFinish;
+    team.onMetrics = () => ui.refresh();
     if (team.inbox().length)
       show({
         unconfirmed: team.inbox().map(({ text, ...x }) => x),
@@ -1044,9 +1051,9 @@ export async function interactive(o: Options) {
       capacity: {
         historyBudget: available,
         remainingInput: Math.max(0, available - estimate(history)),
-        compactIn: Math.max(0, Math.floor(available * 0.8) - estimate(history)),
+        compactIn: Math.max(0, Math.ceil(available * 0.8) - estimate(history)),
         overflow: estimate(history) > available,
-        unit: "approximate tokens (conservative UTF-8 bytes)",
+        unit: "UTF-8 bytes (conservative token estimate)",
       },
       bytes: {
         history: estimate(history),
@@ -1904,11 +1911,14 @@ export async function interactive(o: Options) {
         const { bytes, capacity, pinned } = context(
           db.currentGoal(id)?.queueId,
         );
+        const member = team.focused();
+        const last = member && requestContext(member);
         show({
           attachments: [...attached],
           pinned: pinned?.refs ?? [],
           bytes,
           capacity,
+          lastRequest: last && { agent: member?.id, model: member?.model, ...last },
           window: windowOf(profile()),
           estimate: "UTF-8 upper estimate before protocol overhead",
         });
