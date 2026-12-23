@@ -5,8 +5,28 @@ import { writeFileSync } from "node:fs";
 import { extname, isAbsolute, join } from "node:path";
 import { readChecked, safePath, sensitive } from "../security/path.js";
 import { workspaceIdentity } from "../security/workspace.js";
+import { BrowserDiagnostics } from "./browser-diagnostics.js";
 
-export function browserTools(prefix: string): Tool[] {
+const permissions = ["input", "click", "scripts", "capture", "export"] as const;
+export type BrowserPermission = (typeof permissions)[number];
+export function browserPermissions(
+  value: readonly BrowserPermission[] = permissions,
+) {
+  if (
+    !Array.isArray(value) ||
+    value.some((p) => !permissions.includes(p)) ||
+    value.length !== new Set(value).size ||
+    (value.includes("export") && !value.includes("capture"))
+  )
+    throw Error("Invalid browser permissions");
+  return new Set<BrowserPermission>(value);
+}
+
+export function browserTools(
+  prefix: string,
+  permissions?: BrowserPermission[],
+): Tool[] {
+  const allowed = browserPermissions(permissions);
   const viewport = {
     width: { type: "integer", minimum: 240, maximum: 2560 },
     height: { type: "integer", minimum: 240, maximum: 1600 },
@@ -22,21 +42,29 @@ export function browserTools(prefix: string): Tool[] {
     properties: { op: { type: "string", enum: names }, ...extras },
     required: ["op", ...Object.keys(extras)],
   });
-  const action = {
+  const action = (roles: string[], input: boolean) => ({
     type: "object",
     additionalProperties: false,
     properties: {
-      role: { type: "string", enum: ["textbox", "button", "checkbox"] },
+      role: { type: "string", enum: roles },
       index: { type: "integer", minimum: 0, maximum: 100 },
-      text: { type: "string", maxLength: 200 },
+      ...(input ? { text: { type: "string", maxLength: 200 } } : {}),
     },
-    required: ["role", "index"],
-  };
+    required: input ? ["role", "index", "text"] : ["role", "index"],
+  });
   return [
     {
       name: prefix + "inspect",
       description:
-        "Open a fresh, unauthenticated Chromium context on the approved local app, measure viewport, overflow, network and error counts. Optional ordered actions use zero-based role indexes. Fill a textbox with synthetic text only. Use op=open or navigate with an app path, op=reload, op=select or close with tab index 0..3. Tabs are discarded after inspection. Only the selected tab is measured. Screenshots remain local.",
+        "Open the approved local app in a fresh Chromium context. Measure viewport and overflow on the selected tab. Report bounded network and error events across tabs (step 0 = initial load, then 1-based action index). Use op=open or navigate with an app path, op=reload, op=select or close with tab index 0..3. Tabs are discarded after inspection." +
+        (allowed.has("scripts")
+          ? " Page scripts enabled."
+          : " Page scripts disabled.") +
+        (allowed.has("input")
+          ? " Fill a zero-based textbox with synthetic text only."
+          : "") +
+        (allowed.has("click") ? " Click by zero-based role index." : "") +
+        (allowed.has("capture") ? " Screenshots remain local." : ""),
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -48,7 +76,10 @@ export function browserTools(prefix: string): Tool[] {
             maxItems: 10,
             items: {
               anyOf: [
-                action,
+                ...(allowed.has("input") ? [action(["textbox"], true)] : []),
+                ...(allowed.has("click")
+                  ? [action(["button", "checkbox"], false)]
+                  : []),
                 op(["open", "navigate"], { path }),
                 op(["reload"]),
                 op(["select", "close"], {
@@ -57,7 +88,9 @@ export function browserTools(prefix: string): Tool[] {
               ],
             },
           },
-          screenshot: { type: "boolean" },
+          ...(allowed.has("capture")
+            ? { screenshot: { type: "boolean" } }
+            : {}),
         },
         required: ["width", "height"],
       },
@@ -146,13 +179,6 @@ function snapshot(
   }
   return files;
 }
-type Counts = {
-  requests: number;
-  failed: number;
-  blocked: number;
-  consoleErrors: number;
-  pageErrors: number;
-};
 type Inspect = {
   width: number;
   height: number;
@@ -173,7 +199,11 @@ type Inspect = {
 const slots = [0, 1, 2, 3];
 // Reject impossible actions before even the first GET. A local app can have
 // side effects on navigation, so late rejection of a malformed plan is unsafe.
-function validatePlan(data: Inspect, source: BrowserSource) {
+function validatePlan(
+  data: Inspect,
+  source: BrowserSource,
+  allowed: ReadonlySet<BrowserPermission>,
+) {
   const tabs = new Set([0]);
   const pathAllowed = (path: string) =>
     validPath(path) &&
@@ -182,8 +212,11 @@ function validatePlan(data: Inspect, source: BrowserSource) {
   const invalid = () =>
     new BrowserFailure("Invalid browser action sequence or app path");
   if (!pathAllowed(data.path ?? "/")) throw invalid();
+  if (data.screenshot && !allowed.has("capture")) throw invalid();
   for (const a of data.actions ?? []) {
     if ("role" in a) {
+      if (!allowed.has(a.role === "textbox" ? "input" : "click"))
+        throw invalid();
       if ((a.role === "textbox") !== (a.text !== undefined)) throw invalid();
     } else if ("path" in a) {
       if (!pathAllowed(a.path)) throw invalid();
@@ -219,39 +252,53 @@ async function installRelay(
   context: BrowserContext,
   origin: Source,
   pages: Map<number, Page>,
-  counts: Counts,
+  diagnostics: BrowserDiagnostics,
   guard: () => void,
   signal: AbortSignal,
 ) {
   let bytes = 0;
   await context.routeWebSocket("**/*", (ws) => {
-    counts.blocked++;
-    void ws.close();
+    diagnostics.record(undefined, {
+      kind: "blocked",
+      resource: "websocket",
+      reason: "policy",
+    });
+    void ws.close().catch(() => {});
   });
   await context.route("**/*", async (route) => {
+    const request = route.request();
+    const resource = request.resourceType();
+    let position;
+    let failure:
+      "network" | "policy" | "redirect" | "limit" | "missing" | "delivery" =
+      "policy";
     try {
       guard();
-      const request = route.request(),
-        url = new URL(request.url());
+      const owner = request.frame().page();
+      position = diagnostics.position(owner);
+      const url = new URL(request.url());
       if (
-        ![...pages.values()].includes(request.frame().page()) ||
+        ![...pages.values()].includes(owner) ||
         url.origin !== "https://dovetail.invalid" ||
         url.username ||
         url.password ||
         request.method() !== "GET" ||
         url.search ||
         !validPath(url.pathname) ||
-        ++counts.requests > 150 ||
         request.url().length > 1024
       )
         throw Error();
+      failure = "limit";
+      if (diagnostics.requests >= 150) throw Error();
+      diagnostics.requests++;
       const path = url.pathname === "/" ? "/index.html" : url.pathname;
+      failure = typeof origin === "string" ? "network" : "missing";
       const res =
         typeof origin === "string"
           ? await fetch(origin + url.pathname, {
               signal,
               headers: { accept: "*/*" },
-              redirect: "error",
+              redirect: "manual",
             })
           : origin.has(path)
             ? new Response(new Uint8Array(origin.get(path)!), {
@@ -259,17 +306,25 @@ async function installRelay(
               })
             : undefined;
       if (!res) throw Error();
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        failure = "redirect";
+        await res.body?.cancel();
+        throw Error();
+      }
       const mime =
         res.headers.get("content-type") || "application/octet-stream";
-      if (!res.ok) counts.failed++;
       const chunks: Buffer[] = [];
       if (res.body)
         for await (const chunk of res.body) {
           guard();
-          if ((bytes += chunk.length) > 12 * 1024 * 1024) throw Error();
+          if ((bytes += chunk.length) > quota) {
+            failure = "limit";
+            throw Error();
+          }
           chunks.push(Buffer.from(chunk));
         }
       guard();
+      failure = "delivery";
       await route.fulfill({
         status: res.status,
         body: Buffer.concat(chunks),
@@ -282,8 +337,18 @@ async function installRelay(
           "X-DNS-Prefetch-Control": "off",
         },
       });
+      diagnostics.record(position, {
+        kind: "http",
+        resource,
+        status: res.status,
+      });
     } catch {
-      counts.blocked++;
+      diagnostics.record(
+        position,
+        failure === "network"
+          ? { kind: "network", resource }
+          : { kind: "blocked", resource, reason: failure },
+      );
       await route.abort().catch(() => {});
     }
   });
@@ -361,6 +426,7 @@ function screenshotHome(home: string) {
 }
 
 export class BrowserProbe {
+  private readonly permissions: ReadonlySet<BrowserPermission>;
   private image?: { id: string; name: string; data: Buffer };
   private readonly homeIdentity?: string;
   private stop = new AbortController();
@@ -369,7 +435,9 @@ export class BrowserProbe {
     private guard: () => void,
     private root?: string,
     home?: string,
+    permissions?: BrowserPermission[],
   ) {
+    this.permissions = browserPermissions(permissions);
     this.origin = structuredClone(browserSource(origin));
     if (home !== undefined) this.homeIdentity = screenshotHome(home);
   }
@@ -379,6 +447,8 @@ export class BrowserProbe {
   }
   private currentImage(id: string) {
     this.guard();
+    if (!this.permissions.has("export"))
+      throw new BrowserFailure("Screenshot export disabled");
     if (!this.image || this.image.id !== id)
       throw Error("No current screenshot");
     return this.image;
@@ -418,8 +488,9 @@ export class BrowserProbe {
     const check = () => {
       if (deadline.aborted && signal.reason === deadline.reason) {
         throw new BrowserFailure(
-          "Local browser inspection timed out during " + phase +
-          ". Check local app state before retrying.",
+          "Local browser inspection timed out during " +
+            phase +
+            ". Check local app state before retrying.",
         );
       }
       signal.throwIfAborted();
@@ -427,7 +498,7 @@ export class BrowserProbe {
       this.guard();
     };
     const path = data.path ?? "/";
-    validatePlan(data, this.origin);
+    validatePlan(data, this.origin, this.permissions);
     check();
     this.image = undefined;
     const source = snapshot(this.origin, this.root, check);
@@ -437,34 +508,18 @@ export class BrowserProbe {
     signal.addEventListener("abort", stop, { once: true });
     try {
       check();
-      const counts: Counts = {
-        requests: 0,
-        failed: 0,
-        blocked: 0,
-        consoleErrors: 0,
-        pageErrors: 0,
-      };
+      const diagnostics = new BrowserDiagnostics();
       const context = await browser.newContext({
         viewport: { width: data.width, height: data.height },
         acceptDownloads: false,
+        javaScriptEnabled: this.permissions.has("scripts"),
         serviceWorkers: "block",
         permissions: [],
       });
       context.setDefaultTimeout(10000);
       const pages = new Map<number, Page>();
-      await installRelay(context, source, pages, counts, check, signal);
-      function watch(page: Page) {
-        page.on("popup", (p) => {
-          counts.blocked++;
-          void p.close().catch(() => {});
-        });
-        page.on("console", (m) => {
-          if (m.type() === "error") counts.consoleErrors++;
-        });
-        page.on("pageerror", () => {
-          counts.pageErrors++;
-        });
-      }
+      await installRelay(context, source, pages, diagnostics, check, signal);
+      let step = 0;
       const navigate = async (page: Page, path: string) => {
         check();
         if (!validPath(path)) throw Error("Invalid app path");
@@ -475,7 +530,7 @@ export class BrowserProbe {
         const slot = slots.find((k) => !pages.has(k));
         if (slot === undefined) throw Error("Too many tabs");
         const page = await context.newPage();
-        watch(page);
+        diagnostics.watch(page, slot, step);
         pages.set(slot, page);
         await navigate(page, path);
         return page;
@@ -485,6 +540,9 @@ export class BrowserProbe {
       phase = "interaction";
       for (const action of data.actions ?? []) {
         check();
+        step++;
+        if (!("op" in action) || ["navigate", "reload"].includes(action.op))
+          diagnostics.action(page, step);
         if ("role" in action) {
           if ((action.role === "textbox") !== (action.text !== undefined))
             throw Error();
@@ -550,7 +608,7 @@ export class BrowserProbe {
         width,
         height,
         overflow,
-        ...counts,
+        ...diagnostics.report(),
         roles,
         tabs: [...pages].map(([index, p]) => ({ index, selected: p === page })),
         actions: data.actions?.length ?? 0,
@@ -568,7 +626,11 @@ export class BrowserProbe {
         await browser.close();
       } catch {
         this.image = undefined;
-        throw new BrowserFailure("Local browser shutdown failed after " + phase + ". Check the isolated browser before retrying.");
+        throw new BrowserFailure(
+          "Local browser shutdown failed after " +
+            phase +
+            ". Check the isolated browser before retrying.",
+        );
       }
     }
   }

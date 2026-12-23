@@ -11,6 +11,8 @@ import { redact } from "../security/path.js";
 import {
   BrowserFailure,
   BrowserProbe,
+  browserPermissions,
+  type BrowserPermission,
   browserTools,
   browserSource,
   type BrowserSource,
@@ -37,7 +39,10 @@ import type { Tool } from "../core/index.js";
 type Endpoint =
   | { command: string; args?: string[]; env?: string[] }
   | { url: string; oauth?: OAuth; bearerEnv?: string; protocol?: "2026-07-28" };
-type Server = (Endpoint | { browser: BrowserSource }) & {
+type Server = (Endpoint | {
+  browser: BrowserSource;
+  browserPermissions?: BrowserPermission[];
+}) & {
   revision?: string;
   disabled?: boolean;
   allowTools?: string[];
@@ -150,8 +155,9 @@ function validate(s: Server) {
           )),
     );
   if ("browser" in s) {
-    assert(allowed(s, [...keys, "browser"]));
+    assert(allowed(s, [...keys, "browser", "browserPermissions"]));
     browserSource(s.browser);
+    browserPermissions(s.browserPermissions);
     return;
   }
   if ("url" in s) {
@@ -697,6 +703,7 @@ export class Mcp implements Extension {
         JSON.stringify(this.load(true)[id]) === source &&
         "browser" in server &&
         typeof server.browser === "string" &&
+        server.browserPermissions === undefined &&
         (!server.allowTools || server.allowTools.includes("measure")),
       "Test profile requires a directly trusted project browser and permission to measure",
     );
@@ -1164,8 +1171,13 @@ export class Mcp implements Extension {
                 ? " Local Chromium, fresh profile. Synthetic GET relay only. Not an OS network sandbox."
                 : " Local Chromium, fresh profile. Read listed static files from " +
                   this.scope.project +
-                  " on each inspection. Page scripts run in the browser. No dev-server process."
+                  " on each inspection. No dev-server process."
               : " External network destination") +
+          ("browser" in server
+            ? " Read and navigate. Additional browser permissions " +
+              ([...browserPermissions(server.browserPermissions)].join(", ") ||
+                "none")
+            : "") +
           "\n" +
           clean(JSON.stringify({ ...server, revision: undefined }), secrets),
       ),
@@ -1175,9 +1187,10 @@ export class Mcp implements Extension {
     checkDestination(credentialHome, server, true);
     bound = true;
     if ("browser" in server) {
-      const tools = browserTools("mcp_" + id + "__").filter(
-        (t) => !server.allowTools || server.allowTools.includes("inspect"),
-      );
+      const tools = browserTools(
+        "mcp_" + id + "__",
+        server.browserPermissions,
+      ).filter((t) => !server.allowTools || server.allowTools.includes("inspect"));
       assert(
         await this.approve(
           "Expose local measurement tools to model " + JSON.stringify(tools),
@@ -1195,6 +1208,7 @@ export class Mcp implements Extension {
           },
           this.scope.project,
           this.home,
+          server.browserPermissions,
         ),
         tools,
         source,

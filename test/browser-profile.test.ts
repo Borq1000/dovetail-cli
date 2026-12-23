@@ -167,7 +167,17 @@ test("F132 only a direct trusted project and explicit one-shot consent can start
   await f.cmd(
     '--project add limited {"browser":"http://127.0.0.1:8123","allowTools":["inspect"]}',
   );
-  for (const id of ["global", "files", "limited", "page --cdp", "page /home"]) {
+  await f.cmd(
+    '--project add reading {"browser":"http://127.0.0.1:8123","browserPermissions":[]}',
+  );
+  for (const id of [
+    "global",
+    "files",
+    "limited",
+    "reading",
+    "page --cdp",
+    "page /home",
+  ]) {
     await assert.rejects(f.cmd("profile " + id));
   }
   for (const scope of [

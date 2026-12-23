@@ -372,7 +372,12 @@ test(
       ],
     });
     const r = JSON.parse(text);
-    assert.doesNotMatch(text, /PRIVATE|popup|second|dovetail.invalid/);
+    assert.doesNotMatch(text, /PRIVATE|popup\.html|second|dovetail.invalid/);
+    assert.ok(
+      r.events.some(
+        (event: { resource?: string }) => event.resource === "popup",
+      ),
+    );
     assert.equal(r.roles.checkboxes, 1);
     assert.equal(r.roles.buttons, 0);
     assert.equal(r.blocked > 0, true);
@@ -438,7 +443,7 @@ test(
     await f.cmd("connect page");
     const text = await f.inspect();
     const r = JSON.parse(text);
-    assert.doesNotMatch(text, /DO_NOT_RELEASE|redirect|query|https?:|\.env/);
+    assert.doesNotMatch(text, /DO_NOT_RELEASE|\/redirect|query|https?:|\.env/);
     assert.equal(external, 0);
     assert.deepEqual(received.map((x) => x.path).sort(), [
       "/",
