@@ -1027,6 +1027,19 @@ export class Store {
     if (view) updateSummary(summary, view);
     return summary;
   }
+  goalPriority(id: string, goalId: string): number | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT json_extract(data,'$.priority') AS priority FROM events
+         WHERE session=? AND seq>? AND type='task.queue' AND json_extract(data,'$.id')=?
+         ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(id, this.get(id).reset!, goalId);
+    const priority = row?.priority;
+    return typeof priority === "number" && Number.isSafeInteger(priority)
+      ? priority
+      : undefined;
+  }
   private readonly views = new Map<string, EvidenceView>();
   currentGoal(id: string, queueId?: string): Goal | undefined {
     const row = this.db

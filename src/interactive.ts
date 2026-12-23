@@ -195,6 +195,14 @@ export async function interactive(o: Options) {
   const openBoard = () =>
     new Board(db, s.id, (jobs, seq) => team.observeBoard(jobs, seq));
   let board = openBoard();
+  function showBoard() {
+    const jobs = board.list();
+    const goalId = jobs[0]?.goalId;
+    // Priority belongs to the queue. Read it at display time so a priority
+    // edit never changes a live board lease or leaves a stale copy on retry.
+    const goalPriority = goalId ? db.goalPriority(s.id, goalId) : undefined;
+    show(jobs.map((job) => ({ ...job, goalPriority })));
+  }
   let useTeam: Strategy | "auto" = "single";
   let teamDepth = 1;
   let roster = "";
@@ -455,7 +463,7 @@ export async function interactive(o: Options) {
         ) {
           show({ current: queue.active(), step, background: true });
         } else if (cmd === "usage" && !arg) show(db.usage(s.id));
-        else if (cmd === "board" && !arg) show(board.list());
+        else if (cmd === "board" && !arg) showBoard();
         else if ((cmd === "tasks" || cmd === "todo") && !arg)
           show(
             queue
@@ -3630,7 +3638,7 @@ export async function interactive(o: Options) {
             board.discard();
         } else if (first)
           fail("/board [run|retry KEY SPECIALIST FEEDBACK|discard]");
-        show(board.list());
+        showBoard();
         break;
       case "agents":
       case "route":
