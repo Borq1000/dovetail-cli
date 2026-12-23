@@ -75,6 +75,7 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
     baseURL,
     model: "fixture",
     apiKeyEnv: "DOVETAIL_E2E_KEY",
+    capabilities: { structuredOutput: "yes" },
   };
   writeFileSync(
     join(home, "profiles.json"),
@@ -140,6 +141,25 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
       (t: any) => t.function.effect || t.function.name === "replace_text",
     ),
   );
+  const schema = {
+    type: "object",
+    properties: { ok: { type: "boolean" } },
+    required: ["ok"],
+    additionalProperties: false,
+  };
+  const structured = [
+    ...plan,
+    "--send",
+    "workspace",
+    "--schema",
+    JSON.stringify(schema),
+  ];
+  response = () => stream({ content: '{"ok":true}' });
+  await run(0, ...structured);
+  assert.deepEqual(requests[0].response_format.json_schema.schema, schema);
+  response = () => stream({ content: '{"ok":"true"}' });
+  await run(5, ...structured);
+  assert.equal(requests.length, 1);
   const build = [
     "exec",
     "--profile",

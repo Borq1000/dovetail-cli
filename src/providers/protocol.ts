@@ -126,6 +126,11 @@ export function prepare(p: Profile, r: ModelRequest) {
   if (r.toolChoice === "required" && (!r.tools?.length || cap.tools === "no"))
     throw new ProtocolError("Required tools unsupported for model");
 
+  if (r.outputSchema && cap.structuredOutput !== "yes")
+    throw new ProtocolError("Structured output unsupported or unconfirmed");
+  const format = r.outputSchema
+    ? { name: "dovetail_result", strict: true, schema: r.outputSchema }
+    : undefined;
   const input = messages(p, r);
   const tools =
     cap.tools === "no" || !r.tools?.length
@@ -153,6 +158,9 @@ export function prepare(p: Profile, r: ModelRequest) {
         ...enforceSerial,
         store: false,
         input,
+        ...(format
+          ? { text: { format: { type: "json_schema", ...format } } }
+          : {}),
         include: ["reasoning.encrypted_content"],
         reasoning: p.effort ? { effort: p.effort } : undefined,
         max_output_tokens: limit,
@@ -182,6 +190,7 @@ export function prepare(p: Profile, r: ModelRequest) {
       suffix: "/api/chat",
       body: {
         ...chat,
+        ...(format ? { format: format.schema } : {}),
         think: p.effort ?? p.thinking,
         options: { ...p.params, num_predict: limit },
       },
@@ -191,6 +200,9 @@ export function prepare(p: Profile, r: ModelRequest) {
     body: {
       ...p.params,
       ...chat,
+      ...(format
+        ? { response_format: { type: "json_schema", json_schema: format } }
+        : {}),
       ...enforceSerial,
       ...(p.thinking !== undefined
         ? { thinking: { type: p.thinking ? "enabled" : "disabled" } }

@@ -49,6 +49,7 @@ export interface Tool {
 }
 export type Mode = "ask" | "plan" | "build" | "review";
 export interface AgentOptions {
+  outputSchema?: Record<string, unknown>;
   mode: Mode;
   task: string;
   goal?: Partial<Goal>;
@@ -237,6 +238,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
   });
   delete goal.verification;
   goal.attemptId = randomUUID();
+  const validateOutput = o.outputSchema
+    ? (await import("../providers/structured.js")).compileContract(
+        o.outputSchema,
+      )
+    : undefined;
   const strict = o.mode === "build" && (!!o.verificationRoot || !!goal.queueId);
   // Restored checks are historical until the caller can prove the revision.
   if (!o.currentRevision) goal.doneEvidence.forEach((c) => (c.stale = true));
@@ -378,6 +384,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         plan: goal.plan,
       };
       const raw: ModelRequest = {
+        ...(o.outputSchema ? { outputSchema: o.outputSchema } : {}),
         messages: [
           {
             role: "system",
@@ -442,7 +449,8 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
               content += event.text;
               if (content.length > 4_000_000)
                 throw fault(5, "Response too large");
-              o.emit("text.delta", { text: event.text, stepId });
+              if (!validateOutput)
+                o.emit("text.delta", { text: event.text, stepId });
               break;
             case "usage":
               usage = event.usage;
@@ -535,6 +543,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       }
       if (correcting && !calls.length)
         throw fault(5, "Invalid tool call was not corrected");
+      if (validateOutput) {
+        if (!calls.length && !validateOutput(content))
+          throw fault(5, "Model output failed JSON schema validation");
+        if (calls.length) content = "";
+      }
       correcting = false;
       messages.push({
         role: "assistant",

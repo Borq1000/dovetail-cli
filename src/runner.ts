@@ -25,6 +25,7 @@ export interface Limits {
 export type { Budget };
 export type Emit = (type: string, data: Record<string, unknown>) => void;
 export type Run = {
+  outputSchema?: Record<string, unknown>;
   control?: ControlTools;
   only?: string[];
   quota?: { maxTokens?: number; maxCost?: number };
@@ -143,6 +144,13 @@ async function runInner(o: Run) {
       o.pinned.verify(account, request.messages);
     }
   };
+  if (o.outputSchema !== undefined) {
+    if (!o.outputSchema || !p || capabilities(p).structuredOutput !== "yes")
+      fail("Structured output unsupported or unconfirmed");
+    const text = JSON.stringify(o.outputSchema);
+    if (config.clean(text) !== text)
+      fail("Cannot send sensitive response schema", 3);
+  }
   const adapter = p ? createAdapter(p) : undefined;
   o.channel?.event("ui.model", {
     model: p?.model ?? "demo",
@@ -216,6 +224,7 @@ async function runInner(o: Run) {
   }
   let previous = 0;
   return runAgent({
+    outputSchema: o.outputSchema,
     mode,
     ...(o.verifyObjective ? { verifyObjective: true } : {}),
     maxInputBytes: p ? windowOf(p) - outputOf(p) - 512 : undefined,
