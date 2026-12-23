@@ -7,6 +7,9 @@ import { Store } from "../src/store/index.js";
 import { runAgent, demoTool } from "../src/core/index.js";
 import { revision } from "../src/evidence.js";
 import { GoalQueue } from "../src/queue.js";
+import { Config } from "../src/config.js";
+import { Broker } from "../src/broker.js";
+import { knowledgeCommand } from "../src/store/commands.js";
 
 test("task queue priority, FIFO ties, verification and state recovery after a real restart", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "queue "));
@@ -19,6 +22,7 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
     rmSync(dir, { recursive: true, force: true });
   });
   const { id } = db.create("demo");
+  db.knowledge.toggle(id, true);
   let q = new GoalQueue(db, id);
   const a = q.add("a", ["no changes"], ["lint"]);
   const b = JSON.parse(q.command("add исправить тест"));
@@ -112,7 +116,27 @@ test("task queue priority, FIFO ties, verification and state recovery after a re
   q.command("cancel " + c.id);
   assert.equal(q.next()?.id, a.id);
   q.command("cancel " + a.id);
+  const config = new Config(home, db.root);
+  config.trust(true);
+  const broker = new Broker(config, db, id, async () => false, "read-only");
+  const project = async () => {
+    const view = (await knowledgeCommand(
+      "project",
+      "status",
+      db.resume(id),
+      broker,
+      new AbortController().signal,
+    )) as ReturnType<typeof db.knowledge.status>;
+    const task = view.tasks.find((item) => item.id === b.id)!;
+    return { task, check: view.checks.at(-1)! };
+  };
+  assert.equal((await project()).task.state, "completed");
   writeFileSync(join(root, "other.txt"), "new revision");
+  const { task, check } = await project();
+  assert.equal(task.state, "stale");
+  assert.equal(task.recordedState, "completed");
+  assert.equal(check.stale, true);
+  assert.match(db.knowledge.document("ROADMAP.md"), /"historical": true/);
   assert.throws(() => q.command("done " + b.id), /evidence/);
   assert.equal(q.next(), undefined);
   assert.throws(() => q.command("start " + a.id), /closed/);

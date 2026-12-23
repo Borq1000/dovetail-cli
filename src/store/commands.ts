@@ -3,6 +3,7 @@ import type { Broker } from "../broker.js";
 import type { Session } from "./index.js";
 import { memoryRecipient, validateNote } from "./memory.js";
 import { hash } from "../config.js";
+import { revision } from "../evidence.js";
 
 function split(text: string) {
   const [, word = "", tail = ""] =
@@ -77,7 +78,16 @@ export async function knowledgeCommand(
     };
   }
   if (name === "project") {
-    if ((!op || op === "status") && !rest) return k.status();
+    const status = () => {
+      const view = k.status(() => {
+        check();
+        db.assertGoalReady(id);
+        return revision(db.root);
+      });
+      check();
+      return view;
+    };
+    if ((!op || op === "status") && !rest) return status();
     if (op === "issue") {
       if (!k.enabled) throw Error("Use /autostatus on first");
       if (ref !== "add" && ref !== "close")
@@ -90,13 +100,13 @@ export async function knowledgeCommand(
         text,
         state: ref === "add" ? "open" : "closed",
       });
-      return k.status();
+      return status();
     }
     if (op === "set") {
       if (!k.enabled) throw Error("Use /autostatus on first");
       validateNote(ref, tail);
       db.append(id, "project.note", { field: ref, text: tail });
-      return k.status();
+      return status();
     }
     if (op !== "export" || !rest)
       throw Error(

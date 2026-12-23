@@ -43,13 +43,34 @@ test("R04 CLI projects survive restart and explicit autostatus off without autom
   assert.match(first, /"autostatus":\s*true/);
   assert.match(first, /"compactIn":/);
   const second = cli(
-    ["--plain"],
+    ["resume", "--last", "--plain"],
     ["/project status", "/autostatus off", "/memory help"],
   );
+  assert.match(second, /projectResume/);
   assert.match(second, /Event sourcing/);
   assert.match(second, /Verify replay/);
   assert.match(second, /"autostatus":\s*false/);
   assert.match(second, /memory pin|pin ID/);
+  const paused = cli(
+    ["resume", "--last", "--plain"],
+    [
+      "/autostatus",
+      "/tasks add PRIVATE_WHILE_PAUSED",
+      "/autostatus on",
+      "/tasks add Tracked follow-up",
+    ],
+  );
+  assert.doesNotMatch(paused, /projectResume/);
+  assert.match(
+    paused,
+    /"autostatus":\s*false[\s\S]+PRIVATE_WHILE_PAUSED[\s\S]+"autostatus":\s*true/,
+  );
+  const resumed = cli(
+    ["resume", "--last", "--plain"],
+    ["/project", "/project status"],
+  );
+  assert.doesNotMatch(resumed, /PRIVATE_WHILE_PAUSED/);
+  assert.equal(resumed.match(/Tracked follow-up/g)?.length, 3, resumed);
   assert.deepEqual(readdirSync(root), []);
 });
 
@@ -85,7 +106,13 @@ test("F214 resume shows local goal and next action, pending receipt and changed 
       field: "next",
       text: "Recheck parser",
     });
-    new GoalQueue(db, session.id).add("Pending parser fix");
+    const queue = new GoalQueue(db, session.id);
+    const original = queue.add("Original task");
+    db.knowledge.toggle(session.id, false);
+    queue.edit(original.id, "OFF_RECORD_CHANGE", [], []);
+    queue.add("OFF_RECORD_NEW");
+    db.knowledge.toggle(session.id, true);
+    queue.add("Pending parser fix");
     db.append(session.id, "tool.result", {
       check: {
         command: "npm test",
@@ -123,6 +150,7 @@ test("F214 resume shows local goal and next action, pending receipt and changed 
     return p.stdout;
   };
   const out = invoke();
+  assert.doesNotMatch(out, /OFF_RECORD|Original task/);
   for (const marker of [
     "projectResume",
     "Finish migration",
@@ -130,11 +158,33 @@ test("F214 resume shows local goal and next action, pending receipt and changed 
     "Pending parser fix",
     "receipt-42",
     "changed",
+    '"exitCode": 0',
     "/continue",
   ])
     assert.ok(out.includes(marker), marker);
   assert.equal(readFileSync(file, "utf8"), "external change");
   assert.deepEqual(readdirSync(root), ["source.ts"]);
+  const reopened = new Store(root, home);
+  try {
+    reopened.resume(session.id);
+    reopened.finish(session.id, "receipt-42", { reconciled: true });
+    reopened.append(session.id, "tool.result", {
+      check: {
+        command: "npm test",
+        summary: "Failed after edit",
+        revision: revision(root),
+        exitCode: 1,
+      },
+    });
+  } finally {
+    reopened.close();
+  }
+  const afterFailure = invoke();
+  assert.match(
+    afterFailure,
+    /"lastCheck"[\s\S]+"exitCode": 1[\s\S]+"revision": "same"/,
+  );
+  assert.match(afterFailure, /Rerun verification|Требуется новая проверка/);
   config.trust(false);
   assert.doesNotMatch(
     invoke(),

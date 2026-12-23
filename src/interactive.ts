@@ -924,7 +924,12 @@ export async function interactive(o: Options) {
       // information to the model's context, or to a profile transfer.
       const project = db.knowledge.status();
       const pending = db.outstanding();
-      const queue = new GoalQueue(db, s.id, canRead).list();
+      const tracked = new Set(
+        project.tasks
+          .filter((task) => task.source.session === s.id)
+          .map((task) => task.source.seq),
+      );
+      const queue = new GoalQueue(db, s.id, canRead).list(tracked);
       const next =
         queue.find((q) => q.state === "active") ??
         queue.find(
@@ -949,6 +954,7 @@ export async function interactive(o: Options) {
         projectResume: {
           goal: project.goal?.slice(0, 320),
           stage: project.stage?.slice(0, 100),
+          stageHistorical: project.stageHistorical,
           next: project.next?.slice(0, 320),
           openIssues: project.issues.filter((i) => i.state === "open").length,
           task: next
@@ -963,6 +969,8 @@ export async function interactive(o: Options) {
           lastCheck: latest
             ? {
                 command: latest.command.slice(0, 200),
+                source: latest.source,
+                exitCode: latest.exitCode,
                 historical: true,
                 revision: comparison,
               }
@@ -971,7 +979,7 @@ export async function interactive(o: Options) {
             ? operation.session === s.id
               ? "/continue"
               : "/resume " + String(operation.session)
-            : comparison === "changed"
+            : latest && (comparison !== "same" || latest.exitCode !== 0)
               ? "/project status · " +
                 tr("Требуется новая проверка", "Rerun verification")
               : "/project status",

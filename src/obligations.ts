@@ -153,6 +153,23 @@ export function latestChecks(checks: Check[], revision: string) {
   );
 }
 
+/** Queue and project views must invalidate the same recorded completion. */
+export function currentReceipt(
+  receipt: { evaluation: Evaluation; checks: Check[] } | undefined,
+  current: string | undefined,
+) {
+  return (
+    !!current &&
+    receipt?.evaluation?.revision === current &&
+    receipt.evaluation.policy === 2 &&
+    // Older receipts could mask a failed suite with a stale marker.
+    Array.isArray(receipt.checks) &&
+    [...latestChecks(receipt.checks, current).values()].every(
+      (check) => check.exitCode === 0,
+    )
+  );
+}
+
 // A profile transfer or a change to the checks can discard old proofs, but
 // must not erase a failing suite. Keep only the negative result per revision
 // without consulting the workspace (reads can be disabled during a handoff).

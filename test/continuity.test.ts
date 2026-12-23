@@ -415,6 +415,141 @@ test("F210 enabling autostatus again never backfills the disabled interval", (t)
   }
 });
 
+test("F210 F211 F214 v7 references and v8 pause survive upgrade, deletion of the last tracked session and restart", (t) => {
+  const { root, home } = fixture(t);
+  let db = new Store(root, home);
+  const { id } = db.create("demo");
+  db.knowledge.toggle(id, true);
+  db.append(id, "project.note", { field: "description", text: "Legacy setup" });
+  db.knowledge.toggle(id, false);
+  db.close();
+  // Reconstruct the v7 layout in this disposable database. Old notes alone
+  // didn't set meaningful, and a disabled workspace had no pause marker.
+  const file = join(home, "history.sqlite");
+  const legacy = new DatabaseSync(file);
+  legacy.exec(
+    "DROP TABLE project_paused; UPDATE sessions SET meaningful=0; PRAGMA user_version=7",
+  );
+  legacy.close();
+  db = new Store(root, home);
+  try {
+    assert.equal(db.resume().id, id);
+    assert.equal(db.knowledge.enabled, false);
+    assert.equal(db.knowledge.status().description, "Legacy setup");
+    const second = db.create("demo").id;
+    db.append(second, "goal.updated", { objective: "OFF_RECORD_BEFORE_ON" });
+    db.knowledge.toggle(second, true);
+    assert.equal(db.knowledge.status().goal, undefined);
+    db.knowledge.toggle(second, false);
+    db.forget(id);
+    db.append(second, "goal.updated", { objective: "OFF_RECORD_EMPTY" });
+    db.close();
+    db = new Store(root, home);
+    db.resume(second);
+    db.knowledge.toggle(second, true);
+    db.append(second, "project.issue", {
+      id: "after",
+      text: "Tracked after restart",
+      state: "open",
+    });
+    const view = db.knowledge.document("STATUS.md");
+    assert.doesNotMatch(view, /Legacy setup|OFF_RECORD/);
+    assert.match(view, /Tracked after restart/);
+    assert.deepEqual(readdirSync(root), []);
+    assert.equal(
+      readdirSync(home).filter((f) => f.includes(".v7.") && f.endsWith(".bak"))
+        .length,
+      1,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("F211 F213 issue resolution spans sessions and export rechecks both data and operator edits", async (t) => {
+  const { root, home } = fixture(t);
+  const db = new Store(root, home);
+  const config = new Config(home, db.root);
+  config.trust(true);
+  try {
+    const author = db.create("demo", "build");
+    const reviewer = db.create("demo", "build");
+    const file = join(root, "ROADMAP.md");
+    const run = (
+      s: typeof author,
+      arg: string,
+      preview?: (text: string) => void,
+    ) =>
+      knowledgeCommand(
+        "project",
+        arg,
+        s,
+        new Broker(
+          config,
+          db,
+          s.id,
+          async (text) => {
+            assert.doesNotMatch(text, /LOCAL_PRIVATE/);
+            preview?.(text);
+            return true;
+          },
+          "workspace",
+        ),
+        new AbortController().signal,
+      );
+    db.knowledge.toggle(author.id, true);
+    for (const scope of ["session", "global", "team:a", "agent:a", "task:a"]) {
+      db.knowledge.add(author.id, scope, "LOCAL_PRIVATE_" + scope);
+    }
+    await run(author, "issue add Missing column");
+    const issue = db.knowledge.status().issues[0];
+    await run(reviewer, "issue close " + issue.id + " Restored schema");
+    await assert.rejects(
+      run(author, "issue close " + issue.id + " Again"),
+      /open issue/,
+    );
+    const closed = db.knowledge.status().issues[0];
+    assert.equal(closed.state, "closed");
+    assert.equal(closed.resolution, "Restored schema");
+    assert.deepEqual(closed.closedBy, {
+      session: reviewer.id,
+      seq: 1,
+      time: db.events(reviewer.id)[0].time,
+    });
+    for (const path of [
+      "STATUS.md",
+      "MEMORY.md",
+      "DECISIONS.md",
+      "PROJECT.md",
+      "ROADMAP.md",
+    ])
+      assert.doesNotMatch(db.knowledge.document(path), /LOCAL_PRIVATE/);
+    await assert.rejects(
+      run(author, "export ROADMAP.md", () => {
+        db.append(reviewer.id, "project.note", {
+          field: "next",
+          text: "Check parser",
+        });
+      }),
+      /changed during approval/,
+    );
+    assert.deepEqual(readdirSync(root), []);
+    await run(author, "export ROADMAP.md");
+    assert.match(readFileSync(file, "utf8"), /Restored schema/);
+    await run(author, "set next Check importer");
+    await assert.rejects(
+      run(author, "export ROADMAP.md", () =>
+        writeFileSync(file, "Manual edit while reviewing"),
+      ),
+      /conflict|changed/i,
+    );
+    assert.equal(readFileSync(file, "utf8"), "Manual edit while reviewing");
+    assert.deepEqual(db.outstanding(), []);
+  } finally {
+    db.close();
+  }
+});
+
 test("F211 F212 F213 track separate issues, tasks and historical checks, protect five exports on restart", async (t) => {
   const { home, root } = fixture(t);
   let db = new Store(root, home),
@@ -503,10 +638,14 @@ test("F211 F212 F213 track separate issues, tasks and historical checks, protect
     );
     assert.ok(view.issues[0].closedBy.seq > view.issues[0].source.seq);
     assert.equal(view.decisions[0].text, "SQLite");
+    // The historical record has no receipt. A live status cannot credit it.
     assert.deepEqual(
       view.tasks.map((v: any) => v.state),
-      ["completed", "queued"],
+      ["stale", "queued"],
     );
+    assert.equal(view.tasks[0].recordedState, "completed");
+    assert.equal(db.knowledge.status().tasks[0].state, "completed");
+    assert.equal(view.checks[0].stale, true);
     assert.equal(view.checks[0].historical, true);
     assert.equal(view.checks[0].revision, "old");
     for (const path of paths)

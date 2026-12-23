@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { Event } from "./context.js";
+import type { QueueItem } from "../queue.js";
+import { currentReceipt } from "../obligations.js";
 
 // Local facts are distinct from transport-visible pins. Sharing a project or a
 // provider ID does not imply consent to share anything with the current model.
@@ -57,6 +59,7 @@ export type Audience = {
   task?: string;
 };
 type SessionAccess = (id: string, write?: boolean) => { reset: number };
+type ProjectSource = { session: string; seq: number; time: string };
 const scopePattern =
   /^(global|project|session|decision|knowledge|(agent|team|task):[\w.-]{1,100})$/;
 function active(f: Fact) {
@@ -484,7 +487,22 @@ export class Knowledge {
       )
       .run(id, key, seq, this.root);
   }
-  status() {
+  status(current?: () => string) {
+    // Historical exports need no access to the working tree. For a live view,
+    // take at most one snapshot and fail closed if verification is unavailable.
+    let attempted = false;
+    let revision: string | undefined;
+    function snapshot() {
+      if (!attempted) {
+        attempted = true;
+        try {
+          revision = current?.();
+        } catch {
+          // Pending operations or unreadable files invalidate the receipt.
+        }
+      }
+      return revision;
+    }
     const notes: Partial<Record<NoteField, string>> = {};
     const issues = new Map<
       string,
@@ -492,18 +510,28 @@ export class Knowledge {
         id: string;
         text: string;
         state: "open" | "closed";
-        source: unknown;
+        source: ProjectSource;
         resolution?: string;
-        closedBy?: unknown;
+        closedBy?: ProjectSource;
       }
     >();
-    const tasks: unknown[] = [],
+    const tasks: {
+        source: ProjectSource;
+        id: string;
+        state: QueueItem["state"];
+        recordedState?: QueueItem["state"];
+        objective: string;
+        dependencies?: string[];
+        priority: number;
+        historical: true;
+      }[] = [],
       checks: {
-        source: { session: unknown; seq: unknown; time: unknown };
+        source: ProjectSource;
         command: string;
         exitCode: number;
         summary?: string;
         revision?: string;
+        stale?: true;
         historical: true;
       }[] = [],
       decisions: unknown[] = [];
@@ -519,7 +547,11 @@ export class Knowledge {
       )
       .iterate(this.root)) {
       const d = JSON.parse(String(r.data)),
-        source = { session: r.session, seq: r.seq, time: r.time };
+        source = {
+          session: String(r.session),
+          seq: Number(r.seq),
+          time: String(r.time),
+        };
       updated = String(r.time);
       switch (r.type) {
         case "project.issue": {
@@ -552,16 +584,23 @@ export class Knowledge {
         case "decision":
           decisions.push({ source, decision: d });
           break;
-        case "task.queue":
+        case "task.queue": {
+          const stale =
+            current &&
+            (d.state === "completed" || d.state === "awaiting_confirmation") &&
+            !currentReceipt(d.receipt, snapshot());
           tasks.push({
             source,
             id: d.id,
-            state: d.state,
+            state: stale ? "stale" : d.state,
+            recordedState: stale ? d.state : undefined,
             objective: d.objective,
             dependencies: d.dependencies,
             priority: d.priority,
+            historical: true,
           });
           break;
+        }
         case "tool.result": {
           const { command, exitCode, summary, revision } = d.check;
           checks.push({
@@ -570,6 +609,10 @@ export class Knowledge {
             exitCode,
             summary,
             revision,
+            stale:
+              current && (!revision || revision !== snapshot() || d.check.stale)
+                ? true
+                : undefined,
             historical: true,
           });
           break;
@@ -593,6 +636,7 @@ export class Knowledge {
       description: notes.description,
       architecture: notes.architecture,
       stage: notes.stage ?? stage,
+      stageHistorical: notes.stage === undefined && stage ? true : undefined,
       goal: notes.goal ?? objective,
       tasks,
       decisions,
@@ -619,6 +663,7 @@ export class Knowledge {
       "ROADMAP.md": {
         goal: s.goal,
         stage: s.stage,
+        stageHistorical: s.stageHistorical,
         tasks: s.tasks,
         issue: s.issue,
         issues: s.issues,

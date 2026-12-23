@@ -1,7 +1,7 @@
 ﻿import { fireHook } from "./extensions/hooks.js";
 import { randomUUID } from "node:crypto";
 import { revision } from "./evidence.js";
-import { criteria, latestChecks, type Evaluation } from "./obligations.js";
+import { criteria, currentReceipt, type Evaluation } from "./obligations.js";
 import type { Check, Goal, Outcome } from "./core/index.js";
 import type { Store } from "./store/index.js";
 
@@ -47,12 +47,19 @@ export class GoalQueue {
     private readonly session: string,
     private readonly readable: () => boolean = () => false,
   ) {}
-  list(): QueueItem[] {
+  list(tracked?: ReadonlySet<number>): QueueItem[] {
     const items = new Map<string, QueueItem>();
+    const hidden = new Set<string>();
     for (const e of this.db.events(this.session)) {
       if (e.type === "context.reset") items.clear();
-      if (e.type === "task.queue") items.set(e.data.id, e.data);
+      if (e.type !== "task.queue") continue;
+      // A newer off-record edit must not appear in the project overview,
+      // nor should that overview recommend the superseded tracked version.
+      items.set(e.data.id, e.data);
+      if (tracked && !tracked.has(e.seq)) hidden.add(e.data.id);
+      else hidden.delete(e.data.id);
     }
+    for (const id of hidden) items.delete(id);
     for (const id of this.staleReceipts(items.values()))
       items.get(id)!.state = "stale";
     // Map insertion order makes ties FIFO, including after priority changes.
@@ -73,17 +80,7 @@ export class GoalQueue {
       /* No read access or unknown effects. */
     }
     return closed
-      .filter(
-        (item) =>
-          !current ||
-          item.receipt?.evaluation?.revision !== current ||
-          item.receipt.evaluation.policy !== 2 ||
-          // Older receipts could mask a failed suite with a stale marker.
-          !Array.isArray(item.receipt.checks) ||
-          [...latestChecks(item.receipt.checks, current).values()].some(
-            (check) => check.exitCode !== 0,
-          ),
-      )
+      .filter((item) => !currentReceipt(item.receipt, current))
       .map((item) => item.id);
   }
   private current() {

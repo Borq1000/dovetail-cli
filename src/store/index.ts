@@ -437,7 +437,13 @@ export class Store {
           ? this.db
               .prepare(
                 sessionSnapshot +
-                  " WHERE workspace=? AND meaningful=1 AND archived=0 ORDER BY updated DESC,rowid DESC LIMIT 1",
+                  // Early project-only sessions predate the meaningful flag for
+                  // notes and issues. Keep them resumable without replaying logs.
+                  " WHERE workspace=? AND archived=0 AND (meaningful=1 OR EXISTS (" +
+                  " SELECT 1 FROM project_refs p WHERE p.workspace=sessions.workspace" +
+                  " AND p.session=sessions.id AND (p.kind GLOB 'note:*'" +
+                  " OR p.kind GLOB 'issue:*' OR p.kind GLOB 'resolved:*')" +
+                  " )) ORDER BY updated DESC,rowid DESC LIMIT 1",
               )
               .all(this.workspace)
           : this.db
@@ -612,6 +618,8 @@ export class Store {
         .run(this.account(id), json);
     }
     const meaningful =
+      type === "project.note" ||
+      type === "project.issue" ||
       /^(worker\.|runtime\.|message\.|goal\.|tool\.|operation\.|task\.|user$|prompt$)/.test(
         type,
       ) ||

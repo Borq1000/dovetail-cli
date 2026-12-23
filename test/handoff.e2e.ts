@@ -293,6 +293,22 @@ test("A04 CLI aborts oversized handoff before network and retains prior context"
   assert.equal(session.profile, "mistral");
 });
 
+test("F210 F211 F214 local project notes, issues and resume summary stay out of subsequent HTTP prompts", async (t) => {
+  const { seen, history, stdout } = await launch(t, [
+    ["/trust on", "yes"],
+    ["/autostatus on"],
+    ["/project set goal LOCAL_GOAL_427"],
+    ["/project issue add LOCAL_ISSUE_431"],
+    ["/memory save session LOCAL_FACT_428", "yes"],
+    ["/resume --last"],
+    ["PUBLIC_430", "yes"],
+  ]);
+  assert.match(stdout, /projectResume[\s\S]+LOCAL_GOAL_427/);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].body, /PUBLIC_430/);
+  assert.doesNotMatch(seen[0].body + history, /LOCAL_|projectResume/);
+});
+
 test("A21 declining a queued goal leaves the session in ask mode", async (t) => {
   const { seen, session } = await launch(t, [
     ["/trust on", "yes"],
