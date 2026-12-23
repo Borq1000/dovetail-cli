@@ -13,6 +13,7 @@ import { type Kind, entries, metadata } from "./index.js";
 import type { Broker } from "../broker.js";
 import type { Session } from "../store/index.js";
 import { commands } from "../tui/registry.js";
+import { fireHook } from "./hooks.js";
 import { hash } from "../config.js";
 
 function trust(b: Broker) {
@@ -32,6 +33,10 @@ export async function author(
   signal: AbortSignal,
 ) {
   trust(b);
+  const version = () =>
+    (b.config as { trustVersion?: string }).trustVersion ?? b.config.trusted;
+  const lease = version();
+  const permission = b.permission;
   const { root, home } = b.config;
   const match = /^(user|project):([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(id);
   if (
@@ -81,6 +86,15 @@ export async function author(
   signal.throwIfAborted();
   trust(b);
   const verify = () => {
+    signal.throwIfAborted();
+    trust(b);
+    if (
+      version() !== lease ||
+      b.permission !== permission ||
+      s.mode !== "build" ||
+      (permission === "custom" && b.config.settings.custom?.write !== "allow")
+    )
+      throw Error("Extension permission changed");
     if (project) safePath(root, file, true);
     if (
       create
@@ -98,15 +112,56 @@ export async function author(
       ? { path, content }
       : { path, hash: hash(before), old: before, new: content };
     const patch = b.files.prepare(action, args);
+    const review = () => {
+      verify();
+      if (
+        patch.protected &&
+        permission === "custom" &&
+        !["ask", "allow"].includes(b.config.settings.custom?.protected ?? "")
+      )
+        throw Error("Protected edit denied");
+      if (b.config.clean(patch.diff) !== patch.diff)
+        throw Error("Protected extension");
+    };
+    review();
     if (!(await b.approve(patch.diff))) throw Error("Extension declined");
-    trust(b);
-    verify();
-    const result = await b.execute(
-      { id: randomUUID(), name: action, arguments: args },
-      "build",
-      signal,
-    );
-    if (!result.ok) throw Error(result.content);
+    review();
+    const callId = randomUUID();
+    if (create) {
+      const result = await b.execute(
+        { id: callId, name: action, arguments: args },
+        "build",
+        signal,
+      );
+      if (!result.ok) throw Error(result.content);
+    } else {
+      // The human approved this exact diff. A model edit would require a
+      // separate model-visible read receipt. Never issue one for this read.
+      const info = { tool: action, callId };
+      fireHook(b.db, b.id, "PreToolUse", info);
+      let status = "error";
+      const start = performance.now();
+      try {
+        await b.effect(
+          {
+            name: "extension.edit",
+            paths: patch.paths,
+            patch: hash(patch.diff),
+          },
+          async () => {
+            review();
+            return patch.apply();
+          },
+        );
+        status = "ok";
+      } finally {
+        fireHook(b.db, b.id, "PostToolUse", {
+          ...info,
+          status,
+          durationMs: Math.round(performance.now() - start),
+        });
+      }
+    }
   } else {
     if (
       !(await b.approve(

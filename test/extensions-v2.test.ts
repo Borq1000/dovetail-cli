@@ -452,3 +452,47 @@ test("F143 F154 real queue receipts and workflow invalidation after editing an e
   writeFileSync(join(root, "a.txt"), "wrong");
   await assert.rejects(run("next " + workflowId), /Blocked/);
 });
+
+test("F133 project edit binds approval to content and policy, respects hooks", async (t) => {
+  const { put, config, db, s, broker, root, home } = fixture(t);
+  const file = "skills/hello/SKILL.md";
+  put(file, "initial");
+  const save = () =>
+    author(
+      broker,
+      s,
+      "skills",
+      "edit",
+      "project:hello",
+      async () => "changed",
+      new AbortController().signal,
+    );
+  broker.approve = async () => false;
+  await assert.rejects(save(), /declined/);
+  broker.approve = async () => {
+    put(file, "concurrent");
+    return true;
+  };
+  await assert.rejects(save(), /Extension changed/);
+  broker.approve = async () => {
+    broker.permission = "read-only";
+    return true;
+  };
+  await assert.rejects(save(), /permission changed/);
+  broker.permission = "workspace";
+  broker.approve = async () => true;
+  put(
+    "hooks.json",
+    JSON.stringify({
+      version: 1,
+      rules: [{ event: "PreToolUse", tool: "replace_text", action: "deny" }],
+    }),
+  );
+  attachHooks(config, db, s.id);
+  await hookCommand(broker, "enable project");
+  await assert.rejects(save(), /hook/i);
+  assert.match(
+    await assignedSkills(home, root, ["project:hello"], async () => true),
+    /concurrent/,
+  );
+});
