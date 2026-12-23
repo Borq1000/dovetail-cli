@@ -1,4 +1,5 @@
-﻿import { createInterface } from "node:readline";
+﻿import { Painter } from "./painter.js";
+import { createInterface } from "node:readline";
 import width from "string-width";
 import { BufferLine, Decoder, fit, line, sanitize, type Key } from "./input.js";
 import { menu, statusLine, type Widget } from "./menu.js";
@@ -21,6 +22,7 @@ export interface Options {
   status: () => Status;
   widgets?: () => Widget[] | undefined;
   theme?: () => Theme;
+  notifications?: () => "on" | "off" | "errors";
   dashboard?: () => Board;
   target?: () => string;
   choose?: (id: string) => void;
@@ -86,6 +88,47 @@ export class Terminal {
   private lines: string[] = [];
   private flushTimer?: NodeJS.Timeout;
   private blocked = false;
+  private painter = new Painter();
+  private paletteDraft?: BufferLine;
+  private filling = false;
+  private notices = new Map<string, string>();
+  private noticeTimer?: NodeJS.Timeout;
+  notify(id: string, state: string) {
+    const mode = this.options.notifications?.() ?? "on";
+    if (
+      this.closed ||
+      !this.interactive ||
+      mode === "off" ||
+      (mode === "errors" && state === "completed")
+    )
+      return;
+    this.notices.set(id, state);
+    this.noticeTimer ??= setTimeout(() => this.showNotices(), 120);
+  }
+  private showNotices() {
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = undefined;
+    if (!this.notices.size || this.pending) return;
+    const issues = [...this.notices].filter(
+      ([, state]) => state !== "completed",
+    );
+    const count = this.notices.size - issues.length;
+    this.notices.clear();
+    const parts = [
+      ...(count ? [this.tr("Завершено ", "Completed ") + count] : []),
+      ...issues.slice(0, 3).map(([id, state]) => id + " · " + state),
+      ...(issues.length > 3 ? ["+" + (issues.length - 3)] : []),
+    ];
+    this.write(parts.join("   ") + "   · F6");
+  }
+  private restorePalette() {
+    if (!this.paletteDraft) return;
+    this.buffer = this.paletteDraft;
+    this.paletteDraft = undefined;
+    this.filling = false;
+    this.hideMenu();
+  }
+
   private drain = () => {
     this.blocked = false;
     this.flush();
@@ -101,6 +144,7 @@ export class Terminal {
     if (this.pending) return;
     const target = this.options.target?.() ?? "main";
     if (target === this.target) return;
+    this.restorePalette();
     if (this.buffer.text) this.drafts.set(this.target, this.buffer);
     else this.drafts.delete(this.target);
     if (this.history.length) this.recall.set(this.target, this.history);
@@ -136,31 +180,19 @@ export class Terminal {
   }
   private palette() {
     if (this.pending || this.plain) return;
-    if (!this.buffer.text) this.buffer.insert("/");
-    this.search();
+    if (this.paletteDraft) this.restorePalette();
+    else {
+      this.paletteDraft = this.buffer;
+      this.buffer = new BufferLine("/");
+      this.search();
+    }
     this.refresh();
   }
   private styled(text: string) {
-    const theme = this.options.theme?.();
-    if (this.plain || !theme || theme === "plain") return text;
-    return text
-      .split("\n")
-      .map((row) => {
-        const tone = /^\+|^✓/.test(row)
-          ? "32"
-          : /^-|^×/.test(row)
-            ? "31"
-            : /^#{1,6} |^@@|^```/.test(row)
-              ? "1;36"
-              : theme === "light"
-                ? "34"
-                : "96";
-        const highlight = (value: string) =>
-          "\x1b[" + tone + "m" + value + "\x1b[0m";
-        if (/^[-+✓×]|^#{1,6} |^@@|^```/.test(row)) return highlight(row);
-        return row.replace(/`[^`]+`|\*\*[^*]+\*\*/g, highlight);
-      })
-      .join("\n");
+    return this.painter.render(
+      text,
+      this.plain ? "plain" : (this.options.theme?.() ?? "plain"),
+    );
   }
   constructor(private options: Options) {
     this.input = options.input ?? process.stdin;
@@ -193,6 +225,7 @@ export class Terminal {
   }
   private restore = () => {
     if (!this.started) return;
+    this.showNotices();
     this.flush();
     this.started = false;
     this.output.off("drain", this.drain);
@@ -218,6 +251,12 @@ export class Terminal {
   };
   /** Clear ephemeral session data without disrupting the user's scrollback. */
   clearHistory() {
+    this.paletteDraft = undefined;
+    this.filling = false;
+    this.painter.reset();
+    this.notices.clear();
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = undefined;
     this.drafts.clear();
     this.recall.clear();
     this.target = "main";
@@ -364,6 +403,7 @@ export class Terminal {
     }
     this.pending = undefined;
     this.buffer = p.saved;
+    this.showNotices();
     if (cancel) p.reject(new DOMException("Cancelled", "AbortError"));
     else p.resolve(text);
     this.refresh();
@@ -419,11 +459,13 @@ export class Terminal {
     const p = this.pending;
     const prefix = p
       ? "? "
-      : this.active
-        ? this.target === "main"
-          ? "… "
-          : fit(this.target, Math.max(1, Math.floor(columns / 3))) + " › "
-        : "› ";
+      : this.paletteDraft && !this.filling
+        ? this.tr("Команды › ", "Commands › ")
+        : this.active
+          ? this.target === "main"
+            ? "… "
+            : fit(this.target, Math.max(1, Math.floor(columns / 3))) + " › "
+          : "› ";
     const state = this.options.status();
     if (this.plain) {
       if (this.plainPrefix !== prefix) {
@@ -526,7 +568,7 @@ export class Terminal {
     this.hideMenu();
     if (this.pending || this.plain || this.buffer.pasted) return;
     const text = this.buffer.text.slice(0, this.buffer.cursor);
-    if (/^\/[^\s/]*$/.test(text)) {
+    if ((this.paletteDraft && !this.filling) || /^\/[^\s/]*$/.test(text)) {
       this.startIndex = 0;
       this.items = menu(
         text,
@@ -555,6 +597,11 @@ export class Terminal {
   private interrupt = () => {
     this.saved = undefined;
     this.position = this.history.length;
+    if (this.paletteDraft && !this.pending) {
+      this.restorePalette();
+      this.refresh();
+      return;
+    }
     if (this.active) this.active.abort();
     else if (this.dashboard && !this.pending && !this.buffer.text) {
       this.togglePanel();
@@ -592,6 +639,26 @@ export class Terminal {
       return;
     }
     if (this.pending && ["f6", "ctrl+p"].includes(name)) return;
+    if (!this.pending && this.paletteDraft) {
+      if (name === "escape") {
+        this.restorePalette();
+        this.refresh();
+        return;
+      }
+      if (!this.filling) {
+        if (name === "tab" || name === "enter") {
+          if (this.items.length) {
+            this.buffer = new BufferLine(this.items[this.selected].value + " ");
+            this.filling = true;
+            this.hideMenu();
+            this.refresh();
+          }
+          return;
+        }
+        if (k.text !== undefined && k.name === "paste") return;
+        if (name === "backspace" && this.buffer.text === "/") return;
+      }
+    }
     if (name === "f6") {
       this.togglePanel();
       return;
@@ -715,7 +782,9 @@ export class Terminal {
     }
     const text = this.buffer.value();
     this.hideMenu();
-    this.buffer = new BufferLine();
+    const fromPalette = !!this.paletteDraft;
+    if (fromPalette) this.restorePalette();
+    else this.buffer = new BufferLine();
     this.saved = undefined;
     if (!text.trim()) return;
     if (text.trim() === "/dashboard" && this.options.dashboard) {
@@ -754,14 +823,14 @@ export class Terminal {
           this.options.steer(text);
         else if (this.options.control?.(text.trim())) return;
         else {
-          this.buffer = new BufferLine(text);
+          if (!fromPalette) this.buffer = new BufferLine(text);
           this.write(
             this.tr("Занят · /log /pause /stop", "Busy · /log /pause /stop"),
           );
         }
       } catch (error) {
-        this.buffer = new BufferLine(text);
-        this.write("Не отправлено · " + String(error));
+        if (!fromPalette) this.buffer = new BufferLine(text);
+        this.write(this.tr("Не отправлено · ", "Not sent · ") + String(error));
       }
       return;
     }
@@ -780,6 +849,7 @@ export class Terminal {
       );
     } finally {
       this.active = undefined;
+      this.painter.reset();
       if (this.closed) this.done?.();
       else if (this.paused) {
         this.paused = false;

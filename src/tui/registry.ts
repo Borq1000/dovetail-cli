@@ -1,5 +1,13 @@
 ﻿// The menu, reference and completion use the same metadata.
 const definitions: [string, string, string, string, boolean?][] = [
+  ["notify", "[on|errors|off]", "Уведомления о задачах", "Task notifications"],
+  [
+    "paste-image",
+    "question",
+    "Изображение Windows с отдельным согласием",
+    "Windows clipboard image with explicit consent",
+    true,
+  ],
   ["help", "[command]", "Справка по командам", "Show command help"],
   ["status", "", "Текущий сеанс и права", "Show session and permissions"],
   [

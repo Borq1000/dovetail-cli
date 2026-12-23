@@ -35,6 +35,7 @@ type Member = {
 };
 type Notify = (value: unknown) => void;
 export class Team {
+  onFinish?: (id: string, state: string) => void;
   private seq = 0;
   private activity = new Map<string, import("../tui/dashboard.js").Entry[]>();
   private append(id: string, kind: string, label: string, body: string) {
@@ -286,7 +287,10 @@ export class Team {
   }
   changed(member: Member) {
     this.db.append(this.session, "runtime.member", member, member.attempt);
-    if (member.ended) this.active.delete(member.id);
+    if (member.ended) {
+      this.active.delete(member.id);
+      if (member.id !== "main") this.onFinish?.(member.id, member.state);
+    }
   }
 }
 export class Channel {

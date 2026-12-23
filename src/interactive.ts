@@ -210,13 +210,18 @@ export async function interactive(o: Options) {
   let team = new Team(db, s.id, show, (text) => c.clean(text));
   const appearancePath = join(home, "appearance.json");
   let fields: Widget[] | undefined;
+  const tr = (ru: string, en: string) => c.settings.lang === "en" ? en : ru;
+  type Notices = "on" | "errors" | "off";
+  let notifications: Notices = "on";
   let theme: Theme = "plain";
   try {
-    const saved = read<{ fields?: Widget[]; theme?: Theme }>(
+    const saved = read<{ fields?: Widget[]; theme?: Theme; notifications?: Notices }>(
       appearancePath,
       {},
     );
     fields = statusFields(saved.fields);
+    if (saved.notifications && ["on", "errors", "off"].includes(saved.notifications))
+      notifications = saved.notifications;
     if (saved.theme && ["light", "dark", "plain"].includes(saved.theme))
       theme = saved.theme;
   } catch {
@@ -225,7 +230,11 @@ export async function interactive(o: Options) {
   function appearance(cmd: string, arg: string) {
     if (arg) {
       writer();
-      if (cmd === "statusline")
+      if (cmd === "notify") {
+        if (!["on", "errors", "off"].includes(arg))
+          fail("/notify on|errors|off");
+        notifications = arg as Notices;
+      } else if (cmd === "statusline")
         fields = statusFields(
           arg === "reset" ? undefined : arg.split(/[,\s]+/),
         );
@@ -234,15 +243,16 @@ export async function interactive(o: Options) {
           fail("/theme plain|dark|light");
         theme = arg as Theme;
       }
-      atomic(appearancePath, { fields, theme });
+      atomic(appearancePath, { fields, theme, notifications });
     }
-    show({ statusline: fields ?? widgets, theme });
+    show({ statusline: fields ?? widgets, theme, notifications });
     return true;
   }
   function control(line: string) {
     const [cmd, arg] = split(line.slice(1));
     const [who, action] = split(arg);
     switch (cmd) {
+      case "notify":
       case "statusline":
       case "theme":
         return appearance(cmd, arg);
@@ -311,6 +321,7 @@ export async function interactive(o: Options) {
     clean: (t) => c.clean(t),
     control,
     theme: () => theme,
+    notifications: () => notifications,
     widgets: () => fields,
     target: () => team.focus,
     dashboard: () =>
@@ -322,7 +333,7 @@ export async function interactive(o: Options) {
     },
     steer: (t) => {
       writer();
-      if (!team.active.size) fail("Сейчас нет активного получателя");
+      if (!team.active.size) fail(tr("Сейчас нет активного получателя", "No active recipient"));
       assertPrompt(db, s.id, t);
       team.send(team.focus, t);
     },
@@ -333,6 +344,7 @@ export async function interactive(o: Options) {
       !c.trusted &&
       [
         "build",
+        "paste-image",
         "goal",
         "test",
         "run",
@@ -365,6 +377,10 @@ export async function interactive(o: Options) {
       };
     },
   });
+  function onFinish(id: string, state: string) {
+    if (canRead()) ui.notify(id, state);
+  }
+  team.onFinish = onFinish;
   function show(x: unknown) {
     ui.write(c.clean(fmt(x) ?? ""));
   }
@@ -486,7 +502,7 @@ export async function interactive(o: Options) {
   function trusted() {
     if (!canRead())
       fail(
-        c.trusted ? "Read blocked by custom policy" : "Сначала /trust on",
+        c.trusted ? "Read blocked by custom policy" : tr("Сначала /trust on", "Use /trust on first"),
         3,
       );
   }
@@ -552,6 +568,7 @@ export async function interactive(o: Options) {
     board = new Board(db, s.id);
     useTeam = "single";
     roster = "";
+    team.onFinish = onFinish;
     if (team.inbox().length)
       show({
         unconfirmed: team.inbox().map(({ text, ...x }) => x),
@@ -2130,6 +2147,31 @@ export async function interactive(o: Options) {
         show(await mcp.command(arg, signal));
         break;
       }
+      case "paste-image": {
+        writer();
+        trusted();
+        if (!arg.trim()) fail("/paste-image QUESTION");
+        const generation = c.trustVersion;
+        const check = () => {
+          writer();
+          trusted();
+          if (c.trustVersion !== generation) fail("Trust changed during clipboard import", 3);
+        };
+        const { clipboardImage } = await import("./tui/clipboard.js");
+        const modulePath = "./providers/vision.js";
+        const { askImage } = await import(modulePath);
+        const image = await clipboardImage(
+          signal,
+          () => approve(tr(
+            "Прочитать изображение из буфера Windows в память? Для отправки потребуется отдельное согласие.",
+            "Read a Windows clipboard image into memory? Transfer requires separate approval.",
+          )),
+          check,
+        );
+        check();
+        show(await askImage(c, broker, s, image, arg, signal, budget));
+        break;
+      }
       case "dashboard":
         control("/agents");
         break;
@@ -2141,6 +2183,7 @@ export async function interactive(o: Options) {
         break;
       case "theme":
       case "tell":
+      case "notify":
       case "statusline":
       case "agent":
       case "mail":
@@ -2759,19 +2802,20 @@ export async function interactive(o: Options) {
           currentProfile.baseURL,
           currentProfile.apiKeyEnv
             ? process.env[currentProfile.apiKeyEnv]
-              ? "key configured"
-              : "key missing"
-            : "no key",
+              ? tr("ключ доступен", "key configured")
+              : tr("ключ отсутствует", "key missing")
+            : tr("без ключа", "no key"),
           "/doctor --probe",
         ].join(" • "),
       );
     show(
       c.trusted
-        ? "Проект доверен"
-        : "Нет доверия • /trust on для чтения и правок",
+        ? tr("Проект доверен", "Trusted project")
+        : tr("Нет доверия • /trust on для чтения и правок", "Untrusted project • /trust on to read or edit"),
     );
     show(
-      "Отправка данных по согласованию • /connect • /model • /help • F6 команда • Ctrl+P команды • /build для офлайн-демо в профиле demo",
+      tr("Отправка данных по согласованию • /connect • /model • /help • F6 команда • Ctrl+P команды • /build для офлайн-демо в профиле demo",
+        "Data transfer requires consent • /connect • /model • /help • F6 team • Ctrl+P commands • /build for the offline demo profile"),
     );
     const found =
       broker.permission === "custom" && !canRead() ? [] : discover(root);
