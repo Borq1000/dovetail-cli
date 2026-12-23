@@ -39,7 +39,9 @@ test(
       assert.match(pages, /about:blank/);
     } finally {
       await mcp.close();
-      rmSync(home, { recursive: true, force: true });
+      // On Windows a Job descendant may still hold its working directory
+      // briefly after the transport has awaited the Job owner's exit.
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 });
     }
   },
 );

@@ -8,6 +8,7 @@ import {
 } from "./browser.js";
 
 type Approve = (question: string) => Promise<boolean>;
+const lifetimeMs = 10 * 60_000;
 
 export function profileTool(id: string): Tool {
   return {
@@ -25,7 +26,8 @@ export class BrowserProfile {
   private launch?: Promise<Browser>;
   private closed?: Promise<void>;
   private watch?: NodeJS.Timeout;
-  private deadline = 0;
+  private deadline = Infinity;
+  private wallDeadline = Infinity;
   private page?: Page;
   private revision = 0;
   private busy = false;
@@ -80,8 +82,16 @@ export class BrowserProfile {
     }
   }
 
+  get expired() {
+    // Monotonic time resists clock rollback. Wall time also covers systems
+    // whose monotonic clock stops while the computer is asleep.
+    return (
+      performance.now() >= this.deadline || Date.now() >= this.wallDeadline
+    );
+  }
+
   private check() {
-    if (this.closed || performance.now() >= this.deadline)
+    if (this.closed || this.expired)
       throw new BrowserFailure("Test tab closed or expired");
     this.guard();
   }
@@ -98,7 +108,8 @@ export class BrowserProfile {
 
   async open(signal: AbortSignal) {
     signal.throwIfAborted();
-    this.deadline = performance.now() + 10 * 60_000;
+    this.deadline = performance.now() + lifetimeMs;
+    this.wallDeadline = Date.now() + lifetimeMs;
     this.check();
     // Playwright's own protocol debug stream may contain headers and bodies.
     if (process.env.DEBUG || process.env.PWDEBUG || process.env.PWDEBUGIMPL)

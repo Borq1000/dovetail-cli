@@ -844,10 +844,14 @@ export class Mcp implements Extension {
   private async openProfile(id: string, server: Server, signal: AbortSignal) {
     const source = JSON.stringify(server);
     const generation = this.scope.trustVersion?.();
+    const tool = profileTool(id);
+    const permitted = () =>
+      !this.scope.tools || this.scope.tools.includes(tool.name);
     assert(
       this.binding &&
         this.scope.guard &&
         generation &&
+        permitted() &&
         !this.scope.agent &&
         JSON.stringify(this.load(true)[id]) === source &&
         "browser" in server &&
@@ -862,8 +866,7 @@ export class Mcp implements Extension {
     const check = () => {
       this.check(id, source);
       assert(
-        this.links.get(id) === link &&
-          this.scope.trustVersion?.() === generation &&
+        this.live(id) === link &&
           JSON.stringify(this.load(true)[id]) === source,
         "Test profile revoked",
       );
@@ -877,10 +880,10 @@ export class Mcp implements Extension {
       this.approve,
     );
     link.profile = profile;
+    link.sameGrant = () => permitted() && !profile.expired;
     // Reserve the identity before asking, so disconnect also revokes a
     // pending approval. Expose no tool until the exact tab is ready.
     this.links.set(id, link);
-    const tool = profileTool(id);
     try {
       await previous;
       signal.throwIfAborted();
