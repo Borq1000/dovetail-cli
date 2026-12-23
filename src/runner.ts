@@ -1,4 +1,3 @@
-import { settlement, strictReservation, cap } from "./store/ledger.js";
 import type { ControlTools } from "./runtime/board.js";
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
@@ -168,8 +167,7 @@ async function runInner(o: Run) {
       ? o.control
       : undefined;
   if (control) tools.push(...control.tools);
-  let tokens = 0,
-    micros = 0;
+  let completion: { key: string } | undefined;
   const handlers = new Map(
     registrations.map((entry) => [entry.tool.name, entry.handle]),
   );
@@ -342,27 +340,6 @@ async function runInner(o: Run) {
           4,
         );
       bindCredential(config.credentialHome, p);
-      if (
-        o.quota?.maxTokens !== undefined &&
-        size + outputOf(p) + tokens > o.quota.maxTokens
-      )
-        fail("Agent token allowance exhausted", 4);
-      if (o.quota?.maxCost !== undefined) {
-        if (!p.tariff) fail("Agent spending limit requires a tariff", 4);
-        const estimate = settlement(
-          { input: size, output: outputOf(p) },
-          p.tariff,
-        ).cost;
-        const max = o.budget?.strict
-          ? strictReservation(p.tariff, estimate, accounting)
-          : estimate;
-        if (
-          max == null ||
-          max + micros >
-            cap({ maxCost: o.quota.maxCost, currency: p.tariff.currency })
-        )
-          fail("Agent spending allowance exhausted", 4);
-      }
       const reservation = db.reserve(
         id,
         profileId,
@@ -373,6 +350,7 @@ async function runInner(o: Run) {
         p.tariff,
         o.budget,
         { ...accounting, stepId },
+        { quota: o.quota, completion },
       );
       reservations.set(stepId, reservation);
       emit("request.reserved", { recipient, stepId, size });
@@ -385,8 +363,6 @@ async function runInner(o: Run) {
       const key = reservations.get(stepId);
       if (key && usage) {
         try {
-          tokens += usage.input + usage.output;
-          micros += settlement(usage, p?.tariff).cost ?? 0;
           const cost = db.settle(key, usage, {
             ...timing,
             completed,
@@ -405,7 +381,6 @@ async function runInner(o: Run) {
         }
       }
       if (key && !usage) {
-        if (!rejected) tokens = micros = Infinity;
         if (rejected)
           db.settle(
             key,
@@ -436,6 +411,23 @@ async function runInner(o: Run) {
         if (control?.tools.some((t) => t.name === call.name)) {
           db.assertResolved();
           signal.throwIfAborted();
+          if (call.name === "team_run" && p && (o.budget || db.budget(id))) {
+            const key = completion?.key ?? randomUUID();
+            // The parent can need both an evidence check and a final reply.
+            // No call has been sent yet. Other account holders may only
+            // spend funds remaining after this temporary hold.
+            const output = outputOf(p);
+            db.reserve(
+              id,
+              profileId,
+              { input: windowOf(p) - output, output },
+              p.tariff,
+              o.budget,
+              accounting,
+              { completion: { key, start: true } },
+            );
+            completion = { key };
+          }
           const content = await control.call(call, signal);
           signal.throwIfAborted();
           verifyGrant();
@@ -460,6 +452,8 @@ async function runInner(o: Run) {
         return { ok: false, content: config.clean(String(error)) };
       }
     },
+  }).finally(() => {
+    if (completion) db.releaseCompletion(id, completion.key);
   });
 }
 

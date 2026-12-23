@@ -234,6 +234,40 @@ export class Store {
       .get(this.account(id));
     return row ? JSON.parse(String(row.policy)) : undefined;
   }
+  private periodCost(id: string, field: "day" | "month", started: number) {
+    const date = new Date(started);
+    date.setUTCHours(0, 0, 0, 0);
+    if (field === "month") date.setUTCDate(1);
+    const row = this.db
+      .prepare(
+        "SELECT sum(CASE WHEN finished IS NULL THEN reserved ELSE cost END) total FROM ledger JOIN budget_members USING(session) WHERE account=? AND (started>=? OR finished IS NULL)",
+      )
+      .get(this.account(id), date.getTime())!;
+    return Number(row.total);
+  }
+  private completionBalance(id: string, currency: string) {
+    let micros = 0;
+    for (const row of this.db
+      .prepare(
+        "SELECT h.currency,h.micros,s.pid FROM completion_holds h JOIN sessions s ON h.session=s.id AND h.writer=s.owner JOIN budget_members b ON b.session=s.id WHERE b.account=?",
+      )
+      .iterate(this.account(id))) {
+      if (!alive(Number(row.pid))) continue;
+      if (row.currency !== currency)
+        throw new BudgetError("Mismatched completion hold currency");
+      micros += Number(row.micros);
+      if (!Number.isSafeInteger(micros))
+        throw new BudgetError("Invalid completion hold");
+    }
+    return micros;
+  }
+  releaseCompletion(id: string, key: string) {
+    this.db
+      .prepare(
+        "DELETE FROM completion_holds WHERE id=? AND session=? AND writer=?",
+      )
+      .run(key, id, this.owner);
+  }
   budgetStatus(id: string, budget?: Limit) {
     const ceiling = this.budget(id);
     const conflict = !!(
@@ -253,8 +287,27 @@ export class Store {
       conflict ||
       usage.unpriced ||
       Object.keys(usage.byCurrency).some((c) => c !== limit.currency);
+    const now = Date.now();
+    const completionMicros = this.completionBalance(id, limit.currency);
+    let remaining = cap(limit) - spentMicros - reservedMicros;
+    const windows: Partial<Record<"day" | "month", number>> = {};
+    for (const field of ["day", "month"] as const) {
+      const maximum = Math.min(
+        budget?.[field] ?? Infinity,
+        ceiling?.[field] ?? Infinity,
+      );
+      if (maximum === Infinity) continue;
+      windows[field] = maximum;
+      remaining = Math.min(
+        remaining,
+        cap({ ...limit, maxCost: maximum }) - this.periodCost(id, field, now),
+      );
+    }
+    const frozen = this.unreviewedOverrun(id) !== undefined;
     return {
       ...limit,
+      ...windows,
+      ...(completionMicros ? { completionMicros } : {}),
       ...(ceiling?.strict || budget?.strict
         ? { basis: "declared-provider-ceiling", strict: true }
         : usage.calls
@@ -263,13 +316,15 @@ export class Store {
       ...(mixed || spentMicros + reservedMicros <= cap(limit)
         ? {}
         : { overrunMicros: spentMicros + reservedMicros - cap(limit) }),
-      ...(this.unreviewedOverrun(id) === undefined ? {} : { frozen: true }),
+      ...(frozen ? { frozen: true } : {}),
       ...(conflict ? { conflictingCurrency: budget!.currency } : {}),
       spentMicros,
       reservedMicros,
       remainingMicros: mixed
         ? null
-        : Math.max(0, cap(limit) - spentMicros - reservedMicros),
+        : frozen
+          ? 0
+          : Math.max(0, remaining - completionMicros),
     };
   }
   clearSession(id: string, profile: string) {
@@ -937,6 +992,10 @@ export class Store {
     tariff?: Tariff,
     limit?: Limit,
     attribution?: Attribution,
+    options?: {
+      quota?: { maxTokens?: number; maxCost?: number };
+      completion?: { key: string; start?: boolean };
+    },
   ) {
     const localEstimate = price(usage, tariff, true);
     const key = this.transaction(() => {
@@ -945,9 +1004,51 @@ export class Store {
       const started = Date.now();
       const active = limit;
       const strict = !!(limit?.strict || ceiling?.strict);
-      const estimate = strict
-        ? strictReservation(tariff, localEstimate, attribution ?? {})
+      const completion = options?.completion;
+      const charge = strict
+        ? strictReservation(
+            tariff,
+            completion?.start ? 0 : localEstimate,
+            attribution ?? {},
+          )
         : localEstimate;
+      // Protect two parent requests (verification and final answer). Only
+      // the parent may draw down this balance, in the same SQLite transaction
+      // that records a real request. A failed reservation rolls everything back.
+      const estimate =
+        completion?.start && charge !== null ? charge * 2 : charge;
+      if (
+        completion?.start &&
+        ((!limit && !ceiling) || !Number.isSafeInteger(estimate))
+      )
+        throw new BudgetError("Cannot fund verification and answer");
+      if (completion?.start)
+        this.db
+          .prepare("DELETE FROM completion_holds WHERE session=? AND writer<>?")
+          .run(id, this.owner);
+      if (completion) {
+        const prior = this.db
+          .prepare(
+            "SELECT micros,currency,writer,session FROM completion_holds WHERE id=?",
+          )
+          .get(completion.key);
+        if (prior) {
+          if (
+            prior.writer !== this.owner ||
+            prior.session !== id ||
+            prior.currency !== tariff?.currency ||
+            charge === null
+          )
+            throw new BudgetError("Invalid completion owner or currency");
+          if (completion.start) this.releaseCompletion(id, completion.key);
+          else
+            this.db
+              .prepare(
+                "UPDATE completion_holds SET micros=max(0,micros-?) WHERE id=?",
+              )
+              .run(charge, completion.key);
+        }
+      }
       const outstanding = this.unreviewedOverrun(id);
       if (outstanding)
         throw new BudgetError(
@@ -971,6 +1072,56 @@ export class Store {
         throw new BudgetError(
           "Reconcile pending estimates before activating strict budget",
         );
+      const quota = options?.quota;
+      if (
+        quota &&
+        (quota.maxTokens !== undefined || quota.maxCost !== undefined)
+      ) {
+        if (!attribution?.agentId) throw new BudgetError("Missing worker ID");
+        let micros = 0,
+          tokens = 0;
+        // Attempts keep distinct receipts, including failed attempts. A
+        // restarted member must not receive the entire allowance again.
+        const identity = JSON.parse(this.encode(attribution));
+        for (const row of this.db
+          .prepare(
+            "SELECT id,currency,reserved,cost,finished,estimate,actual FROM ledger JOIN budget_members USING(session) WHERE account=? AND json_extract(meta,'$.agentId')=? AND json_extract(meta,'$.teamId') IS ?",
+          )
+          .iterate(
+            this.account(id),
+            identity.agentId,
+            identity.teamId ?? null,
+          )) {
+          const open = row.finished === null;
+          if (open && !this.inFlight.has(String(row.id)))
+            throw new BudgetError("Reconcile pending worker usage");
+          if (
+            quota.maxCost !== undefined &&
+            (!row.currency || row.currency !== tariff?.currency)
+          )
+            throw new BudgetError("Unknown or mixed worker currency");
+          micros += Number(open ? row.reserved : row.cost);
+          const counts = JSON.parse(
+            String(open ? row.estimate : row.actual),
+          ) as Usage;
+          tokens += counts.input + counts.output;
+        }
+        if (
+          quota.maxCost !== undefined &&
+          (estimate === null ||
+            !tariff ||
+            estimate >
+              cap({ maxCost: quota.maxCost, currency: tariff.currency }) -
+                micros)
+        )
+          throw new BudgetError("Agent spending allowance exhausted");
+        if (
+          quota.maxTokens !== undefined &&
+          (!Number.isSafeInteger(quota.maxTokens) ||
+            usage.input + usage.output > quota.maxTokens - tokens)
+        )
+          throw new BudgetError("Agent token allowance exhausted");
+      }
       if (limit) {
         if (
           !tariff ||
@@ -990,7 +1141,8 @@ export class Store {
           (totals.unit && totals.unit !== limit.currency)
         )
           throw new BudgetError("Unpriced or mixed currency history");
-        if (estimate > cap(limit) - Number(totals.total))
+        const protectedMicros = this.completionBalance(id, limit.currency);
+        if (estimate > cap(limit) - Number(totals.total) - protectedMicros)
           throw new BudgetError("Budget exhausted");
         // Request-start UTC windows are shared by all sessions of the account.
         // Include holds even if they were opened before the period.
@@ -1000,20 +1152,23 @@ export class Store {
             ceiling?.[field] ?? Infinity,
           );
           if (maximum === Infinity) continue;
-          const date = new Date(started);
-          date.setUTCHours(0, 0, 0, 0);
-          if (field === "month") date.setUTCDate(1);
-          const period = this.db
-            .prepare(
-              "SELECT sum(CASE WHEN finished IS NULL THEN reserved ELSE cost END) total FROM ledger JOIN budget_members USING(session) WHERE account=? AND (started>=? OR finished IS NULL)",
-            )
-            .get(this.account(id), date.getTime())!;
+          const used = this.periodCost(id, field, started);
           if (
             estimate >
-            cap({ ...limit, maxCost: maximum }) - Number(period.total)
+            cap({ ...limit, maxCost: maximum }) - used - protectedMicros
           )
             throw new BudgetError("Budget exhausted for UTC " + field);
         }
+      }
+      if (!limit && this.completionBalance(id, tariff?.currency ?? "") > 0)
+        throw new BudgetError(
+          "Missing shared budget while completion funds are held",
+        );
+      if (completion?.start) {
+        this.db
+          .prepare("INSERT INTO completion_holds VALUES(?,?,?,?,?)")
+          .run(completion.key, id, this.owner, tariff!.currency, estimate);
+        return completion.key;
       }
       const key = randomUUID();
       this.db
@@ -1042,7 +1197,7 @@ export class Store {
         );
       return key;
     });
-    this.inFlight.set(key, id);
+    if (!options?.completion?.start) this.inFlight.set(key, id);
     return key;
   }
   settle(key: string, usage: Usage, meta: object = {}) {

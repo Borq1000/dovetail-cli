@@ -61,6 +61,9 @@ INSERT OR IGNORE INTO budget_limits
  SELECT account, data FROM events JOIN budget_members USING(session)
  WHERE type='budget' ORDER BY time DESC, seq DESC;`,
   memorySchema,
+  // Local coordination holds are not API calls. The session writer owns
+  // them and they expire with that writer. Live provider charges remain.
+  "CREATE TABLE IF NOT EXISTS completion_holds (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, writer TEXT NOT NULL, currency TEXT NOT NULL, micros INTEGER NOT NULL)",
 ];
 
 export function open(root: string, home: string) {

@@ -421,3 +421,57 @@ test("F094 visual reservation enforces request ceiling, input controls, cancella
   await assert.rejects(ask(), /changed/);
   assert.equal(requests.length, 0);
 });
+
+test("I05 G08 concurrent /image calls share the parent completion reserve and a live worker hold", async (t) => {
+  const { root, db, s, p, c, b, requests } = await fixture(t);
+  const scope = { baseURL: p.baseURL, model: p.model, protocol: p.protocol };
+  const tariff = {
+    ...p.tariff!,
+    source: "fixture",
+    version: "1",
+    ceiling: {
+      ...scope,
+      expiresAt: "2099-01-01T00:00:00Z",
+      maxRequestMicros: 40000,
+    },
+  };
+  c.save("test", { ...p, tariff });
+  db.append(s.id, "budget", { currency: "USD", maxCost: 0.16, strict: true });
+  const key = db.reserve(
+    s.id,
+    "test",
+    { input: 100, output: 20 },
+    tariff,
+    undefined,
+    scope,
+    { completion: { key: "team", start: true } },
+  );
+  const worker = db.reserve(
+    s.id,
+    "test",
+    { input: 100, output: 20 },
+    tariff,
+    undefined,
+    { ...scope, agentId: "worker" },
+  );
+  writeFileSync(join(root, "review.png"), png());
+  const ask = () => imageCommand(c, b, s, "review.png colors?", signal);
+  const results = await Promise.allSettled([ask(), ask()]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.match(
+    String(
+      (results.find((r) => r.status === "rejected") as PromiseRejectedResult)
+        .reason,
+    ),
+    /exhausted/,
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(db.usage(s.id).byCurrency.USD.spentMicros, 23);
+  assert.equal(db.budgetStatus(s.id)?.remainingMicros, 39977);
+  assert.equal(db.budgetStatus(s.id)?.completionMicros, 80000);
+  db.markChargeUnknown(s.id, worker);
+  await assert.rejects(ask(), /exhausted/);
+  db.releaseCompletion(s.id, key);
+  assert.equal(await ask(), "red and white");
+  assert.equal(requests.length, 2);
+});
