@@ -149,6 +149,59 @@ test("F6 agent addressing, per-recipient drafts, approval takes precedence, log 
   await run;
 });
 
+test("F029 a failed selection leaves navigation active and close is a valid agent ID", async (t) => {
+  const term = process.env.TERM,
+    color = process.env.NO_COLOR;
+  delete process.env.NO_COLOR;
+  process.env.TERM = "xterm";
+  t.after(() => {
+    if (term === undefined) delete process.env.TERM;
+    else process.env.TERM = term;
+    if (color === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = color;
+  });
+  const state = board(),
+    io = new IO();
+  state.members.push(member("close"));
+  const messages: string[] = [];
+  const ui = new Terminal({
+    input: io as any,
+    output: io as any,
+    status: () => ({ model: "local", mode: "build", step: "wait" }),
+    dashboard: () => state,
+    target: () => state.target,
+    choose: (id) => {
+      if (id === "qa") throw Error("Agent unavailable");
+      state.target = id;
+    },
+    steer: (text) => {
+      messages.push(state.target + " " + text);
+    },
+  });
+  const run = ui.run(
+    async (_, signal) =>
+      new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve()),
+      ),
+  );
+  t.after(() => ui.close());
+  io.send("start");
+  io.send("\r");
+  io.send("draft");
+  io.send("\x1b[17~");
+  io.send("\x1b[F");
+  io.send("\r");
+  assert.equal(state.target, "main");
+  io.send("\x1b[A");
+  io.send("\r");
+  assert.equal(state.target, "close");
+  io.send("private");
+  io.send("\r");
+  assert.deepEqual(messages, ["close private"]);
+  ui.close();
+  await run;
+});
+
 test("custom status fields keep warnings and mark estimates", async () => {
   const { statusFields, statusLine } = await import("../src/tui/menu.js");
   assert.deepEqual(statusFields(["usage", "model"]), ["usage", "model"]);

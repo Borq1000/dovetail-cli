@@ -755,9 +755,10 @@ export class Terminal {
       ) {
         try {
           const result = this.dashboard.key(name, this.options.dashboard());
-          if (result === "close") this.togglePanel();
+          if (name === "escape" && result === "close") this.togglePanel();
           else if (result) this.options.choose?.(result);
         } catch (e) {
+          this.dashboard.composing = false;
           this.write(String(e));
         }
         this.refresh();

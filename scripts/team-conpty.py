@@ -20,6 +20,8 @@ events = {"left": threading.Event(), "right": threading.Event()}
 release = threading.Event()
 sent = []
 marker = "STEER_AUDIT_812"
+direct = "DASHBOARD_PRIVATE_296" if os.getenv("DOVETAIL_TEST_DIRECT") else None
+dashboard = direct or os.getenv("DOVETAIL_TEST_DASHBOARD")
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -148,7 +150,7 @@ console.log("decoder-only",JSON.stringify({
         enter("/agents")
         busy = wait('"agents":')
         send("\x15")  # clear restored /agents text
-        if os.getenv("DOVETAIL_TEST_DASHBOARD"):
+        if dashboard:
             send("\x1b[17~")
             wait("Команда 2/2")
             send("\x1b[B")
@@ -156,6 +158,10 @@ console.log("decoder-only",JSON.stringify({
             wait("✎")
             send("Проверка черновика")
             wait("Проверка черновика")
+            if direct:
+                send("\x15")
+                enter(direct)
+                wait('"queued"')
             send("\x1b[17~")
             send("\x15")
             enter("/agent all")
@@ -170,7 +176,7 @@ console.log("decoder-only",JSON.stringify({
             wait("all ›")
         enter(marker)
         wait(marker)
-        if os.getenv("DOVETAIL_TEST_DASHBOARD"):
+        if dashboard:
             wait('"queued"')
             send("/log")
             wait("/log")
@@ -214,6 +220,14 @@ console.log("decoder-only",JSON.stringify({
             assert str(packets[1]).count(marker) == 1
             assert [m["role"] for m in packets[1]["messages"] if marker in str(m)] == ["user"]
         assert [k for k,d in rows if marker in d] == ["runtime.mail"]
+        if direct:
+            private = [item for kind, data in rows if kind == "runtime.mail"
+                       for item in json.loads(data)["items"] if item["text"] == direct]
+            assert len(private) == 1 and private[0]["to"].endswith("-2"), private
+            addressed = [r for r in sent if direct in str(r)]
+            assert len(addressed) == 1 and addressed[0]["model"] == private[0]["profile"], addressed
+            assert str(addressed[0]).count(direct) == 1
+            assert [m["role"] for m in addressed[0]["messages"] if direct in str(m)] == ["user"]
         print(json.dumps({
             "profilesStarted": sorted({r["model"] for r in sent}),
             "requests": len(sent),
@@ -223,6 +237,7 @@ console.log("decoder-only",JSON.stringify({
             "workersCountInPTY": "2 workers" in busy + preview,
             "steeringInRequests": sum(marker in str(r) for r in sent),
             "steeringInHistory": sum(marker in data for _, data in rows),
+            **({"directRecipient": private[0]["profile"]} if direct else {}),
             "persistentSessions": db.execute("SELECT count(*) FROM sessions").fetchone()[0],
             "parentWorkerResults": sum(kind == "worker.result" for kind, _ in rows),
             "parentToolStarts": sum(kind == "tool.started" for kind, _ in rows),

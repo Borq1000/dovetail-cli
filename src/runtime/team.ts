@@ -162,7 +162,12 @@ export class Team {
         );
     }
     for (const entry of this.members.values())
-      if (!entry.ended) entry.state = "interrupted";
+      if (!entry.ended) {
+        entry.state = "interrupted";
+        // The last checkpoint may have been a pause during a tool call.
+        // Reopening never resumes that process.
+        entry.tool = undefined;
+      }
   }
   private replace(member: Member) {
     const old = this.members.get(member.id);
@@ -495,7 +500,8 @@ export class Team {
       return;
     }
     if (type === "tool.started") member.tool = String(data.name);
-    if (type === "tool.result") member.tool = undefined;
+    if (type === "tool.result" || type === "tool.rejected")
+      member.tool = undefined;
     if (type === "state.changed") {
       member.state = String(data.state);
       if (

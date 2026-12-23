@@ -47,24 +47,92 @@ type Cursor = {
   offset: number;
   move: number;
 };
+type TreeRow = {
+  member: BoardMember;
+  parent?: string;
+  depth: number;
+  last: boolean;
+  branch: boolean;
+};
+
+// Activity changes reorder Board.members. Use the same preorder for drawing
+// and for keys, including when a manual batch has no main channel.
+function treeRows(members: BoardMember[], collapsed: Set<string>) {
+  const sorted = [...members].sort((a, b) =>
+    a.id === b.id
+      ? 0
+      : a.id === "main" || (b.id !== "main" && a.id < b.id)
+        ? -1
+        : 1,
+  );
+  const ids = new Set(sorted.map((m) => m.id));
+  const children = new Map<string, BoardMember[]>();
+  const roots: BoardMember[] = [];
+  for (const m of sorted) {
+    const parent = m.parent ?? "main";
+    if (m.id === "main" || parent === m.id || !ids.has(parent)) roots.push(m);
+    else {
+      const group = children.get(parent) ?? [];
+      group.push(m);
+      children.set(parent, group);
+    }
+  }
+  const out: TreeRow[] = [];
+  const visited = new Set<string>();
+  // Walk malformed cyclic components once after the roots. Visit folded
+  // descendants too so they cannot reappear as synthetic roots.
+  for (const root of [...roots, ...sorted]) {
+    if (visited.has(root.id)) continue;
+    const stack: {
+      member: BoardMember;
+      parent?: string;
+      depth: number;
+      last: boolean;
+      hidden: boolean;
+    }[] = [{ member: root, depth: 0, last: true, hidden: false }];
+    while (stack.length) {
+      const { member, parent, depth, last, hidden } = stack.pop()!;
+      if (visited.has(member.id)) continue;
+      visited.add(member.id);
+      const group = (children.get(member.id) ?? []).filter(
+        (child) => !visited.has(child.id),
+      );
+      if (!hidden)
+        out.push({ member, parent, depth, last, branch: group.length > 0 });
+      for (let j = group.length - 1; j >= 0; j--)
+        stack.push({
+          member: group[j],
+          parent: member.id,
+          depth: depth + 1,
+          last: j === group.length - 1,
+          hidden: hidden || collapsed.has(member.id),
+        });
+    }
+  }
+  return out;
+}
+
 function time(ms: number) {
   const s = Math.floor(Math.max(0, ms) / 1000);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function wrap(text: string, columns: number, max = 6001) {
   const out: { text: string; start: number }[] = [];
-  let start = 0;
-  for (let row of sanitize(text).split("\n")) {
-    if (out.length >= max) break;
-    do {
-      const next = fit(row, columns);
-      out.push({ text: next, start });
-      start += next.length;
-      if (!next || out.length >= max) break;
-      row = row.slice(next.length);
-    } while (row);
-    start++;
+  let start = 0,
+    used = 0;
+  const clean = sanitize(text);
+  for (const { segment, index } of graphemes.segment(clean)) {
+    const cells = width(segment);
+    if (segment === "\n" || (used > 0 && used + cells > columns)) {
+      out.push({ text: clean.slice(start, index), start });
+      start = index + Number(segment === "\n");
+      used = 0;
+      if (out.length >= max) return [...out, { text: "[truncated]", start }];
+    }
+    if (segment !== "\n") used += cells;
   }
+  out.push({ text: clean.slice(start), start });
   return out;
 }
 export function usageLabel(
@@ -96,19 +164,25 @@ export function contextLabel(
 }
 export class Dashboard {
   private id?: string;
-  private panel: "team" | "feed" | "diff" = "team";
+  private rendered?: Pick<BoardMember, "id" | "attempt">;
+  private panel: "team" | "feed" | "diff" | "card" = "team";
+  private collapsed = new Set<string>();
+  private page = 6;
   private cursors = new Map<string, Cursor>();
   private layout?: {
-    entry: Entry;
+    entry: Entry | string;
     columns: number;
     rows: ReturnType<typeof wrap>;
   };
   composing = false;
-  private index(s: Board) {
-    let index = s.members.findIndex((m) => m.id === (this.id ?? s.target));
+  private selection(s: Board) {
+    const tree = treeRows(s.members, this.collapsed);
+    let index = tree.findIndex(
+      (row) => row.member.id === (this.id ?? s.target),
+    );
     if (index < 0) index = 0;
-    if (s.members[index]) this.id = s.members[index].id;
-    return index;
+    this.id = tree[index]?.member.id;
+    return { tree, i: index, m: tree[index]?.member };
   }
   private cursor(member: BoardMember) {
     const key = this.id + "/" + this.panel;
@@ -137,13 +211,21 @@ export class Dashboard {
     this.layout = undefined;
   }
   key(key: string, s: Board) {
-    const i = this.index(s),
-      m = s.members[i];
+    const previous = this.id;
+    const { tree, i, m } = this.selection(s);
     if (!m) return key === "escape" ? "close" : undefined;
+    // A worker may have disappeared or restarted since the last paint.
+    // Require a fresh Enter on the new identity before addressing it.
+    if (
+      key === "enter" &&
+      ((previous && previous !== m.id) ||
+        (this.rendered?.id === m.id && this.rendered.attempt !== m.attempt))
+    )
+      return;
     if (key === "tab") {
       this.composing = false;
       this.panel =
-        this.panel === "team"
+        this.panel === "team" || this.panel === "card"
           ? "feed"
           : this.panel === "feed"
             ? "diff"
@@ -170,21 +252,37 @@ export class Dashboard {
         return;
       }
       if (key === "right") {
-        this.panel = "feed";
+        if (!this.collapsed.delete(m.id)) this.panel = "card";
         return;
       }
+      if (key === "left") {
+        if (tree[i].branch && !this.collapsed.has(m.id))
+          this.collapsed.add(m.id);
+        else this.id = tree[i].parent ?? m.id;
+        return;
+      }
+      const delta = direction * (key.startsWith("page") ? this.page : 1);
       this.id =
-        s.members[
+        tree[
           key === "home"
             ? 0
             : key === "end"
-              ? s.members.length - 1
-              : Math.max(0, Math.min(s.members.length - 1, i + direction))
-        ]?.id;
+              ? tree.length - 1
+              : Math.max(0, Math.min(tree.length - 1, i + delta))
+        ]?.member.id;
       return;
     }
-    const c = this.cursor(m),
-      events = this.entries(m, c);
+    const c = this.cursor(m);
+    if (this.panel === "card") {
+      if (key === "left" || key === "enter") this.panel = "team";
+      else if (key === "home" || key === "end") {
+        c.offset = key === "home" ? 0 : Infinity;
+        c.move = 0;
+      } else if (key !== "right")
+        c.move += direction * (key.startsWith("page") ? this.page : 1);
+      return;
+    }
+    const events = this.entries(m, c);
     if (!events.length) return;
     const pos = events.findIndex((e) => e.seq === c.selected?.seq);
     const idx =
@@ -222,12 +320,37 @@ export class Dashboard {
       c.expanded = undefined;
     }
   }
+  // Persist the source text position across width and height changes.
+  private viewport(
+    entry: Entry | string,
+    columns: number,
+    size: number,
+    c: Cursor,
+  ) {
+    if (this.layout?.entry !== entry || this.layout.columns !== columns)
+      this.layout = {
+        entry,
+        columns,
+        rows: wrap(typeof entry === "string" ? entry : entry.body, columns),
+      };
+    const rows = this.layout.rows;
+    const at = rows.findLastIndex((row) => row.start <= c.offset);
+    const bottom = Math.max(0, rows.length - Math.max(1, size));
+    const top = Math.max(0, Math.min(bottom, Math.min(bottom, at) + c.move));
+    if (c.move) c.offset = rows[top].start;
+    c.move = 0;
+    return {
+      top,
+      total: rows.length,
+      visible: rows.slice(top, top + Math.max(0, size)).map((row) => row.text),
+    };
+  }
   rows(s: Board, columns: number, capacity: number, lang: "ru" | "en" = "ru") {
     const en = lang === "en";
     if (capacity <= 0) return [];
-    const i = this.index(s),
-      m = s.members[i],
-      wide = columns >= 119 && capacity >= 22;
+    const { tree: order, i, m } = this.selection(s);
+    this.rendered = m ? { id: m.id, attempt: m.attempt } : undefined;
+    const wide = columns >= 119 && capacity >= 22;
     const left = wide ? Math.min(56, Math.floor(columns * 0.4)) : 0;
     const right = wide ? columns - left - 3 : columns;
     const active = s.members.filter((x) => x.active).length;
@@ -242,41 +365,57 @@ export class Dashboard {
       " · " +
       (this.composing ? "✎" : this.panel) +
       (s.decisions?.length ? " · ?" + s.decisions.length : "") +
-      " · F6";
-    const hints = en
-      ? "↑↓ select   Enter open   Tab team / events / diff   End follow   Esc back"
-      : "↑↓ выбор   Enter открыть   Tab дерево / события / diff   End к концу   Esc назад";
+      " · F6" +
+      (this.panel === "team" && order.length > 1
+        ? " · " + (i + 1) + "/" + order.length
+        : "");
+    const hints =
+      this.panel === "team"
+        ? en
+          ? "↑↓ select  ← fold  → expand/card  Enter address  Tab events  Esc back"
+          : "↑↓ выбор  ← свернуть  → ветка/карточка  Enter адресат  Tab события  Esc назад"
+        : this.panel === "card"
+          ? en
+            ? "↑↓ PgUp PgDn Home End scroll  ← back  Tab events"
+            : "↑↓ PgUp PgDn Home End прокрутка  ← назад  Tab события"
+          : en
+            ? "↑↓ select  Enter open  Tab switch  End follow  Esc back"
+            : "↑↓ выбор  Enter открыть  Tab смена  End к концу  Esc назад";
     const size = Math.max(0, capacity - 2);
     const body: string[] = [];
     if (!m) body.push(en ? "No agents yet" : "Нет исполнителей");
     else {
-      const tree = s.members.map((a, j) => {
-        const parent = a.parent ?? (a.id === "main" ? "" : "main");
-        const parents = new Set<string>();
-        for (let id = parent; id && !parents.has(id) && parents.size < 8;) {
-          parents.add(id);
-          id = s.members.find((p) => p.id === id)?.parent ?? "";
-        }
-        const prefix = parent
-          ? "  ".repeat(Math.max(0, parents.size - 1)) +
-            (s.members[j + 1]?.parent === parent ? "├ " : "└ ")
-          : "◆ ";
+      const render = (
+        { member: a, depth, branch, last }: TreeRow,
+        j: number,
+      ) => {
+        const indent = Math.min(8, Math.floor((left || columns) / 8));
+        const prefix =
+          "  ".repeat(Math.min(indent, Math.max(0, depth - 1))) +
+          (branch && this.collapsed.has(a.id)
+            ? "▸ "
+            : !depth
+              ? "◆ "
+              : last
+                ? "└ "
+                : "├ ");
         return (
           (i === j ? "› " : "  ") +
           prefix +
           a.id +
           " " +
-          a.role +
-          " · " +
+          (a.active ? "● " : "○ ") +
           a.state +
           (a.tool ? " " + a.tool : "") +
+          (a.problem ? " !" : "") +
           " " +
           time(a.elapsedMs) +
           (a.pending ? " ✉" + a.pending : "") +
           (a.permissions?.length ? " ?" + a.permissions.length : "") +
-          (a.problem ? " !" : "")
+          " · " +
+          a.role
         );
-      });
+      };
       const meta = [
         m.id +
           " · " +
@@ -287,12 +426,13 @@ export class Dashboard {
           m.state +
           " " +
           time(m.elapsedMs),
-        ...(m.pausedMs && m.activeMs !== undefined
+        ...(m.parent ? [(en ? "Parent " : "Родитель ") + m.parent] : []),
+        ...(m.activeMs !== undefined
           ? [
               (en ? "Active " : "Работа ") +
                 time(m.activeMs) +
                 (en ? " · Paused " : " · Пауза ") +
-                time(m.pausedMs),
+                time(m.pausedMs ?? 0),
             ]
           : []),
         ...(m.permissions ?? []).map(
@@ -328,19 +468,35 @@ export class Dashboard {
         (en ? "Input bound " : "Предел ввода ") + contextLabel(m),
         ...(m.summary ? [m.summary] : []),
       ];
+      const count = wide
+        ? size
+        : Math.max(1, size - meta.length, Math.floor(size / 3));
       const start = Math.max(
         0,
-        i - Math.floor((wide ? size : Math.max(1, size - meta.length)) / 2),
+        Math.min(order.length - count, i - Math.floor(count / 2)),
       );
+      const tree = order
+        .slice(start, start + count)
+        .map((row, j) => render(row, j + start));
       let detail: string[] = [];
       if (this.panel === "team") {
-        if (!wide)
-          detail.push(
-            ...tree.slice(start, start + Math.max(1, size - meta.length)),
-          );
+        this.page = Math.max(1, count - 1);
+        if (!wide) detail.push(...tree);
         detail.push(...meta);
         const latest = m.events.slice(-Math.max(1, size - detail.length));
         for (const entry of latest) detail.push("· " + entry.label);
+      } else if (this.panel === "card") {
+        this.page = Math.max(1, size - 2);
+        const card = this.viewport(
+          meta.join("\n"),
+          right,
+          size - 1,
+          this.cursor(m),
+        );
+        detail.push(
+          m.id + " · " + (card.top + 1) + "/" + card.total,
+          ...card.visible,
+        );
       } else {
         const c = this.cursor(m),
           entries = this.entries(m, c);
@@ -365,26 +521,9 @@ export class Dashboard {
         );
         if (!event) detail.push(en ? "No activity" : "Пока нет событий");
         else if (c.expanded === event.seq) {
-          if (this.layout?.entry !== event || this.layout.columns !== right)
-            this.layout = {
-              entry: event,
-              columns: right,
-              rows: wrap(event.body, right),
-            };
-          const rows = this.layout.rows;
-          // Persist a text position, not a row number in one viewport width.
-          const line = rows.findLastIndex((row) => row.start <= c.offset);
-          const top = Math.min(
-            Math.max(0, line + c.move),
-            Math.max(0, rows.length - Math.max(1, size - 2)),
-          );
-          if (c.move) c.offset = rows[top].start;
-          c.move = 0;
           detail.push(
             "− " + event.label,
-            ...rows
-              .slice(top, top + Math.max(0, size - 2))
-              .map((row) => row.text),
+            ...this.viewport(event, right, size - 2, c).visible,
           );
         } else {
           const offset = Math.max(0, n - size + 2);
@@ -395,7 +534,7 @@ export class Dashboard {
         }
       }
       for (let row = 0; row < size; row++) {
-        const l = wide ? fit(tree[row + start] ?? "", left) : "";
+        const l = wide ? fit(tree[row] ?? "", left) : "";
         const prefix = wide ? l + " ".repeat(left - width(l)) + " │ " : "";
         body.push(prefix + (detail[row] ?? ""));
       }
