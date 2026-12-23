@@ -283,6 +283,8 @@ test("F042 versioned planning, isolated worker and current consent after restart
     ["/tasks next"],
     ["/goal resume"],
     ["/delegate build CHANGE_MARKER"],
+    ["/permissions ask"],
+    ["/delegate build CHANGE_MARKER"],
     ["/build", "no"],
   ]);
   assert.match(guarded, /Read blocked by custom policy/);
@@ -292,7 +294,11 @@ test("F042 versioned planning, isolated worker and current consent after restart
     2,
     guarded.slice(-1200),
   );
-  assert.match(guarded, /\/build \+ \/permissions workspace required/);
+  assert.equal(
+    guarded.match(/\/build \+ \/permissions ask or workspace required/g)?.length,
+    2,
+    guarded.slice(-1200),
+  );
   assert.ok(guarded.includes("Plan #" + replanned.versions[2].seq + " •"));
   assert.match(guarded, /Revised steps/);
   assert.equal(load().session.mode, "plan");
