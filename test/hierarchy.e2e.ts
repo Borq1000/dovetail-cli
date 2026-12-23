@@ -260,8 +260,20 @@ for (const scenario of [
           },
         }),
       );
+      if (scenario === "nested")
+        writeFileSync(
+          join(home, "hooks.json"),
+          JSON.stringify({
+            version: 1,
+            rules: [
+              { event: "SubagentStart", action: "log" },
+              { event: "SubagentStop", action: "log" },
+            ],
+          }),
+        );
       const steps = [
         "/trust on",
+        ...(scenario === "nested" ? ["/hooks enable user"] : []),
         "/plan",
         "/budget 2 USD strict",
         "/roster clone qa captain",
@@ -395,6 +407,27 @@ for (const scenario of [
         ]);
         assert.equal(reviewer?.parent, captain.id);
         assert.equal(critic?.parent, reviewer?.id);
+        const hooks = db.hookEvents(id).map((e) => e.data);
+        assert.equal(hooks.length, 6);
+        for (const child of [captain, reviewer!, critic!]) {
+          const parent = members.find((m) => m.id === child.parent)!;
+          const pair = hooks.filter((h) => h.attemptId === child.attempt);
+          assert.deepEqual(pair.map((h) => h.event), [
+            "SubagentStart",
+            "SubagentStop",
+          ]);
+          for (const event of pair) {
+            assert.equal(event.parentId, parent.id);
+            assert.equal(event.parentAttemptId, parent.attempt);
+            assert.equal(event.role, child.role);
+          }
+        }
+        assert.deepEqual(hooks[0].scope.tools, ["team_consult", "read_file"]);
+        assert.equal(hooks[0].quota.maxCost, 1);
+        assert.deepEqual(hooks[2].ancestors, [
+          { agentId: captain.id, maxCost: 1 },
+          { agentId: reviewer!.id },
+        ]);
         assert.deepEqual(
           job.consultations?.map((j) => j.state),
           ["reported", "reported"],

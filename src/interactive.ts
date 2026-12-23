@@ -75,6 +75,7 @@ import {
   attachHooks,
   hookCommand,
   fireHook,
+  recoverSubagentHooks,
   inheritHooks,
   assertGoal,
   assertPrompt,
@@ -872,6 +873,7 @@ export async function interactive(o: Options) {
       db.release(s.id);
       if (!next.readOnly) {
         attachHooks(c, db, next.id);
+        recoverSubagentHooks(db, next.id);
         fireHook(db, next.id, "SessionStart", { kind: "switch" });
       }
     }
@@ -3451,6 +3453,29 @@ export async function interactive(o: Options) {
           const spec = detail?.spec ?? thread?.spec;
           const agentId =
             detail?.agent ?? thread?.id ?? turn.slice(0, 8) + "-" + (index + 1);
+          const identity = {
+            agent: agentId,
+            role: spec?.name ?? role,
+            attemptId: randomUUID(),
+            parentId: parentId ?? "main",
+            parentAttemptId: team.active.get(parentId ?? "main")?.member.attempt,
+          };
+          const workerLimits = {
+            ...limits,
+            maxSteps: Math.min(
+              spec?.maxSteps ?? limits.maxSteps,
+              limits.maxSteps,
+            ),
+            timeoutMs: Math.min(
+              spec?.timeoutMs ?? limits.timeoutMs,
+              limits.timeoutMs,
+            ),
+          };
+          const ancestors = supervisors.map(({ channel, spec }) => ({
+            agentId: channel.member.id,
+            maxTokens: spec.maxTokens,
+            maxCost: spec.maxCost,
+          }));
           const workerProfile = structuredClone(c.profile(id));
           if (spec?.effort) {
             if (
@@ -3470,10 +3495,28 @@ export async function interactive(o: Options) {
           const store = new Store(path, ":memory:", (t) => c.clean(t));
           const session = store.create(id, mode);
           let workerStatus = "failed";
+          let workerSignal = signal;
+          let started = false;
           let disconnect: (() => Promise<void>) | undefined;
           try {
             inheritHooks(db, s.id, store, session.id);
-            fireHook(db, s.id, "SubagentStart", { agent: agentId, role });
+            fireHook(db, s.id, "SubagentStart", {
+              ...identity,
+              profile: id,
+              scope: {
+                mode,
+                readPaths: spec?.readPaths ?? "workspace",
+                writePaths:
+                  mode === "build" ? detail?.job.paths ?? "workspace" : [],
+                tools: spec?.tools,
+                mcp: thread ? [] : spec?.mcp,
+              },
+              budget: budget ?? null,
+              limits: workerLimits,
+              quota: { maxTokens: spec?.maxTokens, maxCost: spec?.maxCost },
+              ancestors,
+            });
+            started = true;
             const worker = new Broker(
               child,
               store,
@@ -3523,13 +3566,15 @@ export async function interactive(o: Options) {
             const channel = team.start(
               agentId,
               id,
-              spec?.name ?? role,
+              identity.role,
               detail?.job.objective ?? text,
               signal,
               parentId,
               spec ? workerPolicy(spec, revisionAtStart) : undefined,
               detail ? "coordinator" : "user",
+              identity.attemptId,
             );
+            workerSignal = channel.signal;
             const attribution = {
               teamId: detail?.job.board ?? thread?.teamId ?? turn,
               taskId: detail?.agent ?? thread?.taskId ?? turn,
@@ -3594,11 +3639,7 @@ export async function interactive(o: Options) {
                 ? [spec?.instructions, reportInstructions].filter(Boolean).join("\n")
                 : spec?.instructions,
               quota: spec,
-              ancestors: supervisors.map(({ channel, spec }) => ({
-                agentId: channel.member.id,
-                maxTokens: spec.maxTokens,
-                maxCost: spec.maxCost,
-              })),
+              ancestors,
               only: spec?.tools,
               goal:
                 !thread && spec?.criteria?.length
@@ -3612,17 +3653,7 @@ export async function interactive(o: Options) {
                 if (type !== "text.delta")
                   store.append(session.id, type, data, turn);
               },
-              limits: {
-                ...limits,
-                maxSteps: Math.min(
-                  spec?.maxSteps ?? limits.maxSteps,
-                  limits.maxSteps,
-                ),
-                timeoutMs: Math.min(
-                  spec?.timeoutMs ?? limits.timeoutMs,
-                  limits.timeoutMs,
-                ),
-              },
+              limits: workerLimits,
               budget,
               send: "workspace",
               pinned: snapshots[index],
@@ -3631,12 +3662,11 @@ export async function interactive(o: Options) {
                 strategyRun: turn,
                 goalId: runningGoal?.id,
                 ...attribution,
-                role: spec?.name ?? role,
+                role: identity.role,
                 agentId: channel.member.id,
               },
               ledger: { db, id: s.id },
             });
-            workerStatus = out.status;
             await exclusive(async () => authorize());
             if (
               detail &&
@@ -3689,7 +3719,7 @@ export async function interactive(o: Options) {
               outcome: c.clean(out.answer).slice(0, 2000),
               untrusted: true,
             });
-            return Object.assign(out, {
+            const candidate = Object.assign(out, {
               confirmation,
               movePaths: worker.files.movePaths(),
               metrics: {
@@ -3704,13 +3734,15 @@ export async function interactive(o: Options) {
                   })),
               },
             });
+            workerStatus = out.status;
+            return candidate;
           } finally {
             try {
-              fireHook(db, s.id, "SubagentStop", {
-                agent: agentId,
-                role,
-                status: signal.aborted ? "cancelled" : workerStatus,
-              });
+              if (started)
+                fireHook(db, s.id, "SubagentStop", {
+                  ...identity,
+                  status: workerSignal.aborted ? "cancelled" : workerStatus,
+                });
             } finally {
               try {
                 await disconnect?.();
@@ -3981,6 +4013,7 @@ export async function interactive(o: Options) {
     if (found.length) show(found);
     if (!s.readOnly) {
       attachHooks(c, db, s.id);
+      recoverSubagentHooks(db, s.id);
       fireHook(db, s.id, "SessionStart", {
         kind: o.cmd === "resume" ? "resume" : "new",
       });

@@ -2,6 +2,8 @@ import { workspaceKey } from "../security/workspace.js";
 import type { Store } from "../store/index.js";
 import type { Broker } from "../broker.js";
 import type { Goal } from "../core/index.js";
+import type { Budget, Limits } from "../runner.js";
+import type { AncestorQuota } from "../store/ledger.js";
 import { Config, atomic, hash } from "../config.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -37,6 +39,21 @@ type Fields = {
   callId?: string;
   durationMs?: number;
   agent?: string;
+  attemptId?: string;
+  parentId?: string;
+  parentAttemptId?: string;
+  profile?: string;
+  scope?: {
+    mode: string;
+    readPaths: string[] | "workspace";
+    writePaths: string[] | "workspace";
+    tools?: string[];
+    mcp?: string[];
+  };
+  budget?: Budget | null;
+  limits?: Limits;
+  quota?: { maxTokens?: number; maxCost?: number };
+  ancestors?: AncestorQuota[];
   revision?: string;
   kind?: string;
   from?: number;
@@ -132,15 +149,45 @@ export function fireHook(
       (!r.tool || r.tool === fields.tool) &&
       (!r.contains || prompt?.includes(r.contains)),
   );
-  if (!hits.length) return;
+  // The pending receipt must commit with the start, even for a stop-only
+  // policy. Keep it out of /hooks log when no start rule was requested.
+  const pending =
+    event === "SubagentStart" &&
+    fields.attemptId &&
+    rules.some((r) => r.event === "SubagentStop");
+  if (!hits.length && !pending) return;
   const blocked = hits.some((r) => r.action === "deny");
   try {
-    db.append(id, "hook.event", {
-      event,
-      ...meta,
-      blocked,
-      messages: hits.map((r) => r.message).filter(Boolean),
-    });
+    if (!hits.length) {
+      const { agent, role, attemptId, parentId, parentAttemptId } = fields;
+      db.append(
+        id,
+        "worker.hook_pending",
+        {
+          event,
+          agent,
+          role,
+          attemptId,
+          parentId,
+          parentAttemptId,
+          stopForSession: id,
+        },
+        attemptId,
+      );
+      return;
+    }
+    db.append(
+      id,
+      "hook.event",
+      {
+        event,
+        ...meta,
+        ...(pending && !blocked ? { stopForSession: id } : {}),
+        blocked,
+        messages: hits.map((r) => r.message).filter(Boolean),
+      },
+      fields.attemptId,
+    );
     for (const rule of hits)
       if (rule.action === "enqueue") {
         const queue = new GoalQueue(db, id);
@@ -154,10 +201,42 @@ export function fireHook(
   } catch (error) {
     if (before.has(event)) throw Error("Pre-action hook failed");
     try {
-      db.append(id, "hook.failure", { event });
+      db.append(id, "hook.failure", { event, attemptId: fields.attemptId });
     } catch {}
   }
   if (blocked) throw Object.assign(Error(event + " hook denied"), { code: 3 });
+}
+
+// Only the session writer runs this on entry. A fork copies history but
+// never acquires the parent's outstanding attempts. Recovery is audit-only:
+// never rerun an enqueue or apply a newly approved rule to an old attempt.
+export function recoverSubagentHooks(db: Store, id: string) {
+  const pending = new Map<string, Fields>();
+  for (const { type, data } of db.hookEvents(id)) {
+    if (!data.attemptId) continue;
+    if (data.event === "SubagentStart" && data.stopForSession === id)
+      pending.set(data.attemptId, data);
+    if (type === "hook.event" && data.event === "SubagentStop")
+      pending.delete(data.attemptId);
+  }
+  for (const [attemptId, { agent, role, parentId, parentAttemptId }] of pending)
+    db.append(
+      id,
+      "hook.event",
+      {
+        event: "SubagentStop",
+        agent,
+        role,
+        attemptId,
+        parentId,
+        parentAttemptId,
+        status: "interrupted",
+        recovered: true,
+        blocked: false,
+        messages: [],
+      },
+      attemptId,
+    );
 }
 export async function hookCommand(broker: Broker, arg: string) {
   const { id, db, config: c } = broker;
@@ -166,7 +245,7 @@ export async function hookCommand(broker: Broker, arg: string) {
     throw Error("Trust required");
   if (arg === "log")
     return db
-      .events(id)
+      .hookEvents(id)
       .filter((e) => e.type.startsWith("hook."))
       .slice(-100);
   if (!arg || arg === "status")

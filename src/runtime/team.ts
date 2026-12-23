@@ -272,6 +272,7 @@ export class Team {
     parentId?: string,
     policy?: string,
     taskSource: TaskSource = "user",
+    attempt = randomUUID(),
   ) {
     parent.throwIfAborted();
     if (!id || id === "all" || id === "user" || !profile || !role)
@@ -289,7 +290,6 @@ export class Team {
     if (upstream) parent = AbortSignal.any([parent, upstream.signal]);
     const recipient = this.checkRecipient(id, profile, role, policy);
     if (taskSource === "user") assertPrompt(this.db, this.session, task);
-    const attempt = randomUUID();
     const entry = this.db.append(
       this.session,
       "runtime.member",

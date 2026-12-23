@@ -679,6 +679,16 @@ export class Store {
       return this.record(id, "runtime.board", { jobs }, randomUUID());
     });
   }
+  hookEvents(id: string): Event[] {
+    this.display?.fence();
+    this.get(id);
+    return this.db
+      .prepare(
+        "SELECT seq,turnId,time,type,data FROM events WHERE session=? AND (type GLOB 'hook.*' OR type='worker.hook_pending') ORDER BY seq",
+      )
+      .all(id)
+      .map((r) => ({ ...r, data: JSON.parse(String(r.data)) }) as Event);
+  }
   runtimeEvents(id: string): Event[] {
     this.display?.fence();
     const session = this.get(id);
