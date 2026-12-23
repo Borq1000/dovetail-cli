@@ -1,13 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
+import { McpResponseFormat } from "./errors.js";
 
 type ErrorBody = { code: number };
 type Envelope = {
   jsonrpc: string;
-  id: string;
+  id?: string;
   result?: unknown;
   error?: ErrorBody;
 };
+
+function envelope(data: string): Envelope {
+  let value;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    throw new McpResponseFormat("JSON-RPC");
+  }
+  if (value?.jsonrpc !== "2.0") throw new McpResponseFormat("JSON-RPC");
+  return value;
+}
 
 // Grant checks (including Windows DPAPI) and consent can outlive the peer's
 // idle timeout. Don't leave OAuth sockets in the shared HTTP/1.1 pool for
@@ -33,8 +45,9 @@ export async function boundedStream(
   const parser = sse
     ? createParser({
         onEvent: ({ data }) => {
-          if (done) return;
-          const value = JSON.parse(data);
+          // A priming event can set a stream ID without an RPC payload.
+          if (done || data === "") return;
+          const value = envelope(data);
           if (value.id !== undefined) {
             text = data;
             done = true;
@@ -115,22 +128,29 @@ export async function modernRequest(
     ?.split(";")[0]
     ?.trim()
     .toLowerCase();
-  if (type !== "application/json" && type !== "text/event-stream") {
+  // Keep HTTP failures (including JSON 401 pages) on the normal auth path.
+  // Only a missing tools/list method can describe a tool-less server.
+  const missingTools = response.status === 404 && method === "tools/list";
+  if (
+    (!response.ok && !missingTools) ||
+    (type !== "application/json" && type !== "text/event-stream")
+  ) {
     await response.body?.cancel();
+    if (response.ok) throw new McpResponseFormat("Content-Type");
     throw Error("Unexpected MCP HTTP " + response.status);
   }
-  const message: Envelope = JSON.parse(
+  const message = envelope(
     await boundedStream(response.body, 2 ** 20, type === "text/event-stream"),
   );
-  if (message.jsonrpc !== "2.0" || id !== message.id)
-    throw Error("MCP ID mismatch");
+  const hasError = Object.hasOwn(message, "error");
   if (
-    response.status === 404 &&
-    message.error?.code === -32601 &&
-    method === "tools/list"
+    id !== message.id ||
+    Object.hasOwn(message, "result") === hasError ||
+    (hasError && !Number.isInteger(message.error?.code))
   )
-    return { tools: [] };
-  if (!response.ok || message.error || !message.result)
+    throw new McpResponseFormat("JSON-RPC");
+  if (missingTools && message.error?.code === -32601) return { tools: [] };
+  if (!response.ok || hasError)
     throw Error("MCP RPC failure " + (message.error?.code ?? response.status));
   return message.result;
 }

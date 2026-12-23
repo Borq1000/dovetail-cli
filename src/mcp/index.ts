@@ -21,6 +21,7 @@ import { BrowserProfile, profileTool } from "./browser-profile.js";
 import { modernRequest, oauthFetch } from "./http.js";
 import {
   McpNotDispatched,
+  McpResponseFormat,
   McpSuperseded,
   OAuthRequired,
   supersededResult,
@@ -373,16 +374,19 @@ async function rpc<T>(
       signal = AbortSignal.any([signal, remote.modern.signal]);
       const authorization = await remote.modern.authorization?.(signal);
       remote.check();
-      return schema.parse(
-        await modernRequest(
-          remote.modern.url,
-          method,
-          params,
-          signal,
-          authorization,
-          remote.modern.fetchFn,
-        ),
+      const result = await modernRequest(
+        remote.modern.url,
+        method,
+        params,
+        signal,
+        authorization,
+        remote.modern.fetchFn,
       );
+      try {
+        return schema.parse(result);
+      } catch {
+        throw new McpResponseFormat("method result");
+      }
     }
     return (await remote.client.request(
       { method, params },
@@ -390,7 +394,12 @@ async function rpc<T>(
       limit(signal),
     )) as T;
   } catch (e) {
-    if (e instanceof OAuthRequired || e instanceof McpSuperseded) throw e;
+    if (
+      e instanceof OAuthRequired ||
+      e instanceof McpSuperseded ||
+      e instanceof McpResponseFormat
+    )
+      throw e;
     throw Error(
       "MCP RPC failed. Check /mcp doctor and /mcp auth. Reconcile any pending effects.",
     );
@@ -557,10 +566,17 @@ function present(
     return JSON.stringify(result);
   }
   if (shown.length > 16000) {
-    const preview = (length: number) =>
-      JSON.stringify({ truncated: true, preview: shown.slice(0, length) });
-    const first = preview(15500);
-    return first.length <= 16000 ? first : preview(7900);
+    // The preview contains serialized JSON. Only quotes and backslashes
+    // need escaping again. Count whole Unicode code points within the cap.
+    let remaining =
+      16000 - JSON.stringify({ truncated: true, preview: "" }).length;
+    let end = 0;
+    for (const point of shown) {
+      remaining -= point === '"' || point === "\\" ? 2 : point.length;
+      if (remaining < 0) break;
+      end += point.length;
+    }
+    return JSON.stringify({ truncated: true, preview: shown.slice(0, end) });
   }
   return shown;
 }
@@ -1098,7 +1114,9 @@ export class Mcp implements Extension {
             const reason =
               e instanceof OAuthRequired
                 ? e.message + " " + name
-                : "RPC unavailable, check authorization and reconnect";
+                : e instanceof McpResponseFormat
+                  ? e.recovery(name)
+                  : "RPC unavailable, check authorization and reconnect";
             if (this.links.has(name) && this.links.get(name) !== link) {
               health.set(name, "connection replaced, repeat /mcp doctor");
               continue;
@@ -1249,12 +1267,15 @@ export class Mcp implements Extension {
         remote.check();
         this.check(id, source, signal);
       } catch (e) {
+        const format =
+          e instanceof McpResponseFormat ? e.recovery(id) : undefined;
         if (!signal.aborted)
           await this.failed(
             id,
             link,
-            "RPC unavailable, check authorization and reconnect",
+            format ?? "RPC unavailable, check authorization and reconnect",
           );
+        if (format) throw Error(format);
         if (e instanceof OAuthRequired) throw Error(e.message + " " + id);
         throw e;
       }
@@ -1497,6 +1518,12 @@ export class Mcp implements Extension {
     } catch (e) {
       await client.close();
       if (e instanceof OAuthRequired) throw Error(e.message + " " + id);
+      if (e instanceof McpResponseFormat) {
+        const reason = e.recovery(id);
+        if (this.links.get(id) === pending)
+          this.failures.set(id, { config: hash(source), reason });
+        throw Error(reason);
+      }
       if (e instanceof Error && e.message === "MCP Windows Job unavailable")
         throw Error(
           "MCP Windows Job unavailable. Check Windows PowerShell, Add-Type and Job Object support.",
@@ -1642,6 +1669,12 @@ export class Mcp implements Extension {
         : toolResult(result, link.secrets);
       return await release(text);
     } catch (e) {
+      if (e instanceof McpResponseFormat) {
+        const reason = e.recovery(id, phase !== "discovery");
+        await this.failed(id, link, reason);
+        if (phase === "discovery") throw new McpNotDispatched(reason);
+        throw Error(reason);
+      }
       if (link.profile) await link.profile.close();
       else if (this.links.get(id) === link) {
         if (link.remote && e instanceof Error && /^MCP changed/.test(e.message))
