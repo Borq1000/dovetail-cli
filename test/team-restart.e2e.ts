@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
@@ -26,8 +27,9 @@ type Packet = {
   messages: { role: string; content: string }[];
 };
 
-test(
-  "F241 hard exit during second worker: resume the same goal and board under fresh authority",
+for (const parallel of [false, true]) test(
+  "F241 hard exit during second worker: resume the same goal and board under fresh authority " +
+    (parallel ? "(parallel)" : "(sequential)"),
   { timeout: 120000 },
   async (t) => {
     const tmp = realpathSync.native(
@@ -79,15 +81,21 @@ test(
       },
       {
         key: "audit",
-        agent: "reviewer",
+        agent: parallel ? "researcher" : "reviewer",
         profile: "auditor",
-        objective: "Check report.txt against route",
+        objective: parallel
+          ? "Inspect report.txt independently"
+          : "Check report.txt against route",
         paths: [],
-        after: ["route"],
+        after: parallel ? [] : ["route"],
       },
     ];
     const packets: Packet[] = [];
     let child: ChildProcess;
+    let bothStarted!: () => void;
+    const auditorStarted = new Promise<void>((resolve) => {
+      bothStarted = resolve;
+    });
     let phase: "start" | "denied" | "claim" | "resume" = "start";
     const server = createServer(async (req, res) => {
       let body = "";
@@ -97,9 +105,12 @@ test(
       const n = packets.push(packet);
       if (model === "auditor" && phase === "start") {
         // Kill the actual CLI after dispatch, before usage or report settlement.
-        child.kill("SIGKILL");
+        if (parallel) bothStarted();
+        else child.kill("SIGKILL");
         return;
       }
+      if (parallel && model === "planner" && phase === "start")
+        await auditorStarted;
       const tool = (name: string, args: object = {}) => ({
         role: "assistant",
         tool_calls: [
@@ -204,6 +215,16 @@ test(
       tty,
       `
     import {Terminal} from "${new URL("../src/tui/index.js", import.meta.url).href}";
+    import {Store} from "${new URL("../src/store/index.js", import.meta.url).href}";
+    if (${parallel}) {
+      const append=Store.prototype.append;
+      Store.prototype.append=function(...args){
+        const event=append.apply(this,args);
+        if(event.type==="worker.candidate" && event.data.profile==="planner")
+          setImmediate(()=>console.log("PLANNER_SETTLED"));
+        return event;
+      };
+    }
     for(const s of [process.stdin,process.stdout])Object.defineProperty(s,"isTTY",{value:true});
     Terminal.prototype.write=line=>console.log(String(line));
     Terminal.prototype.ask=async label=>{
@@ -211,6 +232,7 @@ test(
       if(label.startsWith("Ограничения"))return "";
       if(label.startsWith("Проверки"))return "node --test report.test.cjs";
       if(label.startsWith("Источник"))return "fixture usage";
+      if(label.includes("workspace") && process.env.DT_REFUSE==="1")return "no";
       return label.includes("workspace")?"workspace":"yes";
     };
     Terminal.prototype.run=async function(dispatch){
@@ -218,7 +240,7 @@ test(
     };
   `,
     );
-    function launch(lines: string[], id?: string, cap?: number) {
+    function launch(lines: string[], id?: string, cap?: number, refuse = false) {
       return new Promise<string>((resolve, reject) => {
         child = execFile(
           process.execPath,
@@ -239,7 +261,11 @@ test(
           ],
           {
             cwd: root,
-            env: { ...env, DT_LINES: JSON.stringify(lines) },
+            env: {
+              ...env,
+              DT_LINES: JSON.stringify(lines),
+              DT_REFUSE: refuse ? "1" : "0",
+            },
             windowsHide: true,
             timeout: 40000,
           },
@@ -251,6 +277,10 @@ test(
               );
           },
         );
+        if (parallel && !id)
+          createInterface({ input: child.stdout! }).on("line", (line) => {
+            if (line === "PLANNER_SETTLED") child.kill("SIGKILL");
+          });
       });
     }
     function inspect() {
@@ -280,9 +310,11 @@ test(
       { id } = initial,
       written = witness();
     assert.equal(written.text, "North");
+    const models = packets.map((p) => p.model);
+    assert.deepEqual(models.slice(0, 4), ["lead", "lead", "lead", "lead"]);
     assert.deepEqual(
-      packets.map((p) => p.model),
-      ["lead", "lead", "lead", "lead", "planner", "auditor"],
+      parallel ? models.slice(4).sort() : models.slice(4),
+      parallel ? ["auditor", "planner"] : ["planner", "auditor"],
     );
     assert.equal(initial.item.state, "active");
     assert.deepEqual(
@@ -290,7 +322,8 @@ test(
       ["reported", "interrupted"],
     );
     const [route, audit] = initial.jobs;
-    const held = initial.charges.at(-1)!;
+    assert.equal(route.report?.summary, "ROUTE_NORTH");
+    const held = initial.charges.find((c) => c.finished === null)!;
     assert.equal(held.finished, null);
     assert.equal(held.meta.goalId, initial.item.id);
     assert.equal(held.meta.agentId, audit.board + "-audit");
@@ -313,6 +346,18 @@ test(
     assert.equal(packets.length, 6, disabled.slice(-1600));
     assert.match(disabled, /\/team team/);
     assert.deepEqual(inspect().charges, initial.charges);
+    if (parallel) {
+      const declined = await launch(
+        ["/team team", "/continue"],
+        id,
+        undefined,
+        true,
+      );
+      assert.match(declined, /PROMPT .*workspace/);
+      assert.equal(packets.length, 6);
+      assert.deepEqual(inspect().jobs, initial.jobs);
+      assert.deepEqual(inspect().charges, initial.charges);
+    }
     phase = "claim";
     const premature = await launch(["/team team", "/continue"], id);
     const refused = inspect();
@@ -350,7 +395,8 @@ test(
     const calls = packets.filter((p) => p.model === "auditor");
     assert.equal(calls.length, 3);
     assert.match(JSON.stringify(calls[1]), /VERIFY_EXISTING/);
-    assert.match(JSON.stringify(calls[1]), /ROUTE_NORTH/);
+    if (parallel) assert.doesNotMatch(JSON.stringify(calls[1]), /ROUTE_NORTH/);
+    else assert.match(JSON.stringify(calls[1]), /ROUTE_NORTH/);
     assert.match(calls[2].messages.at(-1)!.content, /North/);
     assert.equal(end.budget.reservedMicros, 0);
     assert.equal(end.budget.spentMicros, packets.length * 140);

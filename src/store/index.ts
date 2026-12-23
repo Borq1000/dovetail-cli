@@ -770,7 +770,7 @@ export class Store {
         "Unconfirmed instructions in " + id + " • /mail, /mail cancel ID",
       );
   }
-  saveBoard(id: string, expected: number, jobs: unknown[]) {
+  saveBoard(id: string, expected: number, jobs: unknown[], goalId?: string) {
     return this.transaction(() => {
       const reset = this.get(id, true).reset!;
       const current = this.db
@@ -780,6 +780,17 @@ export class Store {
         .get(id, reset)?.version;
       if (Number(current ?? 0) !== expected)
         throw Error("Stale task board. Reload before retry");
+      // Stopping a goal changes the queue, not the board version. Check
+      // both in this transaction. Failure cleanup and discard stay possible.
+      if (goalId) {
+        const owner = this.db
+          .prepare(
+            "SELECT json_extract(data,'$.state') AS state FROM events WHERE session=? AND seq>? AND type='task.queue' AND json_extract(data,'$.id')=? ORDER BY seq DESC LIMIT 1",
+          )
+          .get(id, reset, goalId);
+        if (owner?.state === "cancelled")
+          throw Error("Goal cancelled. Inspect /board or use /board discard");
+      }
       return this.record(id, "runtime.board", { jobs }, randomUUID());
     });
   }

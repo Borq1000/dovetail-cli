@@ -18,6 +18,8 @@ import { Broker } from "../src/broker.js";
 import { hookCommand } from "../src/extensions/hooks.js";
 import { Store } from "../src/store/index.js";
 import { GoalQueue } from "../src/queue.js";
+import { ApprovalBook } from "../src/security/approvals.js";
+import { Board } from "../src/runtime/board.js";
 import { revision } from "../src/evidence.js";
 import { evaluate } from "../src/obligations.js";
 import { Terminal } from "../src/tui/index.js";
@@ -244,6 +246,7 @@ for (const scenario of [
   "pause",
   "stop",
   "write",
+  "write-cancel-consent",
 ] as const) {
   test("F245 F247 goal control during " + scenario, async (t) => {
     const temp = realpathSync.native(
@@ -336,7 +339,7 @@ for (const scenario of [
           yield { type: "completed" };
           return;
         }
-        if (scenario === "write") {
+        if (scenario.startsWith("write")) {
           yield {
             type: "tool.complete",
             call: {
@@ -468,7 +471,7 @@ for (const scenario of [
               await io.until(() => !!this["pending"]);
               io.enter("y");
             }
-            if (scenario === "write") {
+            if (scenario.startsWith("write")) {
               await io.until(() => !!this["pending"]);
               assert.match(io.output, /late\.txt/);
             } else
@@ -547,6 +550,10 @@ for (const scenario of [
             q.list().find((x) => x.id === other.id)?.state,
             "queued",
           );
+          if (scenario === "write-cancel-consent") {
+            assert.match(io.output, /project /);
+            io.enter("project");
+          }
           io.enter(
             "/goal " + action + (scenario === "implicit" ? "" : " " + target),
           );
@@ -753,11 +760,24 @@ for (const scenario of [
           (e) => e.type === "task.queue" && e.data.state === "paused",
         ),
       );
+    if (scenario === "stop") {
+      const board = new Board(db, session.id);
+      assert.deepEqual(
+        board.list().map((job) => job.state),
+        ["blocked", "blocked"],
+      );
+      assert.throws(() => board.retry("a", "architect", "again"), /cancelled/i);
+      assert(!events.some((e) => e.type === "worker.candidate"));
+    }
     if (scenario === "approval") assert.equal(lead, 0);
-    if (scenario === "write") {
+    if (scenario.startsWith("write")) {
       assert.equal(lead, 1);
       assert(!existsSync(join(root, "late.txt")));
       assert(!events.some((e) => e.type === "operation.started"));
+      assert.deepEqual(
+        new ApprovalBook(home, root).list(config.trustVersion!),
+        [],
+      );
     }
   });
 }

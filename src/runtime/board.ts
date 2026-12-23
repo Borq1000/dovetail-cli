@@ -200,8 +200,13 @@ export class Board {
       this.jobs.some((j) => j.goalId === goalId && j.state !== "reported")
     );
   }
-  private save(next: Job[]) {
-    const event = this.db.saveBoard(this.session, this.version, next);
+  private save(next: Job[], requireOpen = true) {
+    const event = this.db.saveBoard(
+      this.session,
+      this.version,
+      next,
+      requireOpen ? next[0]?.goalId : undefined,
+    );
     this.version = event.seq;
     this.jobs = event.data.jobs;
     this.onSaved?.(this.jobs, this.version);
@@ -364,7 +369,7 @@ export class Board {
     });
     child.state = ok ? "reported" : "blocked";
     child.ended = Date.now();
-    this.save(jobs);
+    this.save(jobs, ok);
     const saved = this.jobs
       .flatMap((job) => job.consultations ?? [])
       .find((job) => job.attempt === lease.attempt)!;
@@ -402,7 +407,7 @@ export class Board {
     job.report = compactReport(report);
     job.state = report.ok ? "reported" : "blocked";
     job.ended = Date.now();
-    this.save(jobs);
+    this.save(jobs, report.ok);
   }
   retry(key: string, agent: string, feedback: string) {
     const jobs = this.list();

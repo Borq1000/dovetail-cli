@@ -247,7 +247,14 @@ export async function interactive(o: Options) {
         trusted();
         if (c.trustVersion !== generation)
           fail("Trust changed during delegation", 3);
-        work.forEach((job, i) =>
+        const reported = new Set(
+          board
+            .list()
+            .filter((j) => j.state === "reported")
+            .map((j) => j.attempt),
+        );
+        work.forEach((job, i) => {
+          if (reported.has(job.attempt)) return;
           board.report(
             job,
             outcomes?.[i] ?? {
@@ -256,8 +263,8 @@ export async function interactive(o: Options) {
               checks: [],
               paths: [],
             },
-          ),
-        );
+          );
+        });
       } catch (error) {
         for (const job of work)
           if (board.list().find((j) => j.key === job.key)?.state === "running")
@@ -644,6 +651,7 @@ export async function interactive(o: Options) {
   }
   const approvals = new Set<string>();
   const grants = new ApprovalBook(home, root);
+  let commandSignal: AbortSignal | undefined;
   async function approve(
     text: string,
     scope?: string,
@@ -655,8 +663,13 @@ export async function interactive(o: Options) {
     queued = false,
   ) {
     if (!tty) return false;
+    // Enter can resolve the dialog immediately before a stop in the same
+    // input burst. Fence the permission itself, including reusable grants.
+    const signal = team.active.get(owner)?.signal ?? commandSignal;
+    signal?.throwIfAborted();
     const generation = c.trustVersion;
     const recheck = () => {
+      signal?.throwIfAborted();
       if (c.trustVersion !== generation) {
         approvals.clear();
         grants.clear("session");
@@ -3799,6 +3812,7 @@ export async function interactive(o: Options) {
           const session = store.create(id, mode);
           let workerStatus = "failed";
           let workerSignal = signal;
+          let settled: Report | undefined;
           let started = false;
           let disconnect: (() => Promise<void>) | undefined;
           try {
@@ -3992,7 +4006,7 @@ export async function interactive(o: Options) {
             const last = out.messages.at(-1);
             const final = last?.role === "assistant" && !last.calls?.length;
             if (publishPlan) workerPlan = proposal(out, channel.member.id, id);
-            results[index] = observed.finish(
+            const report = observed.finish(
               final || out.projectDenial
                 ? out
                 : { ...out, answer: "", next: "Worker " + out.status },
@@ -4056,6 +4070,7 @@ export async function interactive(o: Options) {
               },
             });
             workerStatus = out.status;
+            settled = report;
             return candidate;
           } finally {
             try {
@@ -4080,6 +4095,24 @@ export async function interactive(o: Options) {
               tail = pending;
               await tail;
             } while (tail !== pending);
+            // A sibling can still be waiting for its provider at hard exit.
+            // Commit a finished reader after its hooks and journal drain.
+            // Authors must wait for selection, integration and root replay.
+            if (settled) {
+              if (
+                settled.ok &&
+                mode !== "build" &&
+                !settled.paths.length &&
+                detail &&
+                !branch &&
+                profiles.length > 1
+              ) {
+                workerSignal.throwIfAborted();
+                authorize();
+                board.report(detail.job, settled);
+              }
+              results[index] = settled;
+            }
           }
         },
         async choose(previews, drafts, available) {
@@ -4354,11 +4387,13 @@ export async function interactive(o: Options) {
     if (o.cmd === "resume") await reset(s, "resume");
     if (canRead()) show("Сводка Git • /status");
     await ui.run(async (line, signal) => {
+      commandSignal = signal;
       try {
         return await dispatch(line, signal);
       } catch (e) {
         show(String(e));
       } finally {
+        commandSignal = undefined;
         step = "idle";
         team.focus = selectedThread ?? "main";
         if (team.inbox().length)

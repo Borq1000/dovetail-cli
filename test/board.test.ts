@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/store/index.js";
+import { GoalQueue } from "../src/queue.js";
 import {
   Board,
   coordinator,
@@ -98,6 +99,33 @@ test("strategy stays single under insufficient resources and scales with indepen
   assert.equal(strategy("parallel frontend and backend", 10000, 5000), "team");
   assert.equal(strategy("parallel frontend and backend", 100, 5000), "single");
   assert.equal(strategy("parallel frontend and backend", 10000, 0), "single");
+});
+test("F247 cancellation fences a late report, manual retry and queued siblings across restart", (t) => {
+  const { board, store, id } = fixture(t);
+  const queue = new GoalQueue(store, id);
+  const goal = queue.add("Verify both branches");
+  queue.start(goal.id, "attempt");
+  board.plan([task("one"), task("two")], goal.id);
+  const [first] = board.claim(1);
+  queue.interrupt(goal.id, "attempt", "stop");
+  assert.throws(
+    () =>
+      board.report(first, {
+        ok: true,
+        summary: "late",
+        paths: [],
+        checks: [],
+      }),
+    /cancelled/i,
+  );
+  const restored = new Board(store, id);
+  const before = restored.list();
+  assert.throws(() => restored.retry("one", "qa", "again"), /cancelled/i);
+  assert.throws(() => restored.claim(1), /cancelled/i);
+  assert.deepEqual(new Board(store, id).list(), before);
+  restored.discard();
+  restored.plan([task("next")], queue.add("New task").id);
+  assert.equal(restored.claim(1)[0].key, "next");
 });
 test("F241 legacy board keeps its original owner and reported jobs across later turns", async (t) => {
   const { board, store, id } = fixture(t);
