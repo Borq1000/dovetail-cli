@@ -534,7 +534,17 @@ export class Store {
     data: unknown,
     turnId: string = randomUUID(),
   ): Event {
-    return this.transaction(() => this.record(id, type, data, turnId));
+    return this.transaction(() => {
+      // Keep the unresolved-effect check in the same writer transaction as the receipt.
+      if (
+        type === "task.queue" &&
+        ["active", "awaiting_confirmation", "completed"].includes(
+          (data as { state: string }).state,
+        )
+      )
+        this.assertResolved();
+      return this.record(id, type, data, turnId);
+    });
   }
   private assertMailHandled(id: string) {
     const pending = new Set<string>();

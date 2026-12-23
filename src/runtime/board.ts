@@ -328,6 +328,7 @@ export class Board {
   }
 }
 export type ControlTools = {
+  applied?: () => string[];
   tools: Tool[];
   call: (call: Call, signal: AbortSignal) => Promise<string>;
 };

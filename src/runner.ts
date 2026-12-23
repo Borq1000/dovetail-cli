@@ -201,8 +201,8 @@ async function runInner(o: Run) {
         config.settings.custom?.read !== "allow")
     )
       fail("Read access required for verification", 3);
-    if (broker.db.unknown(broker.id).length)
-      fail("Unresolved effect during verification", 3);
+    db.assertResolved();
+    if (broker.db !== db) broker.db.assertResolved();
     return config.root;
   }
   let previous = 0;
@@ -431,7 +431,11 @@ async function runInner(o: Run) {
           const content = await control.call(call, signal);
           signal.throwIfAborted();
           verifyGrant();
-          return { ok: true, content: config.clean(content) };
+          return {
+            ok: true,
+            content: config.clean(content),
+            paths: call.name === "team_run" ? control.applied?.() : undefined,
+          };
         }
         const handle = handlers.get(call.name);
         if (!handle) fail("Unregistered tool", 3);

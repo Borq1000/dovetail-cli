@@ -74,8 +74,7 @@ export class GoalQueue {
   }
   private current() {
     if (!this.readable()) throw Error("Read access required for verification");
-    if (this.db.unknown(this.session).length)
-      throw Error("Reconcile unknown operations first");
+    this.db.assertResolved();
     return revision(this.db.root);
   }
   previous(id: string): Goal | undefined {
@@ -270,8 +269,7 @@ export class GoalQueue {
       case "start":
         if (items.some((t) => t.state === "active" && t.id !== id))
           throw Error("Another task is active");
-        if (this.db.unknown(this.session).length)
-          throw Error("Reconcile unknown operations first");
+        this.db.assertResolved();
         delete item.receipt;
         item.state = "active";
         break;

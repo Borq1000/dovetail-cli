@@ -149,6 +149,7 @@ export async function interactive(o: Options) {
       fail("Specialist outside the approved roster: " + name)
     );
   }
+  const integrated = new Set<string>();
   async function schedule(
     signal: AbortSignal,
     reviewersOnly = useTeam === "review",
@@ -949,7 +950,9 @@ export async function interactive(o: Options) {
         accounting: { strategyRun: turn },
         control: management && {
           ...management,
+          applied: () => [...integrated],
           call: (cmd, sig) => {
+            if (cmd.name === "team_run") integrated.clear();
             if (cmd.name === "team_retry") rework = true;
             return management.call(cmd, sig);
           },
@@ -1335,7 +1338,9 @@ export async function interactive(o: Options) {
         show([...attached]);
         break;
       case "context": {
-        const { bytes, capacity, pinned } = context(db.currentGoal(id)?.queueId);
+        const { bytes, capacity, pinned } = context(
+          db.currentGoal(id)?.queueId,
+        );
         show({
           attachments: [...attached],
           pinned: pinned?.refs ?? [],
@@ -2520,7 +2525,9 @@ export async function interactive(o: Options) {
     );
     const inputs: string[] = [];
     const snapshots: import("./store/memory.js").MemorySnapshot[] = [];
-    const accounts = profiles.map(id => memoryRecipient(id, c.profile(id), granted));
+    const accounts = profiles.map((id) =>
+      memoryRecipient(id, c.profile(id), granted),
+    );
     for (const detail of details ?? []) {
       const memory = db.knowledge.snapshot(s.id, {
         recipient: accounts[inputs.length],
@@ -2567,7 +2574,12 @@ export async function interactive(o: Options) {
       writer();
       if (!granted || c.trustVersion !== granted)
         fail("Worker permission revoked", 3);
-      if (profiles.some((id, i) => accounts[i] !== memoryRecipient(id, c.profile(id), granted)))
+      if (
+        profiles.some(
+          (id, i) =>
+            accounts[i] !== memoryRecipient(id, c.profile(id), granted),
+        )
+      )
         fail("Worker recipient changed during approval", 3);
       db.assertResolved();
       if (broker.files.hasPending())
@@ -2889,6 +2901,8 @@ export async function interactive(o: Options) {
             transferred = true;
             return effect;
           });
+          if (kind === "board")
+            for (const path of patch.paths) integrated.add(path);
           record("worker.applied", receipt);
         },
       });

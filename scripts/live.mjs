@@ -176,7 +176,7 @@ try {
     budget,
     send: "workspace",
     task: "Correct the member discount in rates.json. A member must pay 85 on a base price of 100. Preserve all unrelated fields. Use check_rates before and after the edit, read_file before replace_text. No shell is available.",
-    goal: { acceptanceChecks: ["regression:check_rates"] },
+    goal: { acceptanceChecks: ["regression:check_rates", "contains:rates.json=15"] },
     limits: { maxSteps: 10, maxActions: 15, timeoutMs: 180000 },
     emit: (type, data) => db.append(session.id, type, data),
   });

@@ -70,7 +70,8 @@ function criterion(input: string): Criterion {
   return { kind: "command", command: value, expected: "exit 0" };
 }
 
-type Contract = Pick<Goal, "objective" | "acceptanceChecks" | "constraints">;
+type Contract = Pick<Goal, "objective" | "acceptanceChecks" | "constraints"> &
+  Partial<Pick<Goal, "artifacts">>;
 
 /** Only narrow, unambiguous forms can supply a machine-checkable contract.
  * Free text, review and constraints require a separate user decision. */
@@ -81,9 +82,18 @@ export function criteria(goal: Contract): Criterion[] {
     .match(
       /^(?:create|write|создай(?:те)?|запиши(?:те)?)\s+(?:(?:the )?file |файл )?[`"']?([\p{L}\p{N}_.\/-]+\.[\p{L}\p{N}_-]+)[`"']?(?:\s+(?:containing the exact text|с точным текстом)\s+("[^"\n]*"|[\p{L}\p{N}_-]+))?/iu,
     );
-  let subjective =
-    !list.length ||
-    list.every((c) => ["exists", "maxBytes", "command"].includes(c.kind));
+  // A named test, arbitrary output, or a pre-existing unrelated file cannot
+  // establish a free-form requirement. Require a concrete deliverable of
+  // this attempt and an independent procedure for partial text matches.
+  const procedure = list.some((c) => "command" in c);
+  let subjective = !list.some(
+    (c) =>
+      "path" in c &&
+      goal.artifacts?.includes(c.path) &&
+      (c.kind === "file" ||
+        c.kind === "sha256" ||
+        (c.kind === "contains" && procedure)),
+  );
   if (artifact) {
     const [, path, value] = artifact;
     const exact = value && artifact[0] === goal.objective.trim();

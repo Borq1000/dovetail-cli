@@ -206,3 +206,34 @@ for (const task of [
     assert.notEqual(queue.finish(x.task.id, x.out).state, "completed");
   });
 }
+
+test("G03 unconnected smoke output and an unchanged unrelated file cannot authorize a product", async (t) => {
+  const { run, queue, artifact } = fixture(t);
+  writeFileSync(artifact, "Hello");
+  for (const checks of [
+    ["output:node --test smoke=smoke"],
+    ["file:report.txt=Hello", "node --test smoke"],
+    ["contains:report.txt=ell", "node --test smoke"],
+  ]) {
+    const { task, out } = await run(
+      "Реализуй веб-приложение с авторизацией",
+      checks,
+    );
+    assert.equal(out.status, "awaiting_confirmation", checks.join());
+    assert.equal(queue.finish(task.id, out).state, "awaiting_confirmation");
+  }
+});
+test("G05 a pending effect in any project session suspends manual approval", async (t) => {
+  const { db, queue, run } = fixture(t);
+  const { task, out } = await run("Check the theme");
+  const { attemptId, evaluation } = queue.finish(task.id, out).receipt!;
+  const peer = db.create("demo").id;
+  db.begin(peer, "interrupted", {});
+  assert.equal(queue.list()[0].state, "stale");
+  assert.throws(() => queue.approve(task.id, attemptId, evaluation.revision));
+  db.finish(peer, "interrupted", {});
+  assert.equal(
+    queue.approve(task.id, attemptId, evaluation.revision).state,
+    "completed",
+  );
+});
