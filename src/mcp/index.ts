@@ -414,7 +414,11 @@ function checkDestination(home: string, server: Server, publish = false) {
     bindEnvironment(home, server.bearerEnv, target, publish);
   }
 }
-function present(value: unknown, secrets: string[]) {
+function present(
+  value: unknown,
+  secrets: string[],
+  page?: "resources" | "prompts",
+) {
   const shown = JSON.stringify(value, (key, v) => {
     // Replacing a JSON value still exposes its key. Drop the entire field
     // when the peer has echoed a credential in the property name.
@@ -434,9 +438,55 @@ function present(value: unknown, secrets: string[]) {
           .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/g, "$1[redacted]")
       : v;
   });
-  if (shown.length > 16000)
-    return JSON.stringify({ truncated: true, preview: shown.slice(0, 15500) });
+  if (shown.length > 16000 && page) {
+    // Keep complete entries and the sanitized continuation, not a quoted
+    // preview whose escaping can itself exceed the local display limit.
+    const data = JSON.parse(shown);
+    const entries: unknown[] = [];
+    const result = {
+      truncated: true,
+      nextCursor: data.nextCursor,
+      [page]: entries,
+    };
+    let remaining = 16000 - JSON.stringify(result).length;
+    assert(remaining >= 0, "MCP catalogue cursor too large");
+    for (const entry of data[page] ?? []) {
+      remaining -= JSON.stringify(entry).length + (entries.length ? 1 : 0);
+      if (remaining < 0) break;
+      entries.push(entry);
+    }
+    return JSON.stringify(result);
+  }
+  if (shown.length > 16000) {
+    const preview = (length: number) =>
+      JSON.stringify({ truncated: true, preview: shown.slice(0, length) });
+    const first = preview(15500);
+    return first.length <= 16000 ? first : preview(7900);
+  }
   return shown;
+}
+async function listPage(
+  remote: Remote,
+  kind: "resources" | "prompts",
+  cursor: string | undefined,
+  signal: AbortSignal,
+) {
+  const api = await import("@modelcontextprotocol/sdk/types.js");
+  return kind === "resources"
+    ? rpc(
+        remote,
+        "resources/list",
+        { cursor },
+        api.ListResourcesResultSchema,
+        signal,
+      )
+    : rpc(
+        remote,
+        "prompts/list",
+        { cursor },
+        api.ListPromptsResultSchema,
+        signal,
+      );
 }
 function checkArguments(value: unknown, depth = 0) {
   if (depth >= 12) throw new McpNotDispatched("MCP arguments too deep");
@@ -496,6 +546,30 @@ function toolResult(
 
 export class Mcp implements Extension {
   private links = new Map<string, Link>();
+  // Only local descriptions of failures, scoped to this configuration.
+  private failures = new Map<string, { config: string; reason: string }>();
+  private async failed(id: string, link: Link, reason: string) {
+    if (this.links.get(id) !== link) return;
+    this.failures.set(id, { config: hash(link.source), reason });
+    await this.disconnect(id).catch(() => {});
+  }
+  private diagnosis(id: string, s: Server, link?: Link) {
+    if ("command" in s && !existsSync(s.command)) return "Executable missing";
+    try {
+      secretsFor(s);
+      if (this.session(id, s)?.hasGrant === false)
+        return "No OAuth grant. Run /mcp auth " + id;
+    } catch {
+      return "missing credential";
+    }
+    const config = JSON.stringify(s);
+    if (link && link.source !== config)
+      return "configuration changed, reconnect";
+    const failure = this.failures.get(id);
+    return !link && failure?.config === hash(config)
+      ? failure.reason
+      : "config valid";
+  }
   private readonly binding?: WorkspaceBinding;
   private get projectKey() {
     return this.binding?.check() ?? this.scope.project;
@@ -744,6 +818,7 @@ export class Mcp implements Extension {
         "Config changed, retry",
       );
       atomic(this.path(project), { version: 1, servers: map });
+      this.failures.delete(id);
       if (previous)
         await previous.logout(signal, () => {
           throw Error("Local cleanup only");
@@ -784,32 +859,67 @@ export class Mcp implements Extension {
             );
             continue;
           }
-          if (!remote.modern && !remote.client.getServerCapabilities()?.tools) {
-            health.set(name, "no tool discovery advertised, RPC not tested");
-            continue;
-          }
           try {
+            const caps = remote.client.getServerCapabilities();
+            if (!remote.modern && !caps?.tools) {
+              const kind = caps?.resources
+                ? "resources"
+                : caps?.prompts
+                  ? "prompts"
+                  : undefined;
+              if (!kind) {
+                health.set(name, "no catalogue advertised, RPC not tested");
+                continue;
+              }
+              if (
+                !(await this.approve(
+                  "MCP " +
+                    name +
+                    " doctor " +
+                    kind +
+                    "/list • check first page without displaying contents",
+                ))
+              ) {
+                health.set(name, "probe declined, no RPC");
+                continue;
+              }
+              this.check(name, link.source, signal);
+              await listPage(
+                remote,
+                kind,
+                undefined,
+                AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+              );
+              remote.check();
+              this.check(name, link.source, signal);
+              health.set(name, kind + "/list verified");
+              continue;
+            }
             const tools = await discover(
               name,
               remote,
               AbortSignal.any([signal, AbortSignal.timeout(8000)]),
               server,
             );
+            remote.check();
             this.check(name, link.source, signal);
             if (JSON.stringify(tools) !== JSON.stringify(link.tools)) {
               health.set(name, "tool list changed, reconnect");
-              await this.disconnect(name);
+              await this.failed(name, link, "tool list changed, reconnect");
             } else health.set(name, "tools/list verified");
           } catch (e) {
-            await this.disconnect(name).catch(() => {});
             signal.throwIfAborted();
             this.scope.guard?.();
-            health.set(
-              name,
+            const reason =
               e instanceof OAuthRequired
                 ? e.message + " " + name
-                : "RPC unavailable, check authorization and reconnect",
-            );
+                : "RPC unavailable, check authorization and reconnect";
+            if (this.links.has(name) && this.links.get(name) !== link) {
+              health.set(name, "connection replaced, repeat /mcp doctor");
+              continue;
+            }
+            await this.failed(name, link, reason);
+            health.set(name, reason);
           }
         }
       }
@@ -841,22 +951,10 @@ export class Mcp implements Extension {
                   ? "project"
                   : "global",
               ...(action === "doctor"
-                ? {
-                    probe: health.get(name) ?? "not connected, no RPC",
-                    diagnosis:
-                      "command" in s && !existsSync(s.command)
-                        ? "Executable missing"
-                        : (() => {
-                            try {
-                              secretsFor(s);
-                              if (this.session(name, s)?.hasGrant === false)
-                                return "No OAuth grant. Run /mcp auth " + name;
-                              return "config valid";
-                            } catch {
-                              return "missing credential";
-                            }
-                          })(),
-                  }
+                ? { probe: health.get(name) ?? "not connected, no RPC" }
+                : {}),
+              ...(action === "doctor" || action === "status"
+                ? { diagnosis: this.diagnosis(name, s, link) }
                 : {}),
             };
           }),
@@ -902,6 +1000,12 @@ export class Mcp implements Extension {
       }
       const remote = link.remote;
       assert(remote, "No remote catalogue");
+      const capability =
+        action === "read" || action === "resources" ? "resources" : "prompts";
+      assert(
+        remote.modern || remote.client.getServerCapabilities()?.[capability],
+        "MCP " + capability + " not advertised",
+      );
       assert(
         await this.approve(
           "MCP " +
@@ -909,17 +1013,18 @@ export class Mcp implements Extension {
             " " +
             action +
             " " +
-            rest.join(" ") +
+            input +
             " • untrusted data for local review only",
         ),
         "MCP permission denied",
       );
       const api = await import("@modelcontextprotocol/sdk/types.js");
       this.check(id, source, signal);
-      let value: unknown;
+      let request: Promise<unknown>;
+      let page: "resources" | "prompts" | undefined;
       if (action === "read") {
         assert(rest.length === 1, "Expected resource URI");
-        value = await rpc(
+        request = rpc(
           remote,
           "resources/read",
           { uri: rest[0] },
@@ -928,14 +1033,14 @@ export class Mcp implements Extension {
         );
       } else if (action === "prompt") {
         assert(rest[0], "Expected prompt name");
-        const fields = JSON.parse(rest.slice(1).join(" ") || "{}");
+        const fields = JSON.parse(input.slice(rest[0].length).trim() || "{}");
         assert(
           fields &&
             typeof fields === "object" &&
             !Array.isArray(fields) &&
             Object.values(fields).every((x) => typeof x === "string"),
         );
-        value = await rpc(
+        request = rpc(
           remote,
           "prompts/get",
           { name: rest[0], arguments: fields },
@@ -943,27 +1048,25 @@ export class Mcp implements Extension {
           signal,
         );
       } else {
-        assert(rest.length <= 1);
-        const params = { cursor: rest[0] };
-        value =
-          action === "prompts"
-            ? await rpc(
-                remote,
-                "prompts/list",
-                params,
-                api.ListPromptsResultSchema,
-                signal,
-              )
-            : await rpc(
-                remote,
-                "resources/list",
-                params,
-                api.ListResourcesResultSchema,
-                signal,
-              );
+        page = capability;
+        request = listPage(remote, page, input || undefined, signal);
       }
-      this.check(id, source, signal);
-      return present(value, link.secrets);
+      let value: unknown;
+      try {
+        value = await request;
+        remote.check();
+        this.check(id, source, signal);
+      } catch (e) {
+        if (!signal.aborted)
+          await this.failed(
+            id,
+            link,
+            "RPC unavailable, check authorization and reconnect",
+          );
+        if (e instanceof OAuthRequired) throw Error(e.message + " " + id);
+        throw e;
+      }
+      return present(value, link.secrets, page);
     }
     assert(
       ["connect", "auth", "reconnect", "restart"].includes(action) &&
@@ -1097,7 +1200,13 @@ export class Mcp implements Extension {
     let closed = false;
     client.onclose = () => {
       closed = true;
-      if (this.links.get(id)?.remote?.client === client) this.links.delete(id);
+      if (this.links.get(id)?.remote?.client === client) {
+        this.failures.set(id, {
+          config: hash(source),
+          reason: "RPC unavailable, connection closed, reconnect",
+        });
+        this.links.delete(id);
+      }
     };
     try {
       if ("url" in server && server.protocol === "2026-07-28")
@@ -1144,6 +1253,7 @@ export class Mcp implements Extension {
         if (operation?.remote === remote) operation.check();
       };
       this.links.set(id, { generation, remote, tools, source, secrets });
+      this.failures.delete(id);
       return tools.map((t) => t.name).join("\n") || "No MCP tools";
     } catch (e) {
       await client.close();
@@ -1155,6 +1265,12 @@ export class Mcp implements Extension {
         )
       )
         throw Error(e.message.split(".")[0]);
+      if (this.links.get(id) === pending)
+        this.failures.set(id, {
+          config: hash(source),
+          reason:
+            "Connection failed. Check authorization and protocol, then reconnect",
+        });
       throw Error(
         "MCP connection failed. Check credentials via /mcp auth and protocol with /mcp doctor.",
       );
@@ -1265,7 +1381,24 @@ export class Mcp implements Extension {
       return await release(text);
     } catch (e) {
       if (link.profile) await link.profile.close();
-      else if (this.links.get(id) === link) await this.disconnect(id);
+      else if (this.links.get(id) === link) {
+        if (link.remote && e instanceof Error && /^MCP changed/.test(e.message))
+          this.failures.set(id, {
+            config: hash(link.source),
+            reason: "MCP changed, reconnect to review capabilities",
+          });
+        else if (
+          link.remote &&
+          e instanceof Error &&
+          e.message.startsWith("MCP RPC failed.")
+        )
+          this.failures.set(id, {
+            config: hash(link.source),
+            reason:
+              "RPC unavailable. Reconcile pending effects before reconnecting",
+          });
+        await this.disconnect(id);
+      }
       // SDK HTTP obtains its token inside client.request. Only a local
       // pre-send refusal here proves that no tool body was sent.
       // HTTP 401 and other remote errors still have an unknown outcome.
