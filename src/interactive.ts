@@ -1,4 +1,10 @@
-import {workspaceKey} from "./security/workspace.js";
+import { workspaceKey } from "./security/workspace.js";
+import {
+  bindDiscussion,
+  discussion,
+  validateDiscussion,
+  type Discussion,
+} from "./runtime/discussion.js";
 import {
   Board,
   ownsPath,
@@ -255,6 +261,20 @@ export async function interactive(o: Options) {
     show({ statusline: fields ?? widgets, theme, notifications });
     return true;
   }
+  let selectedThread: string | undefined;
+  function reopen(id: string) {
+    writer();
+    trusted();
+    if (s.mode === "ask" || broker.permission === "custom")
+      fail("Worker session disabled by current policy", 3);
+    if (team.active.size) fail("Wait for active agents to finish");
+    db.assertResolved();
+    if (broker.files.hasPending())
+      fail("Review /recover before opening another agent", 3);
+    if (team.inbox(id).length)
+      fail("Resolve pending /mail before reopening a worker", 3);
+    return discussion(db, s.id, c, registry, id);
+  }
   function control(line: string) {
     const [cmd, arg] = split(line.slice(1));
     const [who, action] = split(arg);
@@ -283,6 +303,7 @@ export async function interactive(o: Options) {
         trusted();
         show({
           focus: team.focus,
+          approvals: team.awaiting(),
           agents: team.list(),
           mail: team.inbox().map(({ text, ...x }) => x),
         });
@@ -301,6 +322,28 @@ export async function interactive(o: Options) {
         return true;
       case "agent": {
         const member = team.active.get(who);
+        if (action === "open") {
+          if (team.active.size)
+            fail("Wait for active agents to finish. Use /agent ID to steer.");
+          // A failed open must not silently route the next message to the main model.
+          selectedThread = "unavailable";
+          const session = reopen(who);
+          selectedThread = who;
+          team.focus = who;
+          show({
+            agent: who,
+            profile: session.profile,
+            mode: "read-only",
+            context: JSON.parse(session.context),
+            back: "/agent main",
+          });
+          return true;
+        }
+        if (!action && who === "main") {
+          if (selectedThread && team.active.size)
+            fail("Wait for this turn to finish");
+          selectedThread = undefined;
+        }
         if (action === "log") {
           trusted();
           show(team.history(who));
@@ -313,7 +356,7 @@ export async function interactive(o: Options) {
         else if (action === "pause") member.pause();
         else if (action === "resume") member.resume();
         else if (action === "stop") member.stop();
-        else fail("/agent ID [pause|resume|stop|log]");
+        else fail("/agent ID [open|pause|resume|stop|log]");
         show({ focus: team.focus, agents: canRead() ? team.list() : [] });
         return true;
       }
@@ -336,6 +379,7 @@ export async function interactive(o: Options) {
     choose: (id) => {
       trusted();
       if (!team.active.has(id) && id !== "main") fail("No active agent " + id);
+      if (selectedThread && id === "main") selectedThread = undefined;
       team.focus = id;
     },
     steer: (t) => {
@@ -400,6 +444,9 @@ export async function interactive(o: Options) {
     scope?: string,
     request?: GrantRequest,
     edit?: ActionEdit,
+    owner = "main",
+    category?: string,
+    queued = false,
   ) {
     if (!tty) return false;
     const generation = c.trustVersion;
@@ -430,9 +477,22 @@ export async function interactive(o: Options) {
       }
     }
     if (!request && scope && approvals.has(scope)) return true;
+    const ask = (label: string) =>
+      queued
+        ? ui.ask(label)
+        : team.decision(
+            owner,
+            category ??
+              (scope?.startsWith("send:")
+                ? "send"
+                : (request?.name ??
+                  team.active.get(owner)?.member.tool ??
+                  "confirm")),
+            () => ui.ask(label),
+          );
     if (scope?.startsWith("send:")) {
       show(text);
-      const answer = await ui.ask(
+      const answer = await ask(
         "y один запрос • workspace все разрешённые данные проекта и вывод инструментов этому получателю до конца запуска • N отказ ",
       );
       recheck();
@@ -447,7 +507,7 @@ export async function interactive(o: Options) {
       show(
         "По умолчанию фиксируются все входы. Для изменения кода между тестами укажите существующие файлы через запятую, например session src/app.ts. Их код сможет выполняться в изолированной копии.",
       );
-    const answer = await ui.ask(
+    const answer = await ask(
       request
         ? tr(
             "y один раз • task до конца запуска • session до смены сеанса • project для проекта • до 20 повторов и 24 ч • N отказ ",
@@ -474,7 +534,7 @@ export async function interactive(o: Options) {
     if (edit && lifetime === "edit") {
       const update =
         rest ||
-        (await ui.ask(
+        (await ask(
           tr(
             'Поля JSON, например {"argv":["--test"]} • остальные сохраняются • пусто для отмены ',
             'JSON fields, e.g. {"argv":["--test"]} • others stay as shown • blank cancels ',
@@ -597,6 +657,7 @@ export async function interactive(o: Options) {
     assigned.clear();
     systemPreferences = "";
     ui.clearHistory();
+    selectedThread = undefined;
     s = next;
     budget = nextBudget;
     approvals.clear();
@@ -1147,6 +1208,37 @@ export async function interactive(o: Options) {
     const id = s.id;
     if (!["hooks", "exit"].includes(name) || !line.startsWith("/"))
       assertPrompt(db, id, line);
+    if (selectedThread !== undefined) {
+      if (!line.startsWith("/") || line.startsWith("//")) {
+        const question = line.startsWith("//") ? line.slice(1) : line;
+        if (!question.trim()) return;
+        if (Buffer.byteLength(question) > 4096)
+          fail("Use a question of at most 4096 bytes");
+        const thread = reopen(selectedThread);
+        await workers(
+          "discussion",
+          thread.role,
+          question,
+          signal,
+          undefined,
+          thread,
+        );
+        return;
+      }
+      if (
+        ![
+          "agent",
+          "agents",
+          "dashboard",
+          "help",
+          "exit",
+          "usage",
+          "mail",
+        ].includes(name) &&
+        line !== "/trust off"
+      )
+        fail("Use /agent main to leave the read-only worker session");
+    }
     if (!line.startsWith("/") || line.startsWith("//")) {
       if (line.startsWith("@")) {
         const ref = line.slice(1).trim();
@@ -1764,7 +1856,12 @@ export async function interactive(o: Options) {
           if (sessions.some((item) => item.readOnly))
             fail("Other sessions active", 3);
           const paths = sessions.map((item) =>
-            join(home, "patches", hash(workspaceKey(home,root)), hash(item.id)),
+            join(
+              home,
+              "patches",
+              hash(workspaceKey(home, root)),
+              hash(item.id),
+            ),
           );
           if (
             await approve(
@@ -1794,7 +1891,12 @@ export async function interactive(o: Options) {
         }
         const target = arg ? db.resume(arg) : s;
         try {
-          const path = join(home, "patches", hash(workspaceKey(home,root)), hash(target.id));
+          const path = join(
+            home,
+            "patches",
+            hash(workspaceKey(home, root)),
+            hash(target.id),
+          );
           if (await approve(fmt(db.previewForget(target.id)) + "\n" + path)) {
             db.forget(target.id);
             ui.clearHistory();
@@ -2503,6 +2605,7 @@ export async function interactive(o: Options) {
     text: string,
     signal: AbortSignal,
     jobs?: Job[],
+    thread?: Discussion,
   ): Promise<Report[] | undefined> {
     trusted();
     writer();
@@ -2545,13 +2648,16 @@ export async function interactive(o: Options) {
       !["plan", "research", "build", "review"].includes(role)
     )
       fail("Unknown role");
-    const profiles = details
-      ? details.map((x) => x.profile)
-      : kind === "compare"
-        ? role.split(",")
-        : [routes.get(role) || s.profile];
-    const mode: Mode =
-      kind === "compare" || role === "build"
+    const profiles = thread
+      ? [thread.profile]
+      : details
+        ? details.map((x) => x.profile)
+        : kind === "compare"
+          ? role.split(",")
+          : [routes.get(role) || s.profile];
+    const mode: Mode = thread
+      ? "review"
+      : kind === "compare" || role === "build"
         ? "build"
         : role === "review"
           ? "review"
@@ -2564,13 +2670,10 @@ export async function interactive(o: Options) {
     if (s.mode === "ask" || broker.permission === "custom")
       fail("Workers disabled by current policy", 3);
     const granted = c.trustVersion;
-    const skills = await assignedSkills(
-      home,
-      root,
-      assigned.get(role) ?? [],
-      approve,
-    );
-    const inputs: string[] = [];
+    const skills = thread
+      ? ""
+      : await assignedSkills(home, root, assigned.get(role) ?? [], approve);
+    const inputs: string[] = thread ? [thread.context] : [];
     const snapshots: import("./store/memory.js").MemorySnapshot[] = [];
     const accounts = profiles.map((id) =>
       memoryRecipient(id, c.profile(id), granted),
@@ -2610,8 +2713,15 @@ export async function interactive(o: Options) {
           root,
           budget: budget || "unlimited",
           limits,
-          send: "workspace files and tool results, no prior history",
+          send: thread
+            ? "Read-only worker session with reviewed worker context and fresh workspace reads"
+            : "workspace files and tool results, no prior history",
         }),
+        undefined,
+        undefined,
+        undefined,
+        thread?.id ?? "main",
+        thread ? "agent follow-up" : "delegation",
       ))
     )
       return;
@@ -2621,9 +2731,15 @@ export async function interactive(o: Options) {
       writer();
       if (!granted || c.trustVersion !== granted)
         fail("Worker permission revoked", 3);
-      if (kind === "board" && team.active.has("main") &&
-        team.inbox("main").some(m => m.from === "user"))
-        fail("Delegation superseded by newer user instruction. Review /mail.", 3);
+      if (
+        kind === "board" &&
+        team.active.has("main") &&
+        team.inbox("main").some((m) => m.from === "user")
+      )
+        fail(
+          "Delegation superseded by newer user instruction. Review /mail.",
+          3,
+        );
       if (
         profiles.some(
           (id, i) =>
@@ -2653,14 +2769,25 @@ export async function interactive(o: Options) {
     const batch = randomUUID();
     record("worker.started", { batch, recipients, mode, kind });
     background = profiles.length + " workers";
-    team.focus = "all";
-    show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
+    team.focus = thread?.id ?? "all";
+    if (!thread)
+      show("Адресат • все активные исполнители. /agents • /agent ID • /mail");
     let sequence = 0;
     let pending = Promise.resolve();
-    function prompts(msg: string) {
-      const response = pending.then(() => {
+    function prompts(msg: string, owner: string) {
+      const predecessor = pending;
+      const response = team.decision(owner, "MCP", async () => {
+        await predecessor;
         authorize();
-        return approve(msg);
+        return approve(
+          msg,
+          undefined,
+          undefined,
+          undefined,
+          owner,
+          "MCP",
+          true,
+        );
       });
       pending = response.then(
         () => {},
@@ -2678,8 +2805,9 @@ export async function interactive(o: Options) {
         async run(path, id, privateState) {
           const index = sequence++;
           const detail = details?.[index];
-          const spec = detail?.spec;
-          const agentId = detail?.agent ?? turn.slice(0, 8) + "-" + (index + 1);
+          const spec = detail?.spec ?? thread?.spec;
+          const agentId =
+            detail?.agent ?? thread?.id ?? turn.slice(0, 8) + "-" + (index + 1);
           const workerProfile = structuredClone(c.profile(id));
           if (spec?.effort) {
             if (
@@ -2710,7 +2838,7 @@ export async function interactive(o: Options) {
               async () => false,
               mode === "build" ? "workspace" : "read-only",
             );
-            if (spec?.mcp?.length) {
+            if (!thread && spec?.mcp?.length) {
               if (mode !== "build")
                 fail(
                   "MCP is only available to explicitly scoped build specialists",
@@ -2724,7 +2852,7 @@ export async function interactive(o: Options) {
                 spec,
                 agentId,
                 signal,
-                (msg) => prompts(msg),
+                (msg) => prompts(msg, agentId),
                 () => {
                   signal.throwIfAborted();
                   trusted();
@@ -2740,6 +2868,8 @@ export async function interactive(o: Options) {
             }
             const start = performance.now();
             const steps = new Set<unknown>();
+            if (thread && reopen(thread.id).attempt !== thread.attempt)
+              fail("Agent session changed");
             const channel = team.start(
               agentId,
               id,
@@ -2747,8 +2877,34 @@ export async function interactive(o: Options) {
               detail?.task ?? text,
               signal,
             );
+            const attribution = {
+              teamId: detail?.job.board ?? thread?.teamId ?? turn,
+              taskId: detail?.agent ?? thread?.taskId ?? turn,
+            };
+            try {
+              bindDiscussion(
+                db,
+                s.id,
+                c,
+                channel.member,
+                {
+                  ...attribution,
+                  objective: thread?.objective ?? detail?.job.objective ?? text,
+                },
+                spec,
+                thread,
+              );
+            } catch (error) {
+              channel.finish("failed", "Session binding failed");
+              throw error;
+            }
             const out = await run({
               broker: worker,
+              verifyScope: thread
+                ? () => {
+                    validateDiscussion(c, registry, thread);
+                  }
+                : undefined,
               channel,
               profile: workerProfile,
               profileId: id,
@@ -2757,9 +2913,10 @@ export async function interactive(o: Options) {
               userInstructions: spec?.instructions,
               quota: spec,
               only: spec?.tools,
-              goal: spec?.criteria?.length
-                ? { acceptanceChecks: spec.criteria }
-                : undefined,
+              goal:
+                !thread && spec?.criteria?.length
+                  ? { acceptanceChecks: spec.criteria }
+                  : undefined,
               control: detail
                 ? communication(
                     team,
@@ -2791,8 +2948,7 @@ export async function interactive(o: Options) {
               context: [skills, inputs[index]].filter(Boolean).join("\n"),
               accounting: {
                 strategyRun: turn,
-                teamId: detail?.job.board ?? turn,
-                taskId: detail?.agent ?? turn,
+                ...attribution,
                 role: spec?.name ?? role,
                 agentId: channel.member.id,
               },
@@ -3080,7 +3236,7 @@ export async function interactive(o: Options) {
         show(String(e));
       } finally {
         step = "idle";
-        team.focus = "main";
+        team.focus = selectedThread ?? "main";
         if (team.inbox().length)
           show("Есть неподтверждённые инструкции • /mail");
         output.reset();

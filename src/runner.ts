@@ -31,6 +31,7 @@ export type Run = {
   quota?: { maxTokens?: number; maxCost?: number };
 
   channel?: import("./runtime/team.js").Channel;
+  verifyScope?: () => void;
   broker: Broker;
   profile?: Profile;
   profileId: string;
@@ -121,6 +122,7 @@ async function runInner(o: Run) {
   if (restricted && (o.context || mode !== "ask"))
     fail("Project context blocked by custom read policy", 3);
   const verifyGrant = () => {
+    o.verifyScope?.();
     if (generation !== config.trustVersion) fail("Trust revoked during run", 3);
   };
   const verifyInput = (request: ModelRequest) => {
