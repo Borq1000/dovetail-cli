@@ -124,6 +124,32 @@ export function historyIdentity(root: string, home: string) {
   return st.dev + ":" + st.ino;
 }
 
+// Concurrent cold starts can both hold a shared schema lock. SQLite may
+// immediately return SQLITE_BUSY when upgrading to WAL despite busy_timeout.
+// Retry only this idempotent mode switch, before any migration or user write.
+function enableWal(db: DatabaseSync) {
+  const end = performance.now() + 5000;
+  let delay = 4;
+  for (;;) {
+    try {
+      const mode = db.prepare("PRAGMA journal_mode=WAL").get()?.journal_mode;
+      if (mode !== "wal") throw Error("History requires SQLite WAL support");
+      return;
+    } catch (error) {
+      const remaining = end - performance.now();
+      if ((error as { errcode?: number }).errcode !== 5 || remaining <= 0)
+        throw error;
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        Math.min(delay, remaining),
+      );
+      delay = Math.min(delay * 2, 64);
+    }
+  }
+}
+
 export function open(root: string, home: string) {
   let path = ":memory:";
   if (home !== path) {
@@ -137,7 +163,7 @@ export function open(root: string, home: string) {
     );
     if (path !== ":memory:") {
       if (process.platform !== "win32") chmodSync(path, 0o600);
-      db.exec("PRAGMA journal_mode=WAL");
+      enableWal(db);
     }
     const version = () =>
       Number(db.prepare("PRAGMA user_version").get()!.user_version);
