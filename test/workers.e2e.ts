@@ -157,7 +157,18 @@ test(
   { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
   (t) => runComparison(t, true, true, true),
 );
-async function runComparison(t: TestContext, isolated: boolean, promptTests = false, ask = false) {
+test(
+  "F013 Enter after incompatible selection cancels both authors before integration",
+  { skip: !process.env.DOVETAIL_WORKER_TEST_IMAGE },
+  (t) => runComparison(t, true, true, true, "cancel"),
+);
+async function runComparison(
+  t: TestContext,
+  isolated: boolean,
+  promptTests = false,
+  ask = false,
+  choice: "apply" | "cancel" = "apply",
+) {
   // The chosen author runs the same suite through two registered tools.
   // Both need approval in a private tree. Only test needs it in the checkout.
   const mixed = promptTests && !ask;
@@ -396,12 +407,17 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       ...(ask ? ["yes", "yes"] : []),
       ...(promptTests ? ["yes", "yes"] : []),
       ...(mixed ? ["yes"] : []),
-      "2",
-      ...(promptTests ? ["yes"] : []),
-      ...(mixed ? ["yes"] : []),
-      ...(isolated ? ["yes"] : []),
-      ...(promptTests ? ["yes"] : []),
+      ...(promptTests ? ["1,2"] : []),
+      ...(choice === "cancel" ? [""] : [
+        "2",
+        ...(promptTests ? ["yes"] : []),
+        ...(mixed ? ["yes"] : []),
+        ...(isolated ? ["yes"] : []),
+        ...(promptTests ? ["yes"] : []),
+      ]),
     ],
+  ];
+  if (choice === "apply") steps.push(
     ["/route review reviewer"],
     ["/delegate review Inspect chosen patch", "yes"],
     ["/usage"],
@@ -409,7 +425,7 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
     // ledger could afford it under 33000. Shared spending is at least 1840.
     ["/budget 0.033 EUR"],
     ["/delegate review No funds left", "yes"],
-  ];
+  );
   const shim = join(tmp, "keyboard.mjs");
   writeFileSync(
     shim,
@@ -453,6 +469,23 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
   assert.match(stdout, /Conflict: sum\.cjs/);
   assert.ok(stdout.includes(other));
   assert.match(stdout, /a \+ b/);
+  if (choice === "cancel") {
+    assert.equal(readFileSync(file, "utf8"), dirty);
+    assert.deepEqual(git("ls-files", "--stage"), index);
+    const db = new Store(root, home);
+    try {
+      const { id } = db.resume();
+      const events = db.events(id);
+      assert.equal(events.filter((e) => e.type === "worker.candidate").length, 2);
+      assert.equal(events.find((e) => e.type === "worker.selection_rejected")?.data.reason, "conflict");
+      assert.equal(events.find((e) => e.type === "worker.result")?.data.status, "not_applied");
+      assert(!events.some((e) => ["worker.selected", "worker.verifying", "worker.applied"].includes(e.type)));
+      assert.equal(db.usage(id).pending, 0);
+    } finally {
+      db.close();
+    }
+    return;
+  }
   assert.match(stdout, /INDEPENDENT_REVIEW_OK/);
   assert.match(stdout, /"exitCode":4/);
   if (!isolated)
@@ -499,6 +532,13 @@ async function runComparison(t: TestContext, isolated: boolean, promptTests = fa
       const batch = workers[0].data.batch;
       const comparison = events.filter((e) => e.data.batch === batch);
       const selection = comparison.find((e) => e.type === "worker.selected");
+      if (promptTests) {
+        const conflict = comparison.find((e) => e.type === "worker.selection_rejected");
+        assert(conflict && selection && conflict.seq < selection.seq);
+        assert.equal(conflict.data.reason, "conflict");
+        assert.deepEqual(conflict.data.paths, ["sum.cjs"]);
+        assert.equal(comparison.filter((e) => e.type === "worker.selected").length, 1);
+      }
       const approval = comparison.find((e) => e.type === "worker.approved");
       const applied = comparison.find((e) => e.type === "worker.applied");
       const merge = events.find(

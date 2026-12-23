@@ -4224,7 +4224,7 @@ export async function interactive(o: Options) {
             }
           }
         },
-        async choose(previews, drafts, available) {
+        async choose(previews, drafts, available, conflicts) {
           phase = "selection";
           preview = c.clean(previews);
           show(preview);
@@ -4243,12 +4243,23 @@ export async function interactive(o: Options) {
             indices.some((i) => !available.includes(i)) ||
             new Set(indices).size !== indices.length;
           const first = parse(selected);
-          if (available.length && first && rejected(first)) {
+          const overlaps =
+            first && !rejected(first) ? conflicts(first) : [];
+          if (available.length && first && (rejected(first) || overlaps.length)) {
             const numbers = available.map((i) => i + 1);
-            record("worker.selection_rejected", { batch, available: numbers });
+            record("worker.selection_rejected", {
+              batch,
+              available: numbers,
+              ...(overlaps.length && { reason: "conflict", paths: overlaps }),
+            });
             show(
-              "Выбран недоступный или повторный патч. Доступны " +
-                numbers.join(", "),
+              overlaps.length
+                ? tr(
+                    "Патчи конфликтуют. Выберите совместимые варианты или нажмите Enter для отмены. ",
+                    "Patches conflict. Choose compatible patches or press Enter to cancel. ",
+                  ) + c.clean(overlaps.join(", "))
+                : "Выбран недоступный или повторный патч. Доступны " +
+                    numbers.join(", "),
             );
             selected = await ui.ask(prompt);
             authorize();
@@ -4270,6 +4281,8 @@ export async function interactive(o: Options) {
           const indices = parse(selected);
           if (!indices || (available.length && rejected(indices)))
             fail("Invalid selection");
+          if (available.length && conflicts(indices).length)
+            fail("Conflicting selected patches");
           indices.forEach((x) => selectedIndices.add(x));
           phase = "compose";
           record("worker.selected", { batch, selected: selection() });

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { current, normalize, preview } from "../tools/files.js";
 import { redact, sensitive, safePath } from "../security/path.js";
 import { ownsPath } from "../runtime/board.js";
+import { composer, type Change } from "./compose.js";
 
 export interface Candidate {
   paths: string[];
@@ -17,13 +18,6 @@ export interface Candidate {
   /** Only the interactive caller, with a separate user decision and replay,
    * can propose a pending worker for integration. It is not a success. */
   confirmation?: string[];
-}
-interface Change {
-  path: string;
-  move?: true;
-  rename?: string;
-  before: string | null;
-  after: string | null;
 }
 export interface Comparison {
   root: string;
@@ -44,6 +38,8 @@ export interface Comparison {
     drafts: (string | null)[],
     /** Zero-based indices with a successful report and a non-empty patch. */
     available: number[],
+    /** Redacted paths requiring a narrower selection. */
+    conflicts: (indices: number[]) => string[],
   ) => Promise<number | number[]>;
   /** During the final write only the caller's own merge may be outstanding. */
   authorize?: (operation?: string) => void;
@@ -483,20 +479,15 @@ export async function compare(o: Comparison): Promise<string> {
       }),
     );
     o.signal.throwIfAborted();
-    const variants = new Map<string, Set<string | null>>();
-    for (const report of reports)
-      if (report.status === "fulfilled")
-        for (const { path, rename, after } of report.value.changes) {
-          const versions = variants.get(path) ?? new Set();
-          versions.add(JSON.stringify([rename, after]));
-          variants.set(path, versions);
-        }
-    const conflicts = [...variants]
-      .filter(([, versions]) => versions.size > 1)
-      .map(([path]) => path);
+    const compose = composer();
+    const proposals = reports.map((r) =>
+      r.status === "fulfilled" ? r.value.changes : [],
+    );
+    const { conflicts, combined } = compose(proposals);
     const output = [
       "Restricted snapshot • files " + base.size + " • omitted " + omitted,
       ...conflicts.map((path) => "Conflict: " + redact(path)),
+      ...combined.map((path) => "Compatible line edits: " + redact(path)),
       ...reports.map(
         (r, i) =>
           "[" +
@@ -521,10 +512,14 @@ export async function compare(o: Comparison): Promise<string> {
           ? [i]
           : [],
       ),
+      (indices) =>
+        compose(indices.map((i) => proposals[i])).conflicts.map((path) =>
+          redact(path),
+        ),
     );
     guard();
     if (choice === -1) return "No patch applied";
-    const merged = new Map<string, Change>();
+    const selectedPatches: Change[][] = [];
     const candidates: Candidate[] = [];
     for (const index of Array.isArray(choice) ? choice : [choice]) {
       const selected = reports[index];
@@ -545,21 +540,15 @@ export async function compare(o: Comparison): Promise<string> {
       if (candidates.includes(selected.value.result))
         throw Error("Duplicate selection");
       candidates.push(selected.value.result);
-      for (const change of selected.value.changes) {
-        const previous = merged.get(change.path);
-        if (
-          previous &&
-          (previous.after !== change.after || previous.rename !== change.rename)
-        )
-          throw Error("Conflicting selected patches: " + change.path);
-        // Identical proposals must preserve any move authorization required
-        // by either contributor, regardless of selection order.
-        if (!previous?.move) merged.set(change.path, change);
-      }
+      selectedPatches.push(selected.value.changes);
     }
-    const changes = [...merged.values()];
+    const { changes, conflicts: unresolved } = compose(selectedPatches);
+    if (unresolved.length)
+      throw Error("Conflicting selected patches: " + redact(unresolved[0]));
     if (!changes.length) return "No changes";
-    const renames = changes.flatMap((c) => (c.rename ? [c.rename] : []));
+    const destinations = changes.flatMap((c) =>
+      c.rename ? [c.rename] : c.before === null ? [c.path] : [],
+    );
     validate(o.root, base, changes);
     assertRoot();
     const proposed = new Map(base);
@@ -608,9 +597,9 @@ export async function compare(o: Comparison): Promise<string> {
       assertRoot(initial, operation);
       // An exclude rule can change during consent without changing the
       // current snapshot. Validate the future spelling before writing.
-      if (renames.length) {
-        if (git(o.root, "check-ignore", ...renames))
-          throw Error("Rename destination ignored by Git");
+      if (destinations.length) {
+        if (git(o.root, "check-ignore", ...destinations))
+          throw Error("Patch destination ignored by Git");
         guard(operation);
       }
     };
