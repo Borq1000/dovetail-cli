@@ -252,81 +252,81 @@
     "Для незавершённых запросов показан резерв"
   ],
   "F253": [
-    "Частично",
-    "normalize и usageTotals",
-    "provider-contracts.test G08, store.test A18",
-    "Различаются подтверждённый 0 и неизвестное значение, счётчик ограничен общим выводом",
-    "Некоторые API не сообщают детализацию"
+    "Полностью",
+    "src/providers/timing.ts RequestClock, src/store/metrics.ts Summary, src/providers/protocol.ts generate",
+    "test/provider-timing.test.ts, docs/http-accounting.md",
+    "При 10 выходных токенах 3 и 0 сохранены отдельно от отсутствующего показателя, 11 отклонено. За 100 входных и 10 выходных начислено 130 микроединиц без повторного учёта.",
+    "Детализация присутствует только при наличии полей в API."
   ],
   "F254": [
-    "Частично",
-    "normalize, price и settlement",
-    "provider-contracts.test G07 G08, provider-consistency.test G08",
-    "Сохранены cacheWrite=30 и неизвестное cached, учтены разные ставки",
-    "Поддержка полей конкретных поставщиков проверена локально"
+    "Полностью",
+    "src/providers/timing.ts RequestClock, src/store/metrics.ts Summary, src/providers/protocol.ts generate",
+    "test/provider-timing.test.ts, docs/http-accounting.md",
+    "Для 100 входных с 20 попаданиями, 30 записями и 10 выходными рассчитано 50 + 10 + 60 + 30. Нулевые значения отделены от пропусков. 71 + 30 отклонено.",
+    "Для неопределённой разбивки применяется консервативная локальная оценка."
   ],
   "F255": [
-    "Частично",
-    "Store.reserve, settle и charges",
-    "provider-contracts.e2e, providers.ledger.test",
-    "Сумма 130 микродолларов подтверждена по тестовому тарифу и полученному usage",
-    "Расчёт CLI не доказывает сумму в кабинете"
+    "Полностью",
+    "src/store/index.ts Store.reserve, Store.stats, src/store/metrics.ts usageBreakdown",
+    "test/cost-scope.test.ts, docs/http-accounting.md",
+    "Для 100 и 10 токенов по ставкам 1 и 3 сохранены 130 микродолларов, тариф, ID и отдельный неизвестный исход с резервом 130.",
+    "Сумма по тарифу не подтверждает выписку кабинета."
   ],
   "F256": [
-    "Частично",
-    "Store.stats и usageBreakdown с группировкой session",
-    "store.test A18 и provider-contracts.test",
-    "Общий счёт связанных веток подтверждён, детализация доступна отдельно",
-    "После удаления сеанса общие расходы анонимизируются, не проверены все переходы"
+    "Полностью",
+    "src/store/index.ts Store.reserve, Store.stats, src/store/metrics.ts usageBreakdown",
+    "test/cost-scope.test.ts, docs/http-accounting.md",
+    "Две ветви и родитель после перезапуска дают 162 и 80 микродолларов расхода, 130 резерва. Общий счёт содержит ровно 242 расхода и 130 резерва. EUR учтены отдельно.",
+    "Общая граница бюджета действует для исходного сеанса и его ветвей."
   ],
   "F257": [
     "Частично",
-    "run.accounting.taskId и /stats taskId",
-    "provider-contracts.test G08 и workers.e2e",
-    "При резерве сохраняется идентификатор задачи, у сравнения общий turn",
-    "ID одиночного запуска без очереди может смениться при продолжении"
+    "src/store/index.ts Store.reserve, Store.stats, src/store/metrics.ts usageBreakdown, src/interactive.ts task и workers",
+    "test/cost-scope.test.ts, docs/http-accounting.md",
+    "Сеансы после перезапуска, два ID задач. В первой учтены пять вызовов, повтор и резерв, расходы другой исключены.",
+    "Постоянные ID проверены на уровне учёта. Нужен также полный запуск CLI с двумя чередующимися целями."
   ],
   "F258": [
-    "Частично",
-    "run.accounting.agentId и /stats agentId",
-    "provider-contracts.test G08",
-    "Атрибуция агента B пережила неизвестный исход запроса",
-    "Исторические вызовы не имеют идентификатора агента"
+    "Полностью",
+    "Store.reserve, Store.settle, Store.markChargeUnknown, src/store/attempts.ts",
+    "test/agent-cost.e2e.ts, test/cost-scope.test.ts, docs/f258.md",
+    "Две роли на одной модели. При разрыве и переназначении critic на reviewer адрес сохранён, попытки различаются. Расход и резерв в микроединицах USD составили 340 и 100000, затем 660 и 100000, после сверки 705 и 0.",
+    "Сценарный сервер и тариф. Исторические записи без ID остаются без атрибуции."
   ],
   "F259": [
     "Частично",
-    "interactive.workers и usageBreakdown teamId",
-    "provider-contracts.test G08",
-    "Группа M объединила два обращения с раздельными валютами и удержанием",
-    "Привязка постоянных команд после повторного запуска требует проверки"
+    "src/store/index.ts Store.reserve, Store.stats, src/store/metrics.ts usageBreakdown",
+    "test/cost-scope.test.ts, docs/http-accounting.md, test/orchestration.e2e.ts",
+    "/stats strategyRun включает координатора и работников. Две группы и одиночная задача разделены, валюты учтены по отдельности. Повторный запуск в F003 суммирует десять вызовов в 900 микроединиц.",
+    "У старых вызовов метка запуска может отсутствовать. Сценарий с несколькими командами проверен в хранилище."
   ],
   "F260": [
-    "Частично",
-    "Store.stats с фильтром sessions.workspace",
-    "provider-contracts.test G08, provider-contracts.e2e",
-    "В CLI /stats role показан расход отдельного ранее созданного сеанса",
-    "Расходы вне текущего хранилища и удалённых отдельных сеансов недоступны"
+    "Полностью",
+    "Store.projectSpend, Store.forget, Store.forgetProject, src/store/schema.ts",
+    "test/cost-scope.test.ts, docs/http-accounting.md",
+    "Два проекта по два сеанса сохранили 61 и 171 микроединицу отдельно. После архива, удаления сеансов, ветвления и рестарта сумма стабильна. Полное удаление проекта затронуло только его.",
+    "После удаления последней ветви остаётся только сумма по валютам и число вызовов. Без переноса ранее утраченных данных."
   ],
   "F261": [
-    "Частично",
-    "usageBreakdown day и month, Store.reserve",
-    "provider-contracts.test G08",
-    "Дата UTC и ограничения обеих границ проверены при переносе удержания на следующий день",
-    "Часовой пояс UTC фиксирован, переходящий расход закрепляется за датой начала"
+    "Полностью",
+    "src/store/index.ts Store.reserve, Store.stats, src/store/metrics.ts usageBreakdown",
+    "test/cost-scope.test.ts, docs/http-accounting.md",
+    "Запрос 31 марта 23:59 UTC удерживает 130 после полуночи. Дневной и месячный пределы проверены параллельной ветвью. После расчёта начисление попадает только в март.",
+    "Лимиты привязаны к общему счёту ветвей. Часовой пояс UTC."
   ],
   "F262": [
-    "Частично",
-    "metrics.Summary.report.outputPerWallSecond",
-    "provider-contracts.test G08",
-    "20 токенов за 500 мс дали 40 токенов в секунду",
-    "Среднее по времени вызова с известным выводом, без отдельной скорости декодирования"
+    "Полностью",
+    "src/providers/timing.ts RequestClock, src/store/metrics.ts Summary, src/providers/protocol.ts generate",
+    "test/provider-timing.test.ts, docs/http-accounting.md",
+    "Проверена средняя скорость 40 токенов в секунду и интервальная оценка 80 при 20 токенах. При отмене без usage скорость не вычисляется.",
+    "Скорость между пакетами оценочная. Исключены ответы с инструментами или зарегистрированными токенами рассуждения."
   ],
   "F263": [
-    "Частично",
-    "runAgent, probe, Summary.report",
-    "provider-contracts.test G08, providers.ledger.test",
-    "Сохраняются длительность и время до первого события",
-    "Первое событие может не содержать видимый текст"
+    "Полностью",
+    "src/providers/timing.ts RequestClock, src/store/metrics.ts Summary, src/providers/protocol.ts generate",
+    "test/provider-timing.test.ts, docs/http-accounting.md",
+    "У 20 SSE-ответов с первым пустым кадром сверены три распределения, p50 и p95. При отмене до текста в выборку не добавлен ноль.",
+    "Первый видимый текст означает непробельный фрагмент на границе адаптера, без задержки терминала."
   ],
   "F264": [
     "Полностью",
@@ -385,11 +385,11 @@
     "Сведения поставщика отображаются только при наличии"
   ],
   "F272": [
-    "Частично",
+    "Полностью",
     "/budget, strictReservation, Store.reserve и budgetStatus",
-    "provider-contracts.test G08, provider-contracts.e2e",
-    "До отправки отклонена неподтверждённая граница, 120 при резерве 100 заморозили счёт, проверены UTC-периоды",
-    "Граница строгого режима удостоверяется оператором, отдельные аккаунты не делят единый глобальный лимит"
+    "test/budget-fork.e2e.ts, test/provider-contracts.test.ts G08, docs/http-accounting.md",
+    "При /budget 1 USD strict с двумя соединениями один запрос зарезервировал 0,60 USD, второй не дошёл до сервера. При расходе 1,20 USD после рестарта CLI показал 0,20 USD перерасхода. Увеличение лимита не отменило блокировку до сверки.",
+    "Проверка на локальном сервере и двух сессиях одного счёта. Внешнюю верхнюю границу тарифа подтверждает пользователь."
   ],
   "F273": [
     "Частично",

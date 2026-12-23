@@ -99,30 +99,30 @@
   ],
   "F055": [
     "Частично",
-    "src/security/process.ts processSchema, fingerprint и runProcess, src/broker.ts executeChecked",
-    "test/security.test.ts A11 и A20, test/policy.e2e.ts A10, test/scoped-approval.test.ts",
-    "Проверены привязка argv и окружения, отказ при недоступной изоляции и остановка дерева процессов. Bash с -c не подходит для изменяемого правила тестов",
-    "Один класс process. Не подтверждены отдельные профили и полный цикл запуска Bash, PowerShell и CMD"
+    "src/security/process-rules.ts, Broker, Config.processRules",
+    "test/process-rules.test.ts, docs/process-rules.md",
+    "В обеих ролях проверены программа, argv, каталог, окружение, лимиты, отзыв и реальный Docker Bash. Отдельно прошли команды вывода в Git Bash, PowerShell и CMD.",
+    "Для встроенной изоляции Windows PowerShell и CMD нет испытанного образа. Переход на хост при правиле запрещён."
   ],
   "F056": [
     "Частично",
-    "src/tools/git.ts git, src/broker.ts Broker.tools и effectOf",
-    "test/developer-tools.test.ts F172–174, test/tools.test.ts A02 и A17",
-    "Проверены статусы, разбиение вывода и diff новых файлов, индекс не изменён. Скрытые пути отфильтрованы",
-    "Встроенные операции Git относятся к read. Изменяющие команды через process не имеют собственной политики Git"
+    "src/tools/git-operations.ts, Broker, Config.gitPolicy",
+    "test/git-operations.test.ts, docs/git-operations.md",
+    "Обе роли. Проверены отдельная ветка, выделенный коммит и один проверенный снимок HEAD в пустом локальном bare-репозитории, запрет подмены, скрытых данных и операций вне правил.",
+    "Обычные SHA-1 репозитории и чистый индекс. Изолированная локальная передача. Сетевой push не предусмотрен."
   ],
   "F057": [
     "Частично",
-    "src/security/process.ts processToolNames и runProcess, src/broker.ts executeChecked, src/evidence.ts suite",
-    "test/approvals_conpty.py, test/access.test.ts G02, test/workers.e2e.ts A22",
-    "ConPTY и Docker повторили python3 -m unittest после изменения разрешённого исходника. Изменение теста вернуло вопрос. В отдельном контейнере прошёл тест Node",
-    "Одни права process для тестов, сборки, lint и typecheck. Изменяемые входы разрешены только узкому набору test"
+    "src/security/process-rules.ts, Broker, src/parallel/verification.ts",
+    "test/process-rules.test.ts, test/workers.e2e.ts, docs/process-rules.md",
+    "Node test, tsc, node --check и tsc --noEmit в Docker для обеих ролей. Обнаружен TS2322 с кодом 2, отклонены устаревшие согласия.",
+    "После объединения отдельно проверяется сохранение класса действия при повторе."
   ],
   "F058": [
     "Частично",
     "/deps test, см. docs/dependencies-v2.md",
-    "test/dependencies-v2.test.ts",
-    "npm ci в изолированном Docker из согласованных локальных архивов, без сетевой загрузки и скриптов установки",
+    "test/dependencies-v2.test.ts, test/process-rules.test.ts",
+    "Подтверждена установка из локальных архивов в Docker без сети и скриптов. После регрессии повторно проверен отказ без изоляции и при запрете процесса до подготовки /deps.",
     "Требуется совместимый npm lock v3 и заранее подготовленный кэш. Нет общего менеджера пакетов"
   ],
   "F059": [
