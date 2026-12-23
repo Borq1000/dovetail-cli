@@ -373,7 +373,13 @@ export class Knowledge {
       )
       .run(this.root);
   }
+  private get pauseKey() {
+    return createHash("sha256").update(this.root).digest("hex");
+  }
   forgetProject() {
+    this.db
+      .prepare("DELETE FROM project_paused WHERE key=?")
+      .run(this.pauseKey);
     this.db.prepare("DELETE FROM facts WHERE workspace=?").run(this.root);
     this.db
       .prepare("DELETE FROM project_tracking WHERE workspace=?")
@@ -390,12 +396,26 @@ export class Knowledge {
       const { reset } = this.access(id, true);
       if (!enabled) {
         this.db
+          .prepare("INSERT OR IGNORE INTO project_paused VALUES(?)")
+          .run(this.pauseKey);
+        this.db
           .prepare("DELETE FROM project_tracking WHERE workspace=?")
           .run(this.root);
         return;
       }
       if (this.enabled) return;
       this.db.prepare("INSERT INTO project_tracking VALUES(?)").run(this.root);
+      // Re-enabling must not import events from a disabled interval. Older
+      // databases may only have references indicating earlier collection.
+      if (
+        this.db
+          .prepare("DELETE FROM project_paused WHERE key=?")
+          .run(this.pauseKey).changes ||
+        this.db
+          .prepare("SELECT 1 FROM project_refs WHERE workspace=? LIMIT 1")
+          .get(this.root)
+      )
+        return;
       // Seed only explicitly enabled current history. Subsequent updates run
       // inside the same transaction that stores the original public event.
       const rows = this.db
@@ -428,6 +448,25 @@ export class Knowledge {
       case "decision":
         key = "decision:" + seq;
         break;
+      case "project.issue": {
+        if (!this.enabled) throw Error("Use /autostatus on first");
+        const exists = (kind: string) =>
+          this.db
+            .prepare(
+              "SELECT 1 FROM project_refs WHERE workspace=? AND kind=? LIMIT 1",
+            )
+            .get(this.root, kind + ":" + data.id);
+        if (data.state === "closed") {
+          if (!exists("issue") || exists("resolved"))
+            throw Error("Expected an open issue ID");
+          key = "resolved:" + data.id;
+        } else {
+          if (exists("issue") || exists("resolved"))
+            throw Error("Duplicate issue ID");
+          key = "issue:" + data.id;
+        }
+        break;
+      }
       case "project.note":
         key = "note:" + data.field;
         break;
@@ -447,8 +486,26 @@ export class Knowledge {
   }
   status() {
     const notes: Partial<Record<NoteField, string>> = {};
+    const issues = new Map<
+      string,
+      {
+        id: string;
+        text: string;
+        state: "open" | "closed";
+        source: unknown;
+        resolution?: string;
+        closedBy?: unknown;
+      }
+    >();
     const tasks: unknown[] = [],
-      checks: unknown[] = [],
+      checks: {
+        source: { session: unknown; seq: unknown; time: unknown };
+        command: string;
+        exitCode: number;
+        summary?: string;
+        revision?: string;
+        historical: true;
+      }[] = [],
       decisions: unknown[] = [];
     let updated: string | undefined,
       objective: string | undefined,
@@ -465,6 +522,21 @@ export class Knowledge {
         source = { session: r.session, seq: r.seq, time: r.time };
       updated = String(r.time);
       switch (r.type) {
+        case "project.issue": {
+          if (d.state === "open")
+            issues.set(d.id, { id: d.id, text: d.text, state: "open", source });
+          else {
+            const issue = issues.get(d.id);
+            if (issue)
+              issues.set(d.id, {
+                ...issue,
+                state: "closed",
+                resolution: d.text,
+                closedBy: source,
+              });
+          }
+          break;
+        }
         case "project.note":
           if (noteFields.includes(d.field))
             notes[d.field as NoteField] = d.text;
@@ -529,6 +601,7 @@ export class Knowledge {
         : constraints,
       checks,
       issue: notes.issue,
+      issues: [...issues.values()],
       next: notes.next ?? next,
       memory: facts.filter((f) => f.scope !== "decision"),
     };
@@ -548,6 +621,7 @@ export class Knowledge {
         stage: s.stage,
         tasks: s.tasks,
         issue: s.issue,
+        issues: s.issues,
         next: s.next,
       },
       "DECISIONS.md": { decisions: s.decisions },

@@ -386,3 +386,151 @@ test("G06 a changed objective preserves original intent separately and retires s
     db.close();
   }
 });
+
+test("F210 enabling autostatus again never backfills the disabled interval", (t) => {
+  const { home, root } = fixture(t);
+  let db = new Store(root, home);
+  try {
+    const { id } = db.create("demo");
+    db.knowledge.toggle(id, true);
+    db.append(id, "goal.updated", { objective: "included" });
+    db.knowledge.toggle(id, false);
+    db.append(id, "goal.updated", { objective: "OFF_RECORD_421" });
+    db.append(id, "task.queue", {
+      id: "sensitive",
+      objective: "OFF_RECORD_785",
+      state: "queued",
+    });
+    db.close();
+    db = new Store(root, home);
+    db.resume(id);
+    db.knowledge.toggle(id, true);
+    db.append(id, "project.note", { field: "next", text: "follow-up" });
+    const view = db.knowledge.document("STATUS.md");
+    assert.doesNotMatch(view, /OFF_RECORD/);
+    assert.match(view, /included/);
+    assert.match(view, /follow-up/);
+  } finally {
+    db.close();
+  }
+});
+
+test("F211 F212 F213 track separate issues, tasks and historical checks, protect five exports on restart", async (t) => {
+  const { home, root } = fixture(t);
+  let db = new Store(root, home),
+    session = db.create("demo", "build"),
+    approve = true;
+  const config = new Config(home, root);
+  config.trust(true);
+  const run = (arg: string, name = "project") =>
+    knowledgeCommand(
+      name,
+      arg,
+      session,
+      new Broker(config, db, session.id, async () => approve, "workspace"),
+      new AbortController().signal,
+    );
+  const paths = [
+    "STATUS.md",
+    "PROJECT.md",
+    "ROADMAP.md",
+    "DECISIONS.md",
+    "MEMORY.md",
+  ];
+  try {
+    await run("on", "autostatus");
+    for (const field of [
+      "description Editor",
+      "architecture Plugin host",
+      "stage Integration",
+      "next Verify rollback",
+    ])
+      await run("set " + field);
+    await run("issue add Retry timeout");
+    await run("issue add Incorrect count");
+    const [issue] = (db.knowledge.status() as any).issues;
+    await run("issue close " + issue.id + " Corrected timeout");
+    await assert.rejects(
+      run("issue close " + issue.id + " Repeat"),
+      /open issue/,
+    );
+    await run(
+      "save decision SQLite | local recovery | remote database",
+      "memory",
+    );
+    await run("save project Keep protected tests offline", "memory");
+    db.append(session.id, "goal.updated", {
+      objective: "Fix editor",
+      constraints: ["No upload"],
+    });
+    for (const [id, state, objective] of [
+      ["p", "completed", "Read notes"],
+      ["q", "queued", "Test editor"],
+    ])
+      db.append(session.id, "task.queue", { id, state, objective });
+    db.append(session.id, "tool.result", {
+      check: {
+        command: "npm test",
+        summary: "Initial run",
+        revision: "old",
+        exitCode: 0,
+      },
+    });
+    assert.deepEqual(readdirSync(root), []);
+    approve = false;
+    for (const path of paths)
+      await assert.rejects(run("export " + path), /approved/);
+    assert.deepEqual(readdirSync(root), []);
+    approve = true;
+    for (const path of paths) await run("export " + path);
+    const id = session.id;
+    db.close();
+    db = new Store(root, home);
+    session = db.resume(id);
+    const view = (await run("status")) as any;
+    assert.equal(view.description, "Editor");
+    assert.equal(view.architecture, "Plugin host");
+    assert.equal(view.stage, "Integration");
+    assert.equal(view.goal, "Fix editor");
+    assert.deepEqual(view.constraints, ["No upload"]);
+    assert.equal(view.next, "Verify rollback");
+    assert.deepEqual(
+      view.issues.map((v: any) => [v.text, v.state, v.resolution]),
+      [
+        ["Retry timeout", "closed", "Corrected timeout"],
+        ["Incorrect count", "open", undefined],
+      ],
+    );
+    assert.ok(view.issues[0].closedBy.seq > view.issues[0].source.seq);
+    assert.equal(view.decisions[0].text, "SQLite");
+    assert.deepEqual(
+      view.tasks.map((v: any) => v.state),
+      ["completed", "queued"],
+    );
+    assert.equal(view.checks[0].historical, true);
+    assert.equal(view.checks[0].revision, "old");
+    for (const path of paths)
+      assert.equal(
+        readFileSync(join(root, path), "utf8"),
+        db.knowledge.document(path),
+      );
+    await run("set goal Next release");
+    await run("save decision Rollback | Safety | Retry", "memory");
+    await run("save project New project note", "memory");
+    for (const path of paths) {
+      const file = join(root, path);
+      const original = readFileSync(file, "utf8");
+      await run("export " + path);
+      assert.notEqual(readFileSync(file, "utf8"), original);
+      assert.equal(readFileSync(file, "utf8"), db.knowledge.document(path));
+      writeFileSync(file, "Manual update");
+      await assert.rejects(run("export " + path), /Preserve/);
+      assert.equal(readFileSync(file, "utf8"), "Manual update");
+    }
+    await run("off", "autostatus");
+    await assert.rejects(run("issue add another"), /autostatus/);
+    assert.equal((db.knowledge.status() as any).issues.length, 2);
+  } finally {
+    db.close();
+  }
+});

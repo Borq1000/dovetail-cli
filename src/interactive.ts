@@ -816,7 +816,12 @@ export async function interactive(o: Options) {
       workspacePending: db.outstanding(),
     });
   }
-  async function reset(next: Session) {
+  async function reset(
+    next: Session,
+    source: "resume" | "transfer" | "other" = "other",
+  ) {
+    const recipientChanged =
+      source === "transfer" || next.profile !== s.profile;
     // Interactive /resume catches errors and keeps reading commands. Reject an
     // incompatible account before replacing any part of the active session.
     let nextBudget = db.budget(next.id) || o.budget;
@@ -868,7 +873,11 @@ export async function interactive(o: Options) {
       db,
       s.id,
       approve,
-      broker.permission === "workspace" ? "ask" : broker.permission,
+      broker.permission === "workspace" ||
+        (recipientChanged &&
+          ["auto", "accept-edits"].includes(broker.permission))
+        ? "ask"
+        : broker.permission,
     );
     broker.enableJobs();
     limits = { ...(latest("limits") || o.limits), ...o.overrides };
@@ -882,6 +891,65 @@ export async function interactive(o: Options) {
     calls = db.usage(s.id).calls;
     status();
     if (size) show(db.context(s.id).slice(-2000));
+    if (source === "resume" && canRead() && db.knowledge.enabled) {
+      // Only local display on explicit resume. Never add cross-session project
+      // information to the model's context, or to a profile transfer.
+      const project = db.knowledge.status();
+      const pending = db.outstanding();
+      const queue = new GoalQueue(db, s.id, canRead).list();
+      const next =
+        queue.find((q) => q.state === "active") ??
+        queue.find(
+          (q) =>
+            q.state === "paused" ||
+            q.state === "queued" ||
+            q.state === "stale" ||
+            q.state === "awaiting_confirmation",
+        );
+      const latest = project.checks.at(-1);
+      let comparison = "unknown";
+      if (latest?.revision) {
+        try {
+          comparison = latest.revision === revision(root) ? "same" : "changed";
+        } catch {
+          // No successful proof may be inferred from an unreadable workspace.
+        }
+      }
+      const operation = pending[0];
+      if (!canRead()) return;
+      show({
+        projectResume: {
+          goal: project.goal?.slice(0, 320),
+          stage: project.stage?.slice(0, 100),
+          next: project.next?.slice(0, 320),
+          openIssues: project.issues.filter((i) => i.state === "open").length,
+          task: next
+            ? {
+                id: next.id,
+                state: next.state,
+                objective: next.objective.slice(0, 240),
+              }
+            : undefined,
+          pendingCount: pending.length,
+          pending: operation,
+          lastCheck: latest
+            ? {
+                command: latest.command.slice(0, 200),
+                historical: true,
+                revision: comparison,
+              }
+            : undefined,
+          inspect: operation
+            ? operation.session === s.id
+              ? "/continue"
+              : "/resume " + String(operation.session)
+            : comparison === "changed"
+              ? "/project status · " +
+                tr("Требуется новая проверка", "Rerun verification")
+              : "/project status",
+        },
+      });
+    }
   }
   function attachment(ref: string) {
     trusted();
@@ -979,7 +1047,7 @@ export async function interactive(o: Options) {
       );
       const [method, ids] = split(choice);
       if (method === "edit") {
-        text = await ui.editor(db.handoff(s.id)?.text || original);
+        text = await ui.editor(db.handoff(s.id)?.text || db.rawHandoff(s.id));
         if (text) assertPrompt(db, s.id, text);
       } else if (method === "summary") {
         const summary = db.handoff(s.id) || fail("Use /compact or edit");
@@ -1071,7 +1139,7 @@ export async function interactive(o: Options) {
     if (db.unknown(s.id).length) fail("Reconcile unresolved effects first");
     db.assertGoalReady(s.id);
     save?.();
-    await reset(db.transfer(s.id, id, text, carry));
+    await reset(db.transfer(s.id, id, text, carry), "transfer");
   }
   async function connect(arg: string, signal: AbortSignal) {
     const key = arg || (await ui.ask(Object.keys(presets).join(" | ") + " "));
@@ -2121,7 +2189,7 @@ export async function interactive(o: Options) {
         show(db.search(arg));
         break;
       case "last":
-        await reset(db.resume());
+        await reset(db.resume(), "resume");
         break;
       case "history": {
         const query = arg.toLowerCase();
@@ -2159,7 +2227,7 @@ export async function interactive(o: Options) {
           await reset(db.rewind(id, Number(arg)));
         break;
       case "resume":
-        await reset(db.resume(arg || "--last"));
+        await reset(db.resume(arg || "--last"), "resume");
         break;
       case "rename":
         if (!arg) fail("Name required");
@@ -3895,7 +3963,7 @@ export async function interactive(o: Options) {
       } catch {
         show("Extension discovery failed • /skills or /commands");
       }
-    if (o.cmd === "resume") await reset(s);
+    if (o.cmd === "resume") await reset(s, "resume");
     if (canRead()) show("Сводка Git • /status");
     await ui.run(async (line, signal) => {
       try {

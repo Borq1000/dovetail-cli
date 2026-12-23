@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Broker } from "../broker.js";
 import type { Session } from "./index.js";
 import { memoryRecipient, validateNote } from "./memory.js";
@@ -77,6 +78,20 @@ export async function knowledgeCommand(
   }
   if (name === "project") {
     if ((!op || op === "status") && !rest) return k.status();
+    if (op === "issue") {
+      if (!k.enabled) throw Error("Use /autostatus on first");
+      if (ref !== "add" && ref !== "close")
+        throw Error("/project issue add TEXT | close ID RESOLUTION");
+      const [issueId, text] =
+        ref === "add" ? [randomUUID(), tail] : split(tail);
+      validateNote("issue", text);
+      db.append(id, "project.issue", {
+        id: issueId,
+        text,
+        state: ref === "add" ? "open" : "closed",
+      });
+      return k.status();
+    }
     if (op === "set") {
       if (!k.enabled) throw Error("Use /autostatus on first");
       validateNote(ref, tail);
@@ -85,7 +100,7 @@ export async function knowledgeCommand(
     }
     if (op !== "export" || !rest)
       throw Error(
-        "/project status | set FIELD TEXT | export STATUS.md, PROJECT.md, ROADMAP.md, DECISIONS.md or MEMORY.md",
+        "/project status | set FIELD TEXT | issue add TEXT | issue close ID RESOLUTION | export STATUS.md, PROJECT.md, ROADMAP.md, DECISIONS.md or MEMORY.md",
       );
     if (
       s.mode !== "build" ||

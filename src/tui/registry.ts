@@ -192,7 +192,7 @@ const definitions: [string, string, string, string, boolean?][] = [
   ],
   [
     "project",
-    "[status|set|export] [args]",
+    "[status|set|issue|export] [args]",
     "Статус проекта и экспорт",
     "Project status and export",
   ],

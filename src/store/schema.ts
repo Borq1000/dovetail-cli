@@ -88,6 +88,9 @@ INSERT OR IGNORE INTO budget_limits
       if (key !== row.workspace) update.run(key, row.workspace);
     }
   },
+  // A paused project can have zero events. Keep a non-reversible lookup key
+  // separate from the enabled table, including after deleting a session.
+  "CREATE TABLE IF NOT EXISTS project_paused (key TEXT PRIMARY KEY)",
 ];
 
 function databasePath(root: string, home: string) {

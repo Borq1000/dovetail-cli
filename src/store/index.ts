@@ -935,6 +935,16 @@ export class Store {
     });
     return result;
   }
+  rawHandoff(id: string) {
+    this.assertResolved();
+    const { events, prior } = this.working(id);
+    // A transfer is immutable text. The new session cannot refresh the
+    // old evidence, so retire it in the preview before consent.
+    const historical = { through: Number.MAX_SAFE_INTEGER };
+    for (const event of events) projectEvent(event, historical);
+    if (prior) updateSummary(prior, historical);
+    return render(events, prior);
+  }
   context(id: string) {
     const { events, prior } = this.working(id);
     return render(events, prior);
