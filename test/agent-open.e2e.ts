@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
+import { memoryRecipient } from "../src/store/memory.js";
 import { Team } from "../src/runtime/team.js";
 test("F030 CLI reopens a worker after restart, constrains new reads and isolates parent, peer and account", async (t) => {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-thread-")));
@@ -186,6 +187,42 @@ test("F030 CLI reopens a worker after restart, constrains new reads and isolates
   const mismatch = await visit([open, "Never redirect to main"], "other");
   assert.match(mismatch, /changed|revoked/);
   assert.equal(requests.length, 6);
+  // Simulate process loss with a main instruction queued under the original key.
+  db = new Store(root, home);
+  db.resume(id);
+  const old = process.env.DT_THREAD_ACCOUNT;
+  try {
+    process.env.DT_THREAD_ACCOUNT = "local-fixture-original";
+    db.append(id, "runtime.mail", {
+      items: [
+        {
+          id: "queued@main",
+          from: "user",
+          to: "main",
+          profile: "local",
+          role: "main",
+          state: "queued",
+          text: "PRIVATE_ORIGINAL_ACCOUNT_ONLY",
+          audience: memoryRecipient(
+            "local",
+            config.profile("local"),
+            config.trustVersion,
+          ),
+        },
+      ],
+    });
+  } finally {
+    if (old === undefined) delete process.env.DT_THREAD_ACCOUNT;
+    else process.env.DT_THREAD_ACCOUNT = old;
+    db.close();
+  }
+  const redirect = await visit(["Continue analysis"], "other");
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /PRIVATE_ORIGINAL_ACCOUNT_ONLY/,
+  );
+  assert.equal(requests.length, 6, redirect);
+  assert.match(redirect, /account|recipient|changed/i);
   config.trust(false);
   config.trust(true);
   const revoked = await visit([open]);

@@ -25,7 +25,7 @@ for (const timing of ["write", "transmit", "unchanged"] as const) {
         ),
         root = join(temp, "app"),
         home = join(temp, "home");
-      for (const dir of [root, home]) mkdirSync(dir);
+      for (const dir of [root, home]) mkdirSync(dir, { mode: 0o700 });
       const db = new Store(root, home);
       t.after(() => {
         db.close();

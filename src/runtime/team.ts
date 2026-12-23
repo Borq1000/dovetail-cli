@@ -8,6 +8,7 @@ type Envelope = {
   to: string;
   profile: string;
   role?: string;
+  audience?: string;
   text: string;
   state: Receipt;
 };
@@ -99,6 +100,7 @@ export class Team {
     private session: string,
     private notify: Notify = () => {},
     readonly displayText: (s: string) => string = (s) => s,
+    private audience?: (profile: string) => string,
   ) {
     for (const e of db.runtimeEvents(session)) {
       const data = e.data;
@@ -205,6 +207,11 @@ export class Team {
       throw Error(
         "Undelivered mail belongs to a different role. Review via /mail before reassigning.",
       );
+    const recipient = this.audience?.(profile);
+    if (pending.some((m) => m.audience !== recipient))
+      throw Error(
+        "Mailbox recipient changed. Inspect /mail and cancel undelivered instructions before reassigning.",
+      );
     const attempt = randomUUID();
     const member = this.db.append(
       this.session,
@@ -224,7 +231,7 @@ export class Team {
     ).data as Member;
     this.replace(member);
     this.observed.delete(id);
-    const channel = new Channel(this, member, parent);
+    const channel = new Channel(this, member, parent, recipient);
     this.active.set(id, channel);
     return channel;
   }
@@ -252,6 +259,8 @@ export class Team {
       const profile = target?.member.profile;
       if (!target || !profile || target.signal.aborted)
         throw Error("Unknown recipient " + recipient);
+      if (target.recipient !== this.audience?.(profile))
+        throw Error("Mailbox recipient changed");
       const id = key + "@" + recipient;
       const existing = this.messages.get(id);
       if (existing) {
@@ -259,6 +268,7 @@ export class Team {
           existing.from !== from ||
           existing.text !== text ||
           existing.profile !== profile ||
+          existing.audience !== target.recipient ||
           (existing.role !== undefined && existing.role !== target.member.role)
         )
           throw Error("Message id collision");
@@ -277,6 +287,7 @@ export class Team {
         text,
         profile,
         role: target.member.role,
+        audience: target.recipient,
         state: "queued",
       });
     }
@@ -324,7 +335,9 @@ export class Team {
           ? this.active.has(mail.to)
           : !channel ||
             this.active.get(mail.to) !== channel ||
-            channel.signal.aborted) ||
+            channel.signal.aborted ||
+            mail.audience !== channel.recipient ||
+            mail.audience !== this.audience?.(mail.profile)) ||
         (state === "accepted" && mail.state !== "dispatched") ||
         (state === "dispatched" && mail.state !== "delivered") ||
         state === "queued"
@@ -511,6 +524,7 @@ export class Channel {
     private team: Team,
     readonly member: Member,
     parent: AbortSignal,
+    readonly recipient?: string,
   ) {
     this.signal = AbortSignal.any([parent, this.abort.signal]);
   }

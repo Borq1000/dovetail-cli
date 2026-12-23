@@ -121,3 +121,39 @@ test("a paused worker times out, mail never crosses a profile transfer", async (
     db.close();
   }
 });
+
+test("G04 account rotation fences recovered mail and pending dispatch until the original identity returns", () => {
+  const db = new Store(".", ":memory:");
+  try {
+    const id = db.create("demo").id;
+    let audience = "account-A";
+    const team = () => new Team(db, id, undefined, undefined, () => audience);
+    const start = (t: Team) =>
+      t.start("a", "demo", "review", "code", new AbortController().signal);
+    const initial = team();
+    const active = start(initial);
+    initial.send("a", "private", "user", "question");
+    assert.equal(active.take(), "private");
+    audience = "account-B";
+    assert.throws(() => initial.send("a", "more"), /recipient/);
+    assert.throws(() => active.dispatch(), /receipt/);
+    const restarted = team();
+    assert.throws(() => start(restarted), /recipient/);
+    assert.equal(restarted.inbox().length, 1);
+    audience = "account-A";
+    const resumed = start(restarted);
+    assert.equal(resumed.take(), "private");
+    resumed.dispatch();
+    resumed.settle(true);
+    assert.deepEqual(team().inbox(), []);
+    const legacy = new Team(db, id);
+    start(legacy);
+    legacy.send("a", "no identity");
+    assert.throws(() => start(team()), /recipient/);
+    const next = team();
+    next.cancel(next.inbox()[0]!.id);
+    assert.equal(start(next).take(), undefined);
+  } finally {
+    db.close();
+  }
+});

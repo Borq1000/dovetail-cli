@@ -216,7 +216,11 @@ export async function interactive(o: Options) {
       }
     }
   }
-  let team = new Team(db, s.id, show, (text) => c.clean(text));
+  const openTeam = () =>
+    new Team(db, s.id, show, (text) => c.clean(text), (id) =>
+      memoryRecipient(id, c.profile(id), c.trustVersion),
+    );
+  let team = openTeam();
   const appearancePath = join(home, "appearance.json");
   let fields: Widget[] | undefined;
   const tr = (ru: string, en: string) => (c.settings.lang === "en" ? en : ru);
@@ -663,7 +667,7 @@ export async function interactive(o: Options) {
     approvals.clear();
     grants.clear("session");
     attached.clear();
-    team = new Team(db, s.id, show, (text) => c.clean(text));
+    team = openTeam();
     board = new Board(db, s.id);
     useTeam = "single";
     roster = "";
