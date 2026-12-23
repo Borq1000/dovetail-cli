@@ -32,7 +32,14 @@ def verify(home):
         rows = db.execute("SELECT name FROM sessions").fetchall()
         assert rows == [(name,)], ascii(rows)
         roots = db.execute("SELECT workspace FROM sessions").fetchall()
-        assert len(roots) == 1 and Path(roots[0][0]).samefile(root), ascii(roots)
+        # Independently derive the new project ID from the actual fixture root.
+        probe = """const fs=require('node:fs'), crypto=require('node:crypto');
+const root=fs.realpathSync.native(process.argv[1]);
+const st=fs.lstatSync(root,{bigint:true});
+const key=crypto.createHash('sha256').update([root,st.dev,st.ino,st.birthtimeNs].join('|')).digest('hex');
+process.stdout.write('dt:project:'+key)"""
+        key = subprocess.check_output([node, '-e', probe, root], text=True)
+        assert roots == [(key,)], ascii(roots)
         prompts = [json.loads(row[0])['content'] for row in db.execute(
             "SELECT data FROM events WHERE type='message.user'")]
         assert len(prompts)==1 and prompts[0].startswith("/exit\nЛиния 2"), ascii(prompts)

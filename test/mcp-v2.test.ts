@@ -360,8 +360,8 @@ test("MCP delegation requires both agent and tool scope, logs parent effect, and
     async () => false,
     "workspace",
   );
-  const isolated = new Store(f.home,":memory:");
-  t.after(()=>isolated.close());
+  const isolated = new Store(f.home, ":memory:");
+  t.after(() => isolated.close());
   const child = new Broker(
     c,
     isolated,
@@ -420,4 +420,19 @@ test("MCP delegation requires both agent and tool scope, logs parent effect, and
     await close();
   }
   assert.equal(child.extension, undefined);
+});
+
+test("F113 doctor probes approved links, detects drift and refuses to auto-connect", async (t) => {
+  const f = await fixture(t);
+  assert.match(await f.cmd("doctor lab"), /no RPC/);
+  assert.equal(f.methods.length, 0);
+  await f.cmd("connect lab");
+  const n = f.methods.length;
+  assert.match(await f.cmd("doctor lab"), /tools\/list verified/);
+  assert.deepEqual(f.methods.slice(n), ["tools/list"]);
+  f.configure({ disabled: true });
+  assert.match(await f.cmd("doctor lab"), /configuration changed/);
+  assert.equal(f.methods.length, n + 1);
+  assert.equal(f.count(), 0);
+  assert.equal(f.mcp.tools.length, 0);
 });

@@ -625,6 +625,51 @@ export class Mcp implements Extension {
           : this.tools,
       );
     if (!action || ["list", "status", "doctor"].includes(action)) {
+      const health = new Map<string, string>();
+      if (action === "doctor") {
+        assert(!rest.length, "/mcp doctor [id]");
+        // Do not start a child process or open an unapproved endpoint to probe it.
+        for (const [name, server] of Object.entries(servers)) {
+          if (id && id !== name) continue;
+          const link = this.links.get(name);
+          if (!link) continue;
+          if (link.source !== JSON.stringify(server)) {
+            health.set(name, "configuration changed, reconnect");
+            continue;
+          }
+          this.check(name, link.source, signal);
+          const remote = link.remote;
+          if (!remote) {
+            health.set(name, "local inspector configured, browser not tested");
+            continue;
+          }
+          if (!remote.modern && !remote.client.getServerCapabilities()?.tools) {
+            health.set(name, "no tool discovery advertised, RPC not tested");
+            continue;
+          }
+          try {
+            const tools = await discover(
+              name,
+              remote,
+              AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+              server,
+            );
+            this.check(name, link.source, signal);
+            if (JSON.stringify(tools) !== JSON.stringify(link.tools)) {
+              health.set(name, "tool list changed, reconnect");
+              await this.disconnect(name);
+            } else health.set(name, "tools/list verified");
+          } catch {
+            await this.disconnect(name).catch(() => {});
+            signal.throwIfAborted();
+            this.scope.guard?.();
+            health.set(
+              name,
+              "RPC unavailable, check authorization and reconnect",
+            );
+          }
+        }
+      }
       return JSON.stringify(
         Object.entries(servers)
           .filter(([name]) => !id || id === name)
@@ -651,6 +696,7 @@ export class Mcp implements Extension {
                   : "global",
               ...(action === "doctor"
                 ? {
+                    probe: health.get(name) ?? "not connected, no RPC",
                     diagnosis:
                       "command" in s && !existsSync(s.command)
                         ? "Executable missing"

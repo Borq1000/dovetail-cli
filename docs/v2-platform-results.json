@@ -1,0 +1,128 @@
+{
+  "F291": [
+    "Частично",
+    "src/intelligence/monorepo.ts projectImpact",
+    "test/monorepo.test.ts, docs/monorepo.md",
+    "Проверены импорты, workspace и приоритет правил CODEOWNERS с фактическим падением и повторным прохождением Node-теста",
+    "Статический граф до 1536 файлов и 4 МиБ"
+  ],
+  "F292": [
+    "Частично",
+    "src/tools/files.ts impact, src/interactive.ts task, src/core/context.ts",
+    "test/monorepo.e2e.ts, test/intelligence-pages.test.ts",
+    "Отобраны связанные модули, проверена граница входного бюджета и запрет чтения",
+    "Зависимости времени выполнения могут отсутствовать"
+  ],
+  "F293": [
+    "Частично",
+    "src/interactive.ts /review, src/tools/files.ts reviewDiff",
+    "test/monorepo.e2e.ts",
+    "Git diff передан в разрешённое ревью, запрещённая выдача не попала к адаптеру",
+    "Нет независимого заключения о качестве живой модели"
+  ],
+  "F294": [
+    "Частично",
+    "src/interactive.ts /checkpoint и /rewind, src/store/index.ts",
+    "test/acceptance.e2e.ts, test/commands.e2e.ts",
+    "A16 возврат к сохранённым состояниям и продолжение в CLI",
+    "Откат разговора отличается от восстановления файлов и внешних эффектов"
+  ],
+  "F295": [
+    "Частично",
+    "src/security/ownership.ts и JobSupervisor",
+    "test/job-recovery.test.ts, test/job-tools.test.ts",
+    "Docker PTY и проверка владельца после выхода процесса, лог и остановка",
+    "Нет переноса живого PTY в другой терминал"
+  ],
+  "F297": [
+    "Частично",
+    "src/providers/vision.ts askImage, src/tui/clipboard.ts",
+    "test/vision.test.ts, test/vision_conpty.py",
+    "В ConPTY отклонена первая отправка и согласована вторая, тело PNG не попало в историю",
+    "Один вопрос с PNG, нет потока видео и оценки качества зрения облачной модели"
+  ],
+  "F298": [
+    "Частично",
+    "src/cli.ts exec, JSONL",
+    "test/gateway.e2e.ts, test/acceptance.e2e.ts",
+    "Управляемые exec, прерывание, продолжение и проверка возврата кода",
+    "Часть согласований доступна только в TTY"
+  ],
+  "F299": [
+    "Частично",
+    "src/automation.ts, src/sdk.ts runTeam",
+    "test/automation.test.ts",
+    "Реальные CLI, отказ при устаревшем доказательстве, отзыв, общий лимит и две параллельные передачи",
+    "План и независимую проверку задаёт доверенное приложение"
+  ],
+  "F300": [
+    "Частично",
+    "src/sdk.ts DovetailClient, exports ./sdk",
+    "test/sdk.test.ts, docs/sdk.md",
+    "Контракт JSONL, отмена и ошибки срока действия тарифа проверены",
+    "Локальный Node.js API. Публичная публикация не выполнялась"
+  ],
+  "F301": [
+    "Частично",
+    "integrations/vscode/extension.cjs, review.cjs",
+    "integrations/vscode/test/review.test.cjs и host.cjs",
+    "Контроллер 3 из 3. VS Code 1.151.1 подтвердил активацию и отказ в недоверенном окне",
+    "Положительный путь выделения проверен с программным диалогом. В доверенном графическом окне ожидает подтверждения"
+  ],
+  "F302": [
+    "Частично",
+    "src/security/process.ts runProcess и src/broker.ts",
+    "test/security.test.ts, test/worker-protection.e2e.ts",
+    "Проверены изолированные Node, Python и Go. Linux SDK только для чтения",
+    "Без доступного контейнера изоляция недоступна"
+  ],
+  "F303": [
+    "Нет",
+    "src/automation.ts запускает локальные процессы",
+    "test/automation.test.ts, docs/automation.md",
+    "Проверка границы SDK не обнаружила транспорт для удалённого запуска",
+    "Необходимы проверяемая идентичность узла, защищённая передача и отзыв доступа"
+  ],
+  "F304": [
+    "Частично",
+    "src/sdk.ts, src/store/index.ts",
+    "test/sdk.test.ts, test/project.e2e.ts",
+    "Раздельные корни и одновременные клиенты SDK",
+    "Единой интерактивной панели проектов нет"
+  ],
+  "F305": [
+    "Частично",
+    "src/extensions/hooks.ts, src/automation.ts",
+    "test/extensions-v2.test.ts, test/automation.test.ts",
+    "Проверены триггеры очереди, блокировка зависимых узлов и повторная проверка",
+    "Код автоматизации выполняет доверенный хост"
+  ],
+  "F306": [
+    "Частично",
+    "src/interactive.ts workers, src/providers",
+    "test/orchestration.e2e.ts, test/provider-contracts.e2e.ts",
+    "Распределение четырёх профилей, контракты разных протоколов проверены раздельно",
+    "Живой смешанной команды поставщиков не запускали"
+  ],
+  "F307": [
+    "Частично",
+    "src/tui/dashboard.ts, src/tui/painter.ts",
+    "scripts/team-conpty.py и scripts/dashboard-benchmark.mjs",
+    "Два одновременных исполнителя в ConPTY, виден инспектор, уточнение попало в четыре запроса",
+    "Воспринимаемая плавность и системная прокрутка GUI требуют отдельной проверки"
+  ],
+  "F308": [
+    "Заблокировано",
+    "src/cli.ts и src/tui",
+    "npm test, npm run test:e2e, npm run test:package",
+    "Текущая среда Windows, контейнер Linux",
+    "Нужен нативный macOS runner"
+  ],
+  "F309": [
+    "Заблокировано",
+    "src/providers и scripts/live.mjs",
+    "test/provider-contracts.e2e.ts",
+    "Локальные протоколы и сбои. Внешние вызовы в испытание не входят",
+    "По заданию живые проверки иных провайдеров отложены"
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "F001": [
+    "Частично",
+    "src/core/index.ts runAgent, src/runner.ts run",
+    "test/core.test.ts, test/gateway.e2e.ts",
+    "A02, A16, A19 воспроизводят редактирование и проверку, отклоняют ошибочное завершение",
+    "Достоверность решения широких задач живой моделью во второй итерации отдельно не оценена"
+  ],
+  "F002": [
+    "Частично",
+    "src/runtime/board.ts strategy, coordinator",
+    "test/board.test.ts, test/orchestration.e2e.ts",
+    "Главный исполнитель через два вызова создал две параллельные работы и зависимое ревью",
+    "Эвристика по тексту, резерву и окну. Предпочтения специализаций задаёт модель"
+  ],
+  "F003": [
+    "Частично",
+    "src/interactive.ts schedule, src/runtime/board.ts retry",
+    "test/orchestration.e2e.ts, test/team-review.test.ts",
+    "Три назначенные роли, четыре профиля, повтор с инвалидированием зависимых результатов",
+    "Оператор подтверждает пакет. Подбор новых специалистов из утверждённого реестра"
+  ],
+  "F004": [
+    "Частично",
+    "src/parallel/index.ts compare, src/interactive.ts workers",
+    "test/workers.e2e.ts, scripts/team-conpty.py",
+    "В ConPTY два исполнителя получили одну рассылку, видны оба варианта",
+    "Пользователь выбирает итог и разрешает запись"
+  ],
+  "F005": [
+    "Частично",
+    "src/runtime/registry.ts Specialist и src/interactive.ts workers",
+    "test/orchestration.e2e.ts, test/registry-v2.test.ts",
+    "Назначены left, right и review независимо от lead. Фиксированный профиль нельзя заменить полем задания",
+    "Проверено на контрактном адаптере"
+  ],
+  "F006": [
+    "Частично",
+    "src/runtime/registry.ts AgentRegistry",
+    "test/registry-v2.test.ts",
+    "Проверка изолированных проектов, валидатора, согласия и конкурирующего обновления",
+    "Реестр привязан к локальному проекту"
+  ],
+  "F007": [
+    "Частично",
+    "src/runtime/worker-mcp.ts attachServers, src/runner.ts, src/store/memory.ts",
+    "test/mcp-v2.test.ts, test/pin-egress.test.ts, test/orchestration.e2e.ts",
+    "Маркер родителя отсутствует у детей. Ограничены сервер и метод, отзыв остановил второй вызов",
+    "История отдельной попытки рабочая. Для повторной попытки передаётся отчёт, сервер доступен в build"
+  ],
+  "F008": [
+    "Частично",
+    "src/runtime/board.ts coordinator.call",
+    "test/team-review.test.ts, test/orchestration.e2e.ts",
+    "Вместо истории сохранены файлы, проверки и краткий итог. Большой пакет остаётся корректным JSON",
+    "Гипотезы и решения пока в тексте итога"
+  ],
+  "F009": [
+    "Частично",
+    "src/parallel/index.ts compare и src/interactive.ts workers",
+    "test/workers.e2e.ts, test/worker-protection.e2e.ts",
+    "Перед переносом проверяются условия входа, повторные тесты и внешняя правка",
+    "Git-дерево не изолирует процессы ОС"
+  ],
+  "F010": [
+    "Частично",
+    "src/runtime/board.ts Board, Store.saveBoard, Knowledge",
+    "test/board.test.ts, test/team-review.test.ts",
+    "40 графов с 480 назначениями. Устаревший автор не может перезаписать доску",
+    "Одна действующая доска в сеансе. Общие факты требуют выдачи адресату"
+  ],
+  "F011": [
+    "Частично",
+    "src/runtime/team.ts Channel, src/interactive.ts communication",
+    "test/team-review.test.ts, test/mailbox.test.ts, scripts/team-conpty.py",
+    "Квитанции и роль переживают перезапуск, старый канал не получает письмо новой попытки",
+    "Доставка подтверждает обработку запроса API. Для выполнения требования нужна отдельная проверка"
+  ],
+  "F012": [
+    "Частично",
+    "src/runner.ts control и src/runtime/board.ts scope",
+    "test/orchestration.e2e.ts, test/team-review.test.ts",
+    "Назначенные агенты не имеют team_plan и team_run. У отменённого родителя нет живых детей",
+    "Глубина фиксирована одним поколением, конфигурации произвольной иерархии нет"
+  ],
+  "F013": [
+    "Частично",
+    "src/runtime/board.ts ownsPath, src/interactive.ts replay",
+    "test/workers.e2e.ts, test/team-review.test.ts",
+    "Проверки перекрытия и устаревшей базы, отказ переноса провалившего проверку кандидата",
+    "Смысловые конфликты требуют следующей попытки или участия оператора"
+  ],
+  "F014": [
+    "Частично",
+    "src/runtime/team.ts Team, src/runtime/board.ts retry",
+    "test/team-review.test.ts, test/mailbox.test.ts",
+    "Выборочное прерывание, восстановление счётчиков и попытка с новой арендой",
+    "Нет продолжения прерванного процесса ОС с прежней инструкции"
+  ],
+  "F015": [
+    "Частично",
+    "src/runtime/metrics.ts strategies, src/runtime/board.ts strategy",
+    "test/metrics.test.ts, test/orchestration.e2e.ts",
+    "Шесть запросов, 540 тестовых токенов, из них 270 у координатора. Нецелевой запрос не принят за успешную цель",
+    "Сравнение описательное. Доказательств превосходства команды по одинаковым живым задачам пока нет"
+  ]
+}
