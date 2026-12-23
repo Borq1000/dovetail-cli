@@ -93,6 +93,7 @@ const mandatory = {
     "F052 mixed selection preserves",
     "F052 competing spellings",
     "F007 concurrent build roles",
+    "F007 a worker's passing sandbox test",
     "F007 reassignment fences",
     "F007 F014 rejected delivery across a role change",
     "F055 inherited private",
@@ -557,11 +558,16 @@ const files = suites.map((n) => join(root, "dist/test", n + ".js"));
 for (const file of files) assert(statSync(file).isFile(), file);
 for await (const event of run({ files, concurrency: 1, timeout: 180000 })) {
   const { data } = event;
-  if (event.type === "test:fail")
+  if (event.type === "test:fail") {
+    const cause = data.details.error.cause ?? data.details.error;
+    // Keep a useful assertion location without embedding the account or checkout path.
+    const location = String(cause.stack).match(/[/\\]test[/\\]([\w.-]+\.js:\d+:\d+)/)?.[1];
     report.failures.push({
+      location, durationMs: data.details.duration_ms,
       name: data.name,
-      error: String(data.details.error).slice(0, 480),
+      error: String(cause).slice(0, 480),
     });
+  }
   if (event.type === "test:pass") {
     if (data.skip || data.todo) report.blocked.push(data.name);
     else report.tests.push(data.name);

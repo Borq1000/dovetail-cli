@@ -307,14 +307,23 @@ async function scenario(t: test.TestContext, image?: string) {
     plain: true,
     limits: { maxSteps: 6, maxActions: 5, timeoutMs: 120000 },
   });
-  const debug = shown.join("\n").slice(-3800);
+  const jobs = new Board(db, session.id).list();
+  // Keep the stage and evidence before potentially long terminal previews.
+  const snapshot = {
+    timeouts, revocations,
+    requests: roles.map(role => packets[role].length),
+    jobs: jobs.map(({key,state,report})=>({
+      key,state,checks:report?.checks.map(c=>c.exitCode),
+      passed:report?.evidence?.passed, paths:report?.paths,
+    })),
+  };
+  const debug = JSON.stringify(snapshot) + "\n" + shown.join("\n").slice(-3800);
   assert.deepEqual(timeouts, [], debug);
   assert.equal(revocations, 1, debug);
   assert.deepEqual(calls.sort(), [
     "/alpha probe first_alpha",
     "/bravo probe first_bravo",
   ]);
-  const jobs = new Board(db, session.id).list();
   const restored = new Team(db, session.id);
   for (const role of roles) {
     const peer = role === "alpha" ? "bravo" : "alpha";
