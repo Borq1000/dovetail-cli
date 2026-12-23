@@ -116,6 +116,16 @@
             "required": [],
             "additionalProperties": false
           },
+          "promptCache": {
+            "type": "object",
+            "required": ["model", "format", "mode"],
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string", "minLength": 1, "maxLength": 2048 },
+              "format": { "const": "responses-explicit" },
+              "mode": { "enum": ["off", "system"] }
+            }
+          },
           "params": {
             "type": "object",
             "properties": {

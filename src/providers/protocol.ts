@@ -50,6 +50,11 @@ export function beforeDispatch(
 ) {
   dispatchGuards.set(request, { check, observe, contract });
 }
+export function requestContract(p: Profile, cap = capabilities(p)) {
+  return JSON.stringify(
+    p.promptCache ? { cap, promptCache: p.promptCache } : cap,
+  );
+}
 export function scope(p: Profile) {
   return createHash("sha256")
     .update(
@@ -59,6 +64,7 @@ export function scope(p: Profile) {
         p.protocol,
         p.model,
         credential(p),
+        ...(p.promptCache ? [p.promptCache] : []),
       ]),
     )
     .digest("hex");
@@ -218,6 +224,31 @@ export function prepare(p: Profile, r: ModelRequest, adapter?: JsonAdapter) {
     };
   }
   const input = messages(p, r);
+  if (p.promptCache) {
+    // No replayed item may supply an additional breakpoint, even in off mode.
+    JSON.stringify(input, (key, value) => {
+      if (key === "prompt_cache_breakpoint" || key === "prompt_cache_options")
+        throw new ProtocolError("Unexpected replayed prompt cache control");
+      return value;
+    });
+    const first = r.messages[0];
+    if (
+      p.promptCache.mode === "system" &&
+      first?.role === "system" &&
+      first.content
+    ) {
+      input[0] = {
+        role: "developer",
+        content: [
+          {
+            type: "input_text",
+            text: first.content,
+            prompt_cache_breakpoint: { mode: "explicit" },
+          },
+        ],
+      };
+    }
+  }
   ensure(Number.isSafeInteger(limit) && limit > 0);
   if (p.protocol === "responses")
     return {
@@ -227,6 +258,9 @@ export function prepare(p: Profile, r: ModelRequest, adapter?: JsonAdapter) {
         ...base,
         ...enforceSerial,
         store: false,
+        ...(p.promptCache
+          ? { prompt_cache_options: { mode: "explicit" } }
+          : {}),
         input,
         ...(format
           ? { text: { format: { type: "json_schema", ...format } } }
@@ -351,7 +385,7 @@ export async function* generate(
     signal.throwIfAborted();
     const account = scope(p);
     const requested = capabilities(p);
-    const contract = JSON.stringify(requested);
+    const contract = requestContract(p, requested);
     // A listener can refresh the catalogue between reservation and generation.
     // Withhold the request before serialization so the hold can settle at zero.
     if (guard?.contract !== undefined && guard.contract !== contract)
@@ -376,10 +410,7 @@ export async function* generate(
         adapter?.verify();
         // A 429 backoff or a slow ledger write can outlive an observation.
         // Never retry a serialized request under a different model contract.
-        if (
-          scope(p) !== account ||
-          JSON.stringify(capabilities(p)) !== contract
-        )
+        if (scope(p) !== account || requestContract(p) !== contract)
           throw new RequestRefused(
             "Model account or capabilities changed. Review /profile and retry.",
           );

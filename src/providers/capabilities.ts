@@ -347,6 +347,19 @@ export function validateControls(
   // observation narrows a saved control. Revalidate it at serialization time.
   if (isJsonAdapter(p)) checkJsonProfile(p);
   const cap = capabilityReport(p, source === "request").effective;
+  if (
+    p.promptCache !== undefined &&
+    (p.protocol !== "responses" ||
+      p.promptCache?.model !== p.model ||
+      p.promptCache.format !== "responses-explicit" ||
+      !["off", "system"].includes(p.promptCache.mode) ||
+      p.capabilities?.promptCaching !== "yes" ||
+      cap.promptCaching !== "yes")
+  )
+    throw new ProtocolError(
+      path +
+        ".promptCache requires explicit Responses breakpoint support for this exact model",
+    );
   if (p.thinking !== undefined) {
     if (typeof p.thinking !== "boolean")
       throw new ProtocolError(path + ".thinking must be boolean");

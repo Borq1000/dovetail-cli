@@ -22,7 +22,7 @@ import {
   type Selection,
 } from "./png.js";
 import { observeHttp } from "../store/attempts.js";
-import { beforeDispatch, prepare, scope } from "./protocol.js";
+import { beforeDispatch, prepare, requestContract, scope } from "./protocol.js";
 
 function allowed(c: Config, b: Broker, s: Session, local = false) {
   if (c !== b.config || s.id !== b.id || s.readOnly || !c.trusted)
@@ -215,7 +215,7 @@ async function askPictures(
     maxOutputTokens: Math.min(1024, defaultOutput(p)),
   };
   const identity = scope(p),
-    contract = JSON.stringify(capabilities(p));
+    contract = requestContract(p);
   const estimate = adapter.estimate(request);
   const { body, suffix } = prepare(p, request);
   const transfer = Buffer.byteLength(JSON.stringify(body));
@@ -263,7 +263,7 @@ async function askPictures(
       b.permission !== permission ||
       s.profile !== profile ||
       JSON.stringify(c.profile(profile)) !== JSON.stringify(p) ||
-      contract !== JSON.stringify(capabilities(p)) ||
+      contract !== requestContract(p) ||
       identity !== scope(p) ||
       c.clean(question) !== question
     )

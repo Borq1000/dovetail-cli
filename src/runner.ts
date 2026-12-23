@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { memoryRecipient, type MemorySnapshot } from "./store/memory.js";
 import { observeHttp } from "./store/attempts.js";
-import { beforeDispatch } from "./providers/protocol.js";
+import { beforeDispatch, requestContract } from "./providers/protocol.js";
 import { assertGoal, assertPrompt, fireHook } from "./extensions/hooks.js";
 import { bindCredential } from "./providers/binding.js";
 import { revision } from "./evidence.js";
@@ -394,7 +394,7 @@ async function runInner(o: Run) {
       verifyInput(clean);
       const added = clean.messages.slice(previous);
       previous = clean.messages.length;
-      const contract = JSON.stringify(capabilities(p));
+      const contract = requestContract(p);
       // The window can shrink after the run starts. Never raise the original
       // ceiling or reserve a fresh default in place of the prepared request.
       clean.maxOutputTokens = Math.min(
@@ -430,7 +430,8 @@ async function runInner(o: Run) {
                 size +
                 " bytes (upper estimate) • max output " +
                 output +
-                " tokens • possible charge\n" +
+                " tokens • possible charge" +
+                (p.promptCache ? " • prompt cache " + p.promptCache.mode : "") + "\n" +
                 detail,
               "send:" +
                 hash(
@@ -438,6 +439,7 @@ async function runInner(o: Run) {
                     profileId,
                     account,
                     recipient,
+                    p.promptCache,
                     mode,
                     config.root,
                     clean.tools,
@@ -453,7 +455,7 @@ async function runInner(o: Run) {
       checkDeadline(signal);
       verifyInput(clean);
       if (mode !== "ask" && !config.trusted) fail("Trust revoked", 3);
-      if (contract !== JSON.stringify(capabilities(p)))
+      if (contract !== requestContract(p))
         fail(
           "Model capabilities changed during approval. Review /profile before resuming.",
           4,

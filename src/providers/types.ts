@@ -42,6 +42,11 @@ export interface Profile {
   thinking?: boolean;
   effort?: string;
   capabilities?: Partial<Capabilities>;
+  promptCache?: {
+    model: string;
+    format: "responses-explicit";
+    mode: "off" | "system";
+  };
   params?: Record<string, unknown>;
   timeoutMs?: number;
   tariff?: Tariff;

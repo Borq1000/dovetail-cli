@@ -1419,7 +1419,7 @@ export async function interactive(o: Options) {
     }
     if (flag) {
       const input = await ui.ask(
-        "Model options JSON (capabilities, params, effort) [{}] ",
+        "Model options JSON (capabilities, params, effort, promptCache) [{}] ",
       );
       let options: unknown;
       try {
@@ -1435,10 +1435,10 @@ export async function interactive(o: Options) {
         typeof options !== "object" ||
         Array.isArray(options) ||
         Object.keys(options).some(
-          (k) => !["capabilities", "params", "effort"].includes(k),
+          (k) => !["capabilities", "params", "effort", "promptCache"].includes(k),
         )
       )
-        fail("Expected only capabilities, params or effort");
+        fail("Expected only capabilities, params, effort or promptCache");
       Object.assign(p, options);
     }
     const id = (await ui.ask("Profile [" + key + "] ")) || key;
@@ -2198,12 +2198,12 @@ export async function interactive(o: Options) {
           try {
             validateControls(current);
           } catch (error) {
-            const { effort, params, thinking, ...rest } = current;
+            const { effort, params, thinking, promptCache, ...rest } = current;
             show({
               ...rest,
               capabilities: report,
               blocked: String(error),
-              saved: { effort, params, thinking },
+              saved: { effort, params, thinking, promptCache },
             });
             break;
           }

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { capabilities, checkProfile } from "./config.js";
 import {
   beforeDispatch,
+  requestContract,
   generate,
   inputEstimate,
   prepare,
@@ -163,7 +164,7 @@ async function probe(
     maxOutputTokens: 512,
   };
   const cap = capabilities(p);
-  const contract = JSON.stringify(cap);
+  const contract = requestContract(p, cap);
   if (cap.tools === "no")
     throw new ProtocolError(
       "Profile or catalogue excludes tools. Choose another profile before probing.",
@@ -182,7 +183,7 @@ async function probe(
   async function turn() {
     signal.throwIfAborted();
     credential(p);
-    if (JSON.stringify(capabilities(p)) !== contract)
+    if (requestContract(p) !== contract)
       throw new ProtocolError("Model capabilities changed during probe");
     const estimate = {
       input: Buffer.byteLength(JSON.stringify(prepare(p, r).body)) + 64,
