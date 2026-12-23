@@ -165,7 +165,7 @@ const allowed = (obj: object, keys: string[]) =>
   Object.keys(obj).every((k) => keys.includes(k));
 function validate(s: Server) {
   assert(s && typeof s === "object");
-  const keys = ["disabled", "allowTools", "agents", "revision"];
+  const keys = ["disabled", "allowTools", "agents", "revision", "allowArguments"];
   assert(
     s.revision === undefined ||
       (typeof s.revision === "string" && /^[0-9a-f-]{36}$/.test(s.revision)),
@@ -182,13 +182,6 @@ function validate(s: Server) {
             (v) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(v),
           )),
     );
-  if ("browser" in s) {
-    assert(allowed(s, [...keys, "browser", "browserPermissions"]));
-    browserSource(s.browser);
-    browserPermissions(s.browserPermissions);
-    return;
-  }
-  keys.push("allowArguments");
   if (s.allowArguments !== undefined) {
     const rules = s.allowArguments;
     assert(rules && typeof rules === "object" && !Array.isArray(rules));
@@ -204,6 +197,12 @@ function validate(s: Server) {
       encoded.length <= 16000 && redact(encoded) === encoded,
       "Oversized MCP argument policy or inline credentials",
     );
+  }
+  if ("browser" in s) {
+    assert(allowed(s, [...keys, "browser", "browserPermissions"]));
+    browserSource(s.browser);
+    browserPermissions(s.browserPermissions);
+    return;
   }
   if ("url" in s) {
     assert(
@@ -838,6 +837,7 @@ export class Mcp implements Extension {
         "browser" in server &&
         typeof server.browser === "string" &&
         server.browserPermissions === undefined &&
+        server.allowArguments === undefined &&
         (!server.allowTools || server.allowTools.includes("measure")),
       "Test profile requires a directly trusted project browser and permission to measure",
     );
@@ -1328,9 +1328,11 @@ export class Mcp implements Extension {
       const tools = browserTools(
         "mcp_" + id + "__",
         server.browserPermissions,
+        server.allowArguments !== undefined,
       ).filter(
         (t) =>
           (!server.allowTools || server.allowTools.includes("inspect")) &&
+          permittedArguments(server, "inspect")?.length !== 0 &&
           (!this.scope.tools || this.scope.tools.includes(t.name)),
       );
       assert(
@@ -1351,6 +1353,7 @@ export class Mcp implements Extension {
           this.scope.project,
           this.home,
           server.browserPermissions,
+          server.allowArguments !== undefined,
         ),
         tools,
         source,

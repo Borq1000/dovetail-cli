@@ -1,5 +1,6 @@
 import type { Tool } from "../core/index.js";
-import type { BrowserContext, Locator, Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
+import { fieldId, interact, type BrowserControl } from "./browser-control.js";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { extname, isAbsolute, join } from "node:path";
@@ -25,6 +26,7 @@ export function browserPermissions(
 export function browserTools(
   prefix: string,
   permissions?: BrowserPermission[],
+  scoped = false,
 ): Tool[] {
   const allowed = browserPermissions(permissions);
   const viewport = {
@@ -48,9 +50,19 @@ export function browserTools(
     properties: {
       role: { type: "string", enum: roles },
       index: { type: "integer", minimum: 0, maximum: 100 },
+      ...(scoped
+        ? {
+            field: { type: "string", pattern: fieldId.source },
+          }
+        : {}),
       ...(input ? { text: { type: "string", maxLength: 200 } } : {}),
     },
-    required: input ? ["role", "index", "text"] : ["role", "index"],
+    required: [
+      "role",
+      "index",
+      ...(scoped ? ["field"] : []),
+      ...(input ? ["text"] : []),
+    ],
   });
   return [
     {
@@ -64,6 +76,9 @@ export function browserTools(
           ? " Fill a zero-based textbox with synthetic text only."
           : "") +
         (allowed.has("click") ? " Click by zero-based role index." : "") +
+        (scoped
+          ? " Exact approved plans only. Use native controls with their unique DOM id as field. No form submission."
+          : "") +
         (allowed.has("capture") ? " Screenshots remain local." : ""),
       parameters: {
         type: "object",
@@ -184,11 +199,7 @@ type Inspect = {
   height: number;
   path?: string;
   actions?: (
-    | {
-        role: "textbox" | "button" | "checkbox";
-        index: number;
-        text?: string;
-      }
+    | BrowserControl
     | { op: "open" | "navigate"; path: string }
     | { op: "select" | "close"; tab: number }
     | { op: "reload" }
@@ -203,6 +214,7 @@ function validatePlan(
   data: Inspect,
   source: BrowserSource,
   allowed: ReadonlySet<BrowserPermission>,
+  scoped: boolean,
 ) {
   const tabs = new Set([0]);
   const pathAllowed = (path: string) =>
@@ -215,6 +227,7 @@ function validatePlan(
   if (data.screenshot && !allowed.has("capture")) throw invalid();
   for (const a of data.actions ?? []) {
     if ("role" in a) {
+      if (scoped && (!a.field || !fieldId.test(a.field))) throw invalid();
       if (!allowed.has(a.role === "textbox" ? "input" : "click"))
         throw invalid();
       if ((a.role === "textbox") !== (a.text !== undefined)) throw invalid();
@@ -234,18 +247,6 @@ function validatePlan(
     }
   }
 }
-async function interact(locator: Locator, text?: string) {
-  if (text === undefined) return locator.click();
-  const safe = await locator.evaluate(
-    (element) =>
-      element instanceof HTMLTextAreaElement ||
-      (element instanceof HTMLInputElement &&
-        ["text", "search"].includes(element.type)),
-  );
-  if (!safe) throw Error("Unsupported form control");
-  await locator.fill(text);
-}
-
 // The browser sees an isolated synthetic origin. Only our GET relay contacts
 // the approved loopback port. No request headers or cookies are forwarded.
 async function installRelay(
@@ -255,6 +256,7 @@ async function installRelay(
   diagnostics: BrowserDiagnostics,
   guard: () => void,
   signal: AbortSignal,
+  navigation?: WeakMap<Page, string>,
 ) {
   let bytes = 0;
   await context.routeWebSocket("**/*", (ws) => {
@@ -288,6 +290,14 @@ async function installRelay(
         request.url().length > 1024
       )
         throw Error();
+      if (navigation && request.isNavigationRequest()) {
+        if (
+          request.frame() !== owner.mainFrame() ||
+          navigation.get(owner) !== request.url()
+        )
+          throw Error();
+        navigation.delete(owner);
+      }
       failure = "limit";
       if (diagnostics.requests >= 150) throw Error();
       diagnostics.requests++;
@@ -436,6 +446,7 @@ export class BrowserProbe {
     private root?: string,
     home?: string,
     permissions?: BrowserPermission[],
+    private scoped = false,
   ) {
     this.permissions = browserPermissions(permissions);
     this.origin = structuredClone(browserSource(origin));
@@ -498,7 +509,7 @@ export class BrowserProbe {
       this.guard();
     };
     const path = data.path ?? "/";
-    validatePlan(data, this.origin, this.permissions);
+    validatePlan(data, this.origin, this.permissions, this.scoped);
     check();
     this.image = undefined;
     const source = snapshot(this.origin, this.root, check);
@@ -518,13 +529,42 @@ export class BrowserProbe {
       });
       context.setDefaultTimeout(10000);
       const pages = new Map<number, Page>();
-      await installRelay(context, source, pages, diagnostics, check, signal);
+      // Grant exactly one document load for each planned navigation. A page
+      // script must not move the next action to a sibling document.
+      const navigation = this.scoped ? new WeakMap<Page, string>() : undefined;
+      const documents = new WeakMap<Page, string>();
+      await installRelay(
+        context,
+        source,
+        pages,
+        diagnostics,
+        check,
+        signal,
+        navigation,
+      );
       let step = 0;
-      const navigate = async (page: Page, path: string) => {
+      const checkPage = (page: Page) => {
         check();
-        if (!validPath(path)) throw Error("Invalid app path");
-        const response = await page.goto("https://dovetail.invalid" + path);
+        if (
+          new URL(page.url()).origin !== "https://dovetail.invalid" ||
+          (this.scoped && documents.get(page) !== page.url())
+        )
+          throw Error();
+      };
+      const navigate = async (page: Page, path?: string) => {
+        check();
+        if (path === undefined) checkPage(page);
+        else if (!validPath(path)) throw Error("Invalid app path");
+        const url =
+          path === undefined ? page.url() : "https://dovetail.invalid" + path;
+        navigation?.set(page, url);
+        documents.set(page, url);
+        const response = await (path === undefined
+          ? page.reload()
+          : page.goto(url));
+        navigation?.delete(page);
         if (!response?.ok()) throw Error("App did not load");
+        checkPage(page);
       };
       const open = async (path: string) => {
         const slot = slots.find((k) => !pages.has(k));
@@ -546,10 +586,8 @@ export class BrowserProbe {
         if ("role" in action) {
           if ((action.role === "textbox") !== (action.text !== undefined))
             throw Error();
-          await interact(
-            page.getByRole(action.role).nth(action.index),
-            action.text,
-          );
+          checkPage(page);
+          await interact(page, action, () => checkPage(page));
         } else if ("path" in action) {
           if (action.op === "open") page = await open(action.path);
           else await navigate(page, action.path);
@@ -565,15 +603,12 @@ export class BrowserProbe {
             if (page === selected) page = pages.values().next().value!;
           }
           await page.bringToFront();
-        } else if (!(await page.reload())?.ok()) throw Error();
-        if (new URL(page.url()).origin !== "https://dovetail.invalid")
-          throw Error();
+        } else await navigate(page);
+        checkPage(page);
       }
       phase = "network idle";
       await page.waitForLoadState("networkidle");
-      check();
-      if (new URL(page.url()).origin !== "https://dovetail.invalid")
-        throw Error();
+      checkPage(page);
       phase = "viewport measurement";
       const width = await page.evaluate(() => window.innerWidth),
         height = await page.evaluate(() => window.innerHeight);
@@ -588,6 +623,7 @@ export class BrowserProbe {
         checkboxes: await page.getByRole("checkbox").count(),
       };
       if (data.screenshot) {
+        checkPage(page);
         phase = "screenshot";
         const png = await page.screenshot({
           type: "png",
@@ -598,12 +634,12 @@ export class BrowserProbe {
           maskColor: "#ff00ff",
           timeout: 10000,
         });
-        check();
+        checkPage(page);
         if (png.length > quota) throw Error();
         const id = randomUUID();
         this.image = { id, name: "browser-" + id + ".png", data: png };
       }
-      check();
+      checkPage(page);
       return JSON.stringify({
         width,
         height,
