@@ -5,7 +5,13 @@ import {
   type ContextMetrics,
 } from "../runtime/context-metrics.js";
 
-export type Entry = { seq: number; label: string; body: string; kind: string };
+export type Entry = {
+  seq: number;
+  label: string;
+  body: string;
+  kind: string;
+  reference?: string;
+};
 export type BoardMember = ContextMetrics & {
   id: string;
   attempt?: string;
@@ -555,9 +561,13 @@ export class Dashboard {
         );
         if (!event) detail.push(en ? "No activity" : "Пока нет событий");
         else if (c.expanded === event.seq) {
+          const reference =
+            event.reference && size > 3 ? ["# " + event.reference] : [];
           detail.push(
             "− " + event.label,
-            ...this.viewport(event, right, size - 2, c).visible,
+            ...reference,
+            ...this.viewport(event, right, size - 2 - reference.length, c)
+              .visible,
           );
         } else {
           const offset = Math.max(0, n - size + 2);

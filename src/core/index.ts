@@ -65,6 +65,8 @@ export interface Result {
   content: string;
   paths?: string[];
   check?: Check;
+  /** Observed process outcome even if output clipping cuts the serialized result. */
+  processStatus?: { exitCode: number; truncated: boolean };
   denied?: boolean;
   projectDenial?: string;
   processDenial?: "isolation" | "processRules" | "gitOperations";
@@ -725,6 +727,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         corrections++;
         o.emit("tool.rejected", {
           stepId,
+          callId: calls[0].id,
           name: calls[0].name,
           reason: "schema",
           executed: false,

@@ -103,10 +103,13 @@ export async function run(o: Run) {
   const channel = o.channel;
   let status = "failed";
   const previousPreview = o.broker.previewDiff;
+  const previousCommand = o.broker.commandStarted;
   try {
-    if (channel)
+    if (channel) {
       o.broker.previewDiff = (diff) =>
         channel.event("ui.diff", { content: diff });
+      o.broker.commandStarted = (event) => channel.event("ui.command", event);
+    }
     // A board assignment may contain model-generated feedback and untrusted
     // dependencies. Only direct user tasks are prompt submissions.
     if (channel?.taskSource !== "coordinator") {
@@ -143,6 +146,7 @@ export async function run(o: Run) {
     throw error;
   } finally {
     o.broker.previewDiff = previousPreview;
+    o.broker.commandStarted = previousCommand;
     fireHook(o.broker.db, o.broker.id, "Stop", {
       status: o.signal.aborted ? "cancelled" : status,
     });
@@ -608,17 +612,6 @@ async function runInner(o: Run) {
         }
         const handle = handlers.get(call.name);
         if (!handle) fail("Unregistered tool", 3);
-        if (
-          ["test", "lint", "typecheck", "build", "run_process"].includes(
-            call.name,
-          )
-        ) {
-          const { executable, argv, cwd } = call.arguments;
-          o.channel?.event("ui.command", {
-            name: call.name,
-            content: config.clean(JSON.stringify({ executable, argv, cwd })),
-          });
-        }
         return await handle(call, signal, waiting);
       } catch (error) {
         if (broker.db.unknown(broker.id).length) throw error;

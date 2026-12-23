@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Result } from "../core/index.js";
 import { assertPrompt, fireHook } from "../extensions/hooks.js";
 import type { Store } from "../store/index.js";
 import type { Job } from "./board.js";
@@ -117,13 +118,20 @@ export class Team {
   }
   private activity = new Map<string, import("../tui/dashboard.js").Entry[]>();
   private historyStart = new Map<string, number>();
-  private append(id: string, kind: string, label: string, body: string) {
+  private append(
+    id: string,
+    kind: string,
+    label: string,
+    body: string,
+    reference?: string,
+  ) {
     const events = this.activity.get(id) ?? [];
     events.push({
       seq: ++this.seq,
       label: label.slice(0, 200),
       body: body.length > 6000 ? body.slice(0, 5984) + "\n[truncated]" : body,
       kind,
+      reference,
     });
     if (events.length > 100) events.shift();
     this.activity.set(id, events);
@@ -228,6 +236,7 @@ export class Team {
           data.kind ?? "tool",
           data.label ?? data.type,
           String(data.detail),
+          data.callId ?? data.stepId,
         );
     }
     for (const entry of this.members.values())
@@ -712,17 +721,14 @@ export class Team {
       return;
     const kind =
       type === "ui.diff" || data.name === "git_diff" ? "diff" : "tool";
-    const label = this.displayText(
-      [
-        data.ok === false ? "×" : data.ok === true ? "✓" : "·",
-        type,
-        data.name,
-        Array.isArray(data.paths) ? data.paths.join(", ") : "",
-        type === "ui.command" ? data.content : "",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
+    // Internal IDs connect the feed to the journal without copying the
+    // provider's native packet or unreviewed arguments.
+    const reference = (id: unknown) =>
+      typeof id === "string" && /^[\w.-]{1,128}$/.test(id)
+        ? this.displayText(id)
+        : undefined;
+    const callId = reference(data.callId);
+    const stepId = reference(data.stepId);
     const detail = this.displayText(
       typeof data.content === "string"
         ? data.content
@@ -733,19 +739,52 @@ export class Team {
             reason: data.reason,
           }),
     );
+    const processStatus =
+      type === "tool.result"
+        ? (data.processStatus as Result["processStatus"])
+        : undefined;
+    const exitCode = Number.isSafeInteger(processStatus?.exitCode)
+      ? processStatus?.exitCode
+      : undefined;
+    const truncated = detail.length > 6000 || processStatus?.truncated === true;
+    const id = callId ?? stepId;
+    const label = this.displayText(
+      [
+        data.ok === false ? "×" : data.ok === true ? "✓" : "·",
+        type,
+        data.name,
+        exitCode !== undefined ? "exit " + exitCode : "",
+        truncated ? "[truncated]" : "",
+        id ? "#" + id.slice(0, 8) : "",
+        Array.isArray(data.paths) ? data.paths.join(", ") : "",
+        type === "ui.command" ? data.content : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
     if (member.id === "main" && !type.startsWith("ui.")) {
-      this.append(member.id, kind, label, detail);
+      this.append(member.id, kind, label, detail, id);
       return;
     }
     const entry = this.db.appendActivity(this.session, member.attempt, {
       id: member.id,
       type,
       kind,
+      callId,
+      stepId,
+      exitCode,
+      truncated: truncated || undefined,
       label: label.slice(0, 200),
       detail:
         detail.length > 6000 ? detail.slice(0, 5984) + "\n[truncated]" : detail,
     });
-    this.append(member.id, entry.kind, entry.label, entry.detail);
+    this.append(
+      member.id,
+      entry.kind,
+      entry.label,
+      entry.detail,
+      entry.callId ?? entry.stepId,
+    );
   }
   changed(member: Member) {
     const channel = this.active.get(member.id);

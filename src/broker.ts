@@ -222,6 +222,11 @@ export class Broker {
     );
   }
   previewDiff?: (diff: string) => void;
+  commandStarted?: (event: {
+    callId: string;
+    name: string;
+    content: string;
+  }) => void;
   constructor(
     public config: Config,
     public db: Store,
@@ -1130,6 +1135,18 @@ export class Broker {
         fail("Executable changed", 3);
       if (before !== revision(config.root))
         fail("Project changed after approval", 3);
+      // Only report the approved vector once the executor has a child PID.
+      // An operator may have revised the proposal, or refused it entirely.
+      const reportCommand = () => {
+        const { executable, argv, cwd = "." } = spec;
+        this.commandStarted?.({
+          callId: call.id,
+          name,
+          content: JSON.stringify({ executable, argv, cwd }, (_, value) =>
+            typeof value === "string" ? config.clean(value) : value,
+          ),
+        });
+      };
       if (background) {
         const jobs = this.jobs!;
         return this.effect({ name, spec, before }, async (operationId) => {
@@ -1145,6 +1162,7 @@ export class Broker {
             request?.beforeStart && beforeStart,
             name === "start_pty",
           );
+          reportCommand();
           return { ok: true, content: JSON.stringify(info) };
         }, false, audit.id);
       }
@@ -1164,7 +1182,7 @@ export class Broker {
             signal,
             sandbox.available,
             sandbox,
-            (pid, container) =>
+            (pid, container) => {
               this.db.append(
                 this.id,
                 "operation.process",
@@ -1176,7 +1194,9 @@ export class Broker {
                   fingerprint: key || sandbox.reason,
                 },
                 operationId,
-              ),
+              );
+              reportCommand();
+            },
             guard,
             inputs,
             () => {
@@ -1205,6 +1225,7 @@ export class Broker {
           return {
             ok,
             content,
+            processStatus: { exitCode: r.code, truncated: r.truncated },
             isolatedUnchanged: sandbox.available && unchanged,
             check: stable
               ? {
