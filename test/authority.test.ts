@@ -7,6 +7,7 @@ import {
   realpathSync,
   writeFileSync,
   readFileSync,
+  renameSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -70,6 +71,74 @@ test("G05 unknown effect survives clear, fork, deletion and restart, scoped to p
     other.close();
   }
 });
+function mockTerminal(t: test.TestContext) {
+  for (const stream of [process.stdin, process.stdout]) {
+    const desc = Object.getOwnPropertyDescriptor(stream, "isTTY");
+    Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
+    t.after(() => {
+      if (desc) Object.defineProperty(stream, "isTTY", desc);
+      else Reflect.deleteProperty(stream, "isTTY");
+    });
+  }
+  t.mock.method(Terminal.prototype, "write", () => {});
+}
+
+for (const change of ["replace", "advance"]) {
+  test(
+    "G01 undo is bound to the reviewed transaction and object: " + change,
+    async (t) => {
+      const { home, root, config } = fixture(t);
+      const db = new Store(root, home);
+      const session = db.create("demo", "build");
+      const file = new FileTools(root, home, session.id);
+      const create = (path: string) =>
+        file.prepare("create_file", { path, content: "same" }).apply();
+      create("first");
+      mockTerminal(t);
+      t.mock.method(
+        Terminal.prototype,
+        "run",
+        async function (
+          this: Terminal,
+          dispatch: Parameters<Terminal["run"]>[0],
+        ) {
+          const path = join(root, "first");
+          this.ask = async () => {
+            if (change === "advance") create("later");
+            else {
+              renameSync(path, join(root, "original"));
+              writeFileSync(path, "same", { mode: 0o600 });
+            }
+            return "yes";
+          };
+          await dispatch("/undo", AbortSignal.timeout(10000));
+          assert.equal(readFileSync(path, "utf8"), "same");
+          assert.equal(
+            readFileSync(
+              join(root, change === "advance" ? "later" : "original"),
+              "utf8",
+            ),
+            "same",
+          );
+          assert.deepEqual(db.unknown(session.id), []);
+        },
+      );
+      try {
+        await interactive({
+          db,
+          session,
+          config,
+          permission: "ask",
+          plain: true,
+          limits: { maxSteps: 1, maxActions: 1, timeoutMs: 1000 },
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
+}
+
 test("G01 revalidate grant at undo/redo confirmation including changed epoch", async (t) => {
   const { home, root, config, external } = fixture(t);
   const db = new Store(root, home);
@@ -85,15 +154,7 @@ test("G01 revalidate grant at undo/redo confirmation including changed epoch", a
       new: "after",
     })
     .apply();
-  for (const stream of [process.stdin, process.stdout]) {
-    const desc = Object.getOwnPropertyDescriptor(stream, "isTTY");
-    Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
-    t.after(() => {
-      if (desc) Object.defineProperty(stream, "isTTY", desc);
-      else Reflect.deleteProperty(stream, "isTTY");
-    });
-  }
-  t.mock.method(Terminal.prototype, "write", () => {});
+  mockTerminal(t);
   t.mock.method(
     Terminal.prototype,
     "run",

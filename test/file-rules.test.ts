@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -17,6 +18,8 @@ import { Broker, type Approval } from "../src/broker.js";
 import { Config } from "../src/config.js";
 import { Store } from "../src/store/index.js";
 import type { FileRule } from "../src/security/file-rules.js";
+import { compare } from "../src/parallel/index.js";
+import { FileTools } from "../src/tools/index.js";
 
 const rule = (
   operation: FileRule["operation"],
@@ -388,6 +391,124 @@ test("F051 literal paths cannot expand across Unicode names or sibling prefixes"
     assert(f.exists(path));
   }
   assert.equal(f.prompts.length, 0);
+});
+
+test("F052 restoring a checkpoint cannot reverse a one-way move", async (t) => {
+  const f = fixture(t, false, [
+    rule("move_from", "source"),
+    rule("move_to", "target"),
+    rule("create_file", "**"),
+    rule("delete_file", "**"),
+  ]);
+  const files = f.broker.files;
+  f.write("source");
+  const base = files.checkpoint();
+  await f.observe("source");
+  assert((await f.run("move_file", { path: "source", to: "target" })).ok);
+  assert.throws(() => files.previewHistory("undo"), /denied/);
+  assert.throws(() => files.restoreCheckpoint(base).apply(), /denied/);
+  assert(!f.exists("source"));
+  assert(f.exists("target"));
+});
+
+test("F051 restore and redo recheck a same-content replacement after preview", async (t) => {
+  const f = fixture(t, false, [
+    rule("create_file", "**"),
+    rule("delete_file", "**", "ask"),
+  ]);
+  const files = f.broker.files;
+  const base = files.checkpoint();
+  const create = async () => {
+    assert(
+      (await f.run("create_file", { path: "file", content: "initial" })).ok,
+    );
+  };
+  await create();
+  const restore = files.restoreCheckpoint(base);
+  const replace = (to: string) => {
+    renameSync(f.path("file"), f.path(to));
+    writeFileSync(f.path("file"), "initial", { mode: 0o600 });
+  };
+  replace("old");
+  assert.throws(() => restore.apply(), /changed after approval/);
+  assert.equal(f.read("file"), "initial");
+  await f.observe("file");
+  assert((await f.run("delete_file", { path: "file" })).ok);
+  files.prepareHistory("undo").apply();
+  const redo = files.prepareHistory("redo");
+  replace("saved");
+  assert.throws(() => redo.apply(), /changed after approval/);
+  assert.equal(f.read("file"), "initial");
+  files.prepareHistory("redo").apply();
+  assert(!f.exists("file"));
+});
+
+test("F049 invalid runtime settings cannot authorize a delegated write", async (t) => {
+  const f = fixture(t, true);
+  for (const invalid of [{ fileRules: null }, { custom: null }, []]) {
+    writeFileSync(f.settings, JSON.stringify(invalid));
+    assert(
+      (await f.run("create_file", { path: "created", content: "sample" }))
+        .denied,
+    );
+    assert(!f.exists("created"));
+  }
+});
+
+test("F052 selected worker moves retain one-way rules through a mixed merge", async (t) => {
+  const f = fixture(t, false, [
+    rule("move_from", "source"),
+    rule("move_to", "target"),
+    rule("create_file", "**"),
+    rule("delete_file", "**"),
+  ]);
+  const { root, home } = f.issuer;
+  execFileSync("git", ["init", "--template=", "-q"], { cwd: root });
+  f.write("source", "initial");
+  const files = f.broker.files;
+  const base = files.checkpoint();
+  await compare({
+    root,
+    home,
+    profiles: ["worker"],
+    signal: AbortSignal.timeout(30000),
+    async run(tree, _, state) {
+      const child = new FileTools(
+        tree,
+        state,
+        "worker",
+        () => f.issuer.fileRules,
+      );
+      child.read("read_file", { path: "source" });
+      child.prepare("move_file", { path: "source", to: "target" }).apply();
+      child.prepare("create_file", { path: "note", content: "other" }).apply();
+      return {
+        code: 0,
+        answer: "ready",
+        checks: [],
+        paths: ["source", "target", "note"],
+        movePaths: child.movePaths(),
+      };
+    },
+    async choose() {
+      return 0;
+    },
+    async verify(tree) {
+      assert.equal(readFileSync(join(tree, "target"), "utf8"), "initial");
+      return { passed: true, summary: "verified" };
+    },
+    async apply(changes, fresh) {
+      const patch = files.prepareMerge(changes);
+      fresh();
+      patch.apply();
+    },
+  });
+  assert.equal(f.read("note"), "other");
+  assert.equal(f.read("target"), "initial");
+  assert.throws(() => files.undo(), /denied/);
+  assert.throws(() => files.restoreCheckpoint(base), /denied/);
+  assert(!f.exists("source"));
+  assert(f.exists("target"));
 });
 
 test("F051 a worker gains no protected prompt without an explicit parent file policy", async (t) => {

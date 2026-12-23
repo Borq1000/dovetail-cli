@@ -22,6 +22,13 @@ export const directoryVersion = {
   directory: true,
 } as const;
 type Parent = { path: string; identity: string };
+export function objectIdentity(root: string, path: string) {
+  const stat = fs.lstatSync(safePath(root, path), {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  return stat && [stat.dev, stat.ino, stat.birthtimeNs].join(":");
+}
 function identity(path: string) {
   const s = fs.lstatSync(path, { bigint: true });
   if (!s.isDirectory()) throw Error("Not directory");
@@ -37,6 +44,9 @@ function objectAt(root: string, path: string) {
 export interface Change {
   path: string;
   rename?: string;
+  // Mixed transactions (merge and checkpoint) can contain both move
+  // endpoints and independent creations, deletions or edits.
+  move?: true;
   before: Version;
   after: Version;
 }
@@ -64,12 +74,22 @@ export type Recovery = {
 const same = (a: Version, b: Version) =>
   a?.hash === b?.hash && a?.mode === b?.mode && a?.directory === b?.directory;
 const reverse = (changes: Change[]) =>
-  changes.toReversed().map(({ path, rename, before, after }) => ({
+  changes.toReversed().map(({ path, rename, before, after, move }) => ({
     path: rename ?? path,
     rename: rename ? path : undefined,
+    ...(move && { move }),
     before: after,
     after: before,
   }));
+
+// Keep the endpoints even when subsequent text edits change the content.
+// Collapsed patches omit paths with no net effect, e.g. intermediate names.
+function movePaths(transactions: Transaction[]) {
+  const paths = new Set<string>();
+  for (const tx of transactions)
+    for (const c of tx.changes) if (tx.move || c.move) paths.add(c.path);
+  return paths;
+}
 export function textFile(buf: Buffer) {
   if (buf.length > MAX || buf.includes(0))
     throw Error("Binary or oversized file");
@@ -171,6 +191,9 @@ export class Journal {
   history(): History {
     this.binding.check();
     return Journal.readHistory(this.manifest);
+  }
+  movePaths() {
+    return movePaths(this.history().done);
   }
   static hasPending(state: string, workspace: string, session: string) {
     const manifest = join(
@@ -380,15 +403,19 @@ export class Journal {
     kind: "edit" | "undo" | "redo",
     patch?: Change[],
     blobs?: Map<string, string>,
-    restore?: { id: string; head: string },
+    review?: {
+      checkpoint?: string;
+      head: string;
+      identities: (string | undefined)[];
+    },
     move = false,
   ) {
     return this.lock((h) => {
       if (h.pending) throw Error("Pending patch: recover before writing");
       if (
-        restore &&
-        (h.done.at(-1)?.id !== restore.head ||
-          !isDeepStrictEqual(patch, this.inverseSince(h, restore.id)))
+        review?.checkpoint &&
+        (h.done.at(-1)?.id !== review.head ||
+          !isDeepStrictEqual(patch, this.inverseSince(h, review.checkpoint)))
       )
         throw Error("Conflict: checkpoint history changed after approval");
       const tx: Transaction | undefined = patch
@@ -397,6 +424,12 @@ export class Journal {
       if (!tx) throw Error("Nothing to " + kind);
       const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
       checkChanges(this.root, this.fileRules(), changes, tx.move);
+      if (
+        review &&
+        ((!review.checkpoint && tx.id !== review.head) ||
+          !isDeepStrictEqual(review.identities, this.identities(changes)))
+      )
+        throw Error("Conflict: history or object changed after approval");
       for (const c of changes) {
         const path = this.check(c.path, c.before);
         if (
@@ -433,14 +466,18 @@ export class Journal {
       });
     });
   }
-  previewHistory(kind: "undo" | "redo") {
+  private identities(changes: Change[]) {
+    return changes.map((c) => objectIdentity(this.root, c.path));
+  }
+  prepareHistory(kind: "undo" | "redo") {
     const h = this.history();
     if (h.pending) throw Error("Pending patch: recover before writing");
     const tx = (kind === "undo" ? h.done : h.redo).at(-1);
     if (!tx) throw Error("Nothing to " + kind);
     const changes = kind === "undo" ? reverse(tx.changes) : tx.changes;
     checkChanges(this.root, this.fileRules(), changes, tx.move);
-    return (
+    const review = { head: tx.id, identities: this.identities(changes) };
+    const diff =
       tx.id +
       "\n" +
       changes
@@ -454,8 +491,11 @@ export class Journal {
               : preview(c.path, this.content(c.before), this.content(c.after)))
           );
         })
-        .join("\n")
-    );
+        .join("\n");
+    return {
+      diff,
+      apply: () => this.commit(kind, undefined, undefined, review),
+    };
   }
   checkpoint() {
     return this.lock((h) => {
@@ -482,7 +522,8 @@ export class Journal {
     if (!h.points.includes(id) || (id !== "base" && !start))
       throw Error("Checkpoint is not on the active branch");
     const inverse = new Map<string, Change>();
-    for (const tx of h.done.slice(start)) {
+    const transactions = h.done.slice(start);
+    for (const tx of transactions) {
       for (const c of tx.changes) {
         if (c.rename) throw Error("Use /undo for case-only renames");
         const key =
@@ -502,6 +543,9 @@ export class Journal {
     const patch = [...inverse.values()]
       .reverse()
       .filter((c) => !same(c.before, c.after));
+    const moved = movePaths(transactions);
+    for (const c of patch)
+      if ((!c.before || !c.after) && moved.has(c.path)) c.move = true;
     if (!patch.length) throw Error("Nothing to restore");
     return patch;
   }
@@ -509,7 +553,11 @@ export class Journal {
     const history = this.history();
     const patch = this.inverseSince(history, id);
     checkChanges(this.root, this.fileRules(), patch);
-    const head = history.done.at(-1)!.id;
+    const review = {
+      checkpoint: id,
+      head: history.done.at(-1)!.id,
+      identities: this.identities(patch),
+    };
     let diff = "";
     for (const { path, before, after } of patch) {
       if (before && after && before.mode !== after.mode)
@@ -529,7 +577,7 @@ export class Journal {
       diff,
       paths: patch.map((c) => c.path),
       protected: true,
-      apply: () => this.commit("edit", patch, undefined, { id, head }),
+      apply: () => this.commit("edit", patch, undefined, review),
     };
   }
   diff(path?: string) {

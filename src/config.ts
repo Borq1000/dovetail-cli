@@ -149,6 +149,7 @@ export class Config {
         {},
       );
       if (
+        !validateSettings(disk) ||
         JSON.stringify([disk.fileRules, disk.custom]) !== this.initialFilePolicy
       )
         return [];

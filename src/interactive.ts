@@ -391,10 +391,26 @@ export async function interactive(o: Options) {
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   let runningGoal: { id: string; signal: AbortSignal } | undefined;
   function checkInput(line: string, busy = false) {
-    // Keep run controls (especially /stop and trust revocation) available.
-    if (busy && /^\s*\/(?!\/|(?:tell|mail)\s)/.test(line)) return;
-    if (!/^\/\s*(?:hooks|exit)(?:\s|$)/.test(line))
-      assertPrompt(db, s.id, line);
+    // Exempt only control commands, never arbitrary arguments or drafts
+    // entered while a turn is busy. Idle dispatch preserves leading spaces.
+    const command = busy ? line.trim() : line.trimEnd();
+    if (
+      /^\/(?:trust\s+(?:on|off)|exit|hooks(?:\s+(?:off|log|status|enable (?:user|project)))?)$/.test(
+        command,
+      )
+    )
+      return;
+    if (busy) {
+      if (
+        /^\/(?:stop|pause|goal\s+(?:stop|pause)(?:\s+[\da-f-]+)?)$/.test(
+          command,
+        )
+      )
+        return;
+      const agent = /^\/agent\s+(\S+)\s+(?:pause|resume|stop)$/.exec(command);
+      if (agent && team.active.has(agent[1])) return;
+    }
+    assertPrompt(db, s.id, line);
   }
   const ui: Terminal = new Terminal({
     plain: o.plain,
@@ -1793,7 +1809,7 @@ export async function interactive(o: Options) {
         break;
       }
       case "undo":
-      case "redo":
+      case "redo": {
         trusted();
         writer();
         if (
@@ -1801,13 +1817,15 @@ export async function interactive(o: Options) {
           s.mode !== "build"
         )
           fail("/build required", 3);
-        if (await approve(name + "\n" + broker.files.previewHistory(name))) {
+        const patch = broker.files.prepareHistory(name);
+        if (await approve(name + "\n" + patch.diff)) {
           signal.throwIfAborted();
           trusted();
-          show(await broker.effect({ name }, async () => broker.files[name]()));
+          show(await broker.effect({ name }, async () => patch.apply()));
           refreshEvidence();
         }
         break;
+      }
       case "background": {
         if (!arg) {
           control(line);
@@ -3344,6 +3362,7 @@ export async function interactive(o: Options) {
             });
             return Object.assign(out, {
               confirmation,
+              movePaths: worker.files.movePaths(),
               metrics: {
                 durationMs: performance.now() - start,
                 requests: db

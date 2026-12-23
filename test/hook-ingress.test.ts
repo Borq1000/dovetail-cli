@@ -354,6 +354,57 @@ test("F149 disabling hooks in an ephemeral home never overwrites the approved pa
   assert.throws(() => assertPrompt(db, persistent.id, marker), denied);
 });
 
+test("F149 a deny-all hook leaves trust revocation available while idle", async (t) => {
+  const { db, session, config, signal, home, broker } = await fixture(t);
+  writeFileSync(
+    join(home, "hooks.json"),
+    JSON.stringify({
+      version: 1,
+      rules: [{ event: "UserPromptSubmit", action: "deny" }],
+    }),
+  );
+  await hookCommand(broker, "enable user");
+  t.mock.method(Terminal.prototype, "write", () => {});
+  t.mock.method(
+    Terminal.prototype,
+    "run",
+    async function (this: Terminal, dispatch: Parameters<Terminal["run"]>[0]) {
+      await dispatch("/trust off", signal);
+      assert.equal(config.trusted, false);
+    },
+  );
+  await interactive({
+    db,
+    session,
+    config,
+    limits,
+    permission: "ask",
+    plain: true,
+  });
+});
+
+test("F149 busy prompts and invalid control arguments stay out of terminal recall", async (t) => {
+  const { db, session, config } = await fixture(t);
+  t.mock.method(Terminal.prototype, "write", () => {});
+  t.mock.method(Terminal.prototype, "run", async function (this: Terminal) {
+    this["active"] = new AbortController();
+    this["buffer"].insert("/build " + marker);
+    this["submit"]();
+    this["active"] = undefined;
+    this["buffer"].insert("/hooks " + marker);
+    this["submit"]();
+    assert.deepEqual(this["history"], []);
+  });
+  await interactive({
+    db,
+    session,
+    config,
+    limits,
+    permission: "ask",
+    plain: true,
+  });
+});
+
 test("F149 workflow checks are rejected before plan approval or persistence", async (t) => {
   const { db, id, home, broker } = await fixture(t);
   mkdirSync(join(home, "workflows"));

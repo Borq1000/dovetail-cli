@@ -9,6 +9,7 @@ import { ownsPath } from "../runtime/board.js";
 
 export interface Candidate {
   paths: string[];
+  movePaths?: ReadonlySet<string>;
   checks: unknown[];
   code: number;
   answer: string;
@@ -19,6 +20,7 @@ export interface Candidate {
 }
 interface Change {
   path: string;
+  move?: true;
   before: string | null;
   after: string | null;
 }
@@ -340,7 +342,15 @@ export async function compare(o: Comparison): Promise<string> {
           const before = base.get(path)?.text ?? null;
           const { version, text } = current(tree, path);
           const after = version ? text : null;
-          if (before !== after) changes.push({ path, before, after });
+          if (before !== after) {
+            const change: Change = { path, before, after };
+            if (
+              (before === null || after === null) &&
+              result.movePaths?.has(path)
+            )
+              change.move = true;
+            changes.push(change);
+          }
         }
         validate(o.root, base, changes);
         const diff = changes
@@ -438,7 +448,9 @@ export async function compare(o: Comparison): Promise<string> {
         const previous = merged.get(change.path);
         if (previous && previous.after !== change.after)
           throw Error("Conflicting selected patches: " + change.path);
-        merged.set(change.path, change);
+        // Identical proposals must preserve any move authorization required
+        // by either contributor, regardless of selection order.
+        if (!previous?.move) merged.set(change.path, change);
       }
     }
     const changes = [...merged.values()];

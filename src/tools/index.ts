@@ -19,6 +19,7 @@ import {
 } from "./schema.js";
 import {
   normalize,
+  objectIdentity,
   directoryVersion,
   current,
   Journal,
@@ -56,14 +57,6 @@ const cap = (s: string) =>
   s.length > limit ? s.slice(0, limit) + "\n… truncated" : s;
 
 type Range = { from: number; to: number; first: number; last: number };
-
-function objectIdentity(root: string, path: string) {
-  const stat = fs.lstatSync(safePath(root, path), {
-    bigint: true,
-    throwIfNoEntry: false,
-  });
-  return stat && [stat.dev, stat.ino, stat.birthtimeNs].join(":");
-}
 
 // Translate the rendered, LF-normalized slice back to exact offsets in the
 // source. Redacted lines break a range. A multiline redaction destroys the
@@ -591,8 +584,16 @@ export class FileTools {
   gitSummary() {
     return git(this.root, "summary", {});
   }
+  movePaths() {
+    return this.journal.movePaths();
+  }
   prepareMerge(
-    input: { path: string; before: string | null; after: string | null }[],
+    input: {
+      path: string;
+      before: string | null;
+      after: string | null;
+      move?: true;
+    }[],
   ): Prepared {
     if (!Array.isArray(input) || input.length > 50)
       throw Error("Invalid merge size");
@@ -624,7 +625,12 @@ export class FileTools {
               entry.after,
               version?.mode ?? (process.platform === "win32" ? 0o666 : 0o600),
             );
-      changes.set(key(path), { path, before: version, after });
+      changes.set(key(path), {
+        path,
+        before: version,
+        after,
+        ...(entry.move && { move: true }),
+      });
     }
     return this.prepared("merge", changes, blobs);
   }
@@ -722,7 +728,10 @@ export class FileTools {
     return this.journal.commit("redo");
   }
   previewHistory(kind: "undo" | "redo") {
-    return this.journal.previewHistory(kind);
+    return this.prepareHistory(kind).diff;
+  }
+  prepareHistory(kind: "undo" | "redo") {
+    return this.journal.prepareHistory(kind);
   }
   checkpoint() {
     return this.journal.checkpoint();

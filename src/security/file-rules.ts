@@ -110,8 +110,8 @@ export function checkChanges(
     if (decision === "deny") throw new FileDenied();
     if (decision === "ask") ask = true;
   };
-  for (const { path, rename, before, after } of changes) {
-    if (move || rename) {
+  for (const { path, rename, before, after, move: endpoint } of changes) {
+    if (move || endpoint || rename) {
       if (before) check("move_from", path);
       if (after) check("move_to", rename ?? path);
     }
