@@ -34,6 +34,8 @@ test("G01/G09 workers honor revocation and incomplete operations, refuse a faile
   writeFileSync(source, "staged");
   git("add", "source.txt");
   const index = git("ls-files", "--stage");
+  const indexBytes = () => readFileSync(join(root, ".git", "index"));
+  const indexBefore = indexBytes();
   writeFileSync(source, "uncommitted-marker");
   const config = new Config(home, root);
   config.trust(true);
@@ -150,6 +152,26 @@ test("G01/G09 workers honor revocation and incomplete operations, refuse a faile
       );
       config.trust(true);
       const demo = join(root, "dovetail-demo.json");
+      const bind = config.bindChild.bind(config);
+      // Reintroduce the defect only in the integrated tree before the real
+      // verifier runs. Refusal must precede the operator's merge prompt.
+      const inject = t.mock.method(config, "bindChild", (child: Config) => {
+        bind(child);
+        const path = join(child.root, "dovetail-demo.json");
+        if (existsSync(path))
+          writeFileSync(path, '{"rates":{"standard":15,"student":15}}');
+      });
+      await command("/compare demo test", "yes", "1");
+      inject.mock.restore();
+      const failed = events("worker.result").at(-1)?.data;
+      assert.equal(failed.phase, "integration");
+      assert.equal(failed.status, "blocked");
+      assert.match(failed.error, /Verification failed/);
+      assert.deepEqual(failed.selected, [1]);
+      assert.equal(events("worker.confirming").length, 0);
+      assert.equal(existsSync(demo), false);
+      assert.equal(readFileSync(source, "utf8"), "uncommitted-marker");
+      assert.deepEqual(indexBytes(), indexBefore);
       await command("/compare demo test", "yes", "1", () => {
         assert.equal(existsSync(demo), false);
         assert.equal(events("worker.check").at(-1)?.data.check.exitCode, 0);
@@ -157,9 +179,32 @@ test("G01/G09 workers honor revocation and incomplete operations, refuse a faile
         return "yes";
       });
       assert.equal(events("worker.result").at(-1)?.data.status, "blocked");
+      assert.equal(events("worker.result").at(-1)?.data.phase, "confirmation");
+      assert.equal(
+        events("worker.confirming").at(-1)?.data.batch,
+        events("worker.result").at(-1)?.data.batch,
+      );
       assert.equal(events("worker.approved").length, 0);
       assert.equal(existsSync(demo), false);
       assert.equal(readFileSync(source, "utf8"), "manual");
+      assert.deepEqual(indexBytes(), indexBefore);
+      // Changing only the staging policy leaves ls-files --stage identical.
+      // The author must not transfer a patch past stale confirmation.
+      let updated!: Buffer;
+      await command("/compare demo test", "yes", "1", () => {
+        git("update-index", "--skip-worktree", "source.txt");
+        updated = indexBytes();
+        return "yes";
+      });
+      assert.deepEqual(indexBytes(), updated);
+      assert.notDeepEqual(updated, indexBefore);
+      assert.deepEqual(git("ls-files", "--stage"), index);
+      assert.equal(events("worker.result").at(-1)?.data.status, "blocked");
+      assert.equal(events("worker.result").at(-1)?.data.phase, "confirmation");
+      assert.match(events("worker.result").at(-1)?.data.error, /Base changed/);
+      assert.equal(events("worker.approved").length, 0);
+      assert.equal(existsSync(demo), false);
+      git("update-index", "--no-skip-worktree", "source.txt");
       await command("/compare demo test", "yes", "1", () => {
         config.trust(false);
         return "yes";
@@ -214,6 +259,7 @@ test("G01/G09 workers honor revocation and incomplete operations, refuse a faile
       assert.equal(rootChecks().length, prior);
       const last = events("worker.result").at(-1)?.data;
       assert.equal(last.status, "applied_unconfirmed");
+      assert.equal(last.phase, "post_apply");
       assert.equal(last.transferred, true);
       assert.match(last.error, /revoked/i);
       assert.deepEqual(git("ls-files", "--stage"), index);

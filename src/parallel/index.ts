@@ -31,6 +31,8 @@ export interface Comparison {
   choose: (
     previews: string,
     drafts: (string | null)[],
+    /** Zero-based indices with a successful report and a non-empty patch. */
+    available: number[],
   ) => Promise<number | number[]>;
   /** Called before taking a snapshot, disclosing previews, verifying and writing. */
   authorize?: () => void;
@@ -204,7 +206,9 @@ export async function compare(o: Comparison): Promise<string> {
   guard();
   const git = gitRunner(fs.realpathSync.native(o.root));
   const { base, omitted } = snapshot(o.root, o.signal, git);
-  const staged = () => git(o.root, "ls-files", "--stage", "-z");
+  // Keep the skip-worktree and assume-unchanged flags in the consent witness.
+  // An index policy change can leave blob IDs, modes and staged paths intact.
+  const staged = () => git(o.root, "ls-files", "--stage", "-v", "-z");
   const index = staged();
   const initial = witness(base);
   const assertRoot = (expected = initial) => {
@@ -315,6 +319,13 @@ export async function compare(o: Comparison): Promise<string> {
     const choice = await o.choose(
       output,
       reports.map((r) => (r.status === "fulfilled" ? r.value.draft : null)),
+      reports.flatMap((r, i) =>
+        r.status === "fulfilled" &&
+        r.value.result.code === 0 &&
+        r.value.changes.length
+          ? [i]
+          : [],
+      ),
     );
     guard();
     if (choice === -1) return "No patch applied";

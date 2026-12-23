@@ -2852,6 +2852,8 @@ export async function interactive(o: Options) {
     let selectedTests: ReturnType<typeof replays> = [];
     let preview = "";
     let transferred = false;
+    let phase = "authors";
+    const selection = () => [...selectedIndices].map((i) => i + 1);
     const batch = randomUUID();
     record("worker.started", { batch, recipients, mode, kind });
     const previousBackground = background;
@@ -3238,14 +3240,35 @@ export async function interactive(o: Options) {
             } while (tail !== pending);
           }
         },
-        async choose(previews, drafts) {
+        async choose(previews, drafts, available) {
+          phase = "selection";
           preview = c.clean(previews);
           show(preview);
           if (mode !== "build") return -1;
-          const selected = await ui.ask(
-            "Номера совместимых патчей, draft N для сохранения черновика в журнал или Enter для отмены ",
-          );
+          const prompt =
+            "Номера совместимых патчей, draft N для сохранения черновика в журнал или Enter для отмены ";
+          let selected = await ui.ask(prompt);
           authorize();
+          // A lost sibling must not force another paid run. Never silently
+          // drop a selection. Retain the private trees for an explicit choice.
+          const parse = (input: string) =>
+            /^\d+(?:\s*,\s*\d+)*$/.test(input)
+              ? input.split(",").map((value) => Number(value) - 1)
+              : undefined;
+          const rejected = (indices: number[]) =>
+            indices.some((i) => !available.includes(i)) ||
+            new Set(indices).size !== indices.length;
+          const first = parse(selected);
+          if (available.length && first && rejected(first)) {
+            const numbers = available.map((i) => i + 1);
+            record("worker.selection_rejected", { batch, available: numbers });
+            show(
+              "Выбран недоступный или повторный патч. Доступны " +
+                numbers.join(", "),
+            );
+            selected = await ui.ask(prompt);
+            authorize();
+          }
           if (!selected) return -1;
           const draft = /^draft (\d+)$/.exec(selected);
           if (draft) {
@@ -3260,12 +3283,16 @@ export async function interactive(o: Options) {
             show("Unverified draft saved in history");
             return -1;
           }
-          if (!/^\d+(?:\s*,\s*\d+)*$/.test(selected)) fail("Invalid selection");
-          const indices = selected.split(",").map((value) => Number(value) - 1);
+          const indices = parse(selected);
+          if (!indices || (available.length && rejected(indices)))
+            fail("Invalid selection");
           indices.forEach((x) => selectedIndices.add(x));
+          phase = "compose";
+          record("worker.selected", { batch, selected: selection() });
           return indices;
         },
         async verify(tree, candidates, privateState) {
+          phase = "integration";
           const selected = candidates.flatMap(
             (candidate) => tests.get(candidate) || [],
           );
@@ -3309,9 +3336,12 @@ export async function interactive(o: Options) {
           return { passed: verified.length > 0, summary: fmt(verified) };
         },
         async apply(changes, assertFresh) {
+          phase = "confirmation";
           const patch = broker.files.prepareMerge(changes);
+          record("worker.confirming", { batch, paths: patch.paths });
           if (!(await approve(patch.diff))) fail("Merge declined", 3);
           assertFresh();
+          phase = "apply";
           const receipt = {
             batch,
             paths: patch.paths,
@@ -3329,9 +3359,11 @@ export async function interactive(o: Options) {
           if (kind === "board")
             for (const path of patch.paths) integrated.add(path);
           record("worker.applied", receipt);
+          phase = "post_apply";
         },
       });
       if (transferred) {
+        phase = "checkout";
         const final = new Broker(c, db, s.id, async () => false, "workspace");
         await replay(final, selectedTests, signal, authorize, (name, check) =>
           record("tool.result", {
@@ -3347,6 +3379,8 @@ export async function interactive(o: Options) {
       show(result);
       record("worker.result", {
         batch,
+        phase,
+        selected: selection(),
         result,
         preview,
         recipients,
@@ -3363,6 +3397,8 @@ export async function interactive(o: Options) {
     } catch (error) {
       record("worker.result", {
         batch,
+        phase,
+        selected: selection(),
         recipients,
         mode,
         transferred,
