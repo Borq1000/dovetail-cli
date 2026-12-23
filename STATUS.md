@@ -1,5 +1,7 @@
 # Dovetail Code • состояние проекта
 
+Текущий срез второй итерации и приёмку ведём в [ITERATION_2_STATUS.md](ITERATION_2_STATUS.md), [FEATURE_MATRIX_V2.md](FEATURE_MATRIX_V2.md) и [TEST_REPORT.md](TEST_REPORT.md). После аудита добавлены проверки действующих прав, адресного ввода, повторного чтения после compact, ложного успеха и остановки целей. Статус выпуска остаётся открытым.
+
 [Вторая итерация](ITERATION_2_STATUS.md) и [309 дополнительных проверок](FEATURE_MATRIX_V2.md) ведутся отдельно. Ниже сохранены исходные доказательства для [первой редакции](mds/task.md) до аудита 91d0886. Исходное состояние — только этот файл, без Git и исходников. Среда Windows, PowerShell, Node 22.16 и локальный Node 24.24, Docker Desktop. Выпуск 1.0 не подтверждён.
 
 Для продолжения см. [план](ROADMAP.md), [проверки](TEST_REPORT.md) и [ограничения](KNOWN_ISSUES.md). Обновлять docs/evidence.json и запускать node docs/matrix.mjs. Состояния verified, simulated, blocked и pending относятся к указанным проверкам. Дата, среда, команды и следующие действия — в TEST_REPORT.md и ROADMAP.md. Номер указывает на полный текст условия, включая все части абзаца.

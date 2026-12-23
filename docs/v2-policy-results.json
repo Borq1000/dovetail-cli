@@ -56,46 +56,46 @@
     "Ограниченные пути только у plan и review на доске и в их обсуждениях. Предварительный анализ всего проекта выполняет координатор. Нет ограничения автора по чтению отдельных путей"
   ],
   "F049": [
-    "Частично",
-    "src/tools/index.ts FileTools.prepare для create_file, src/broker.ts executeChecked",
-    "test/access.test.ts, test/tools.test.ts, матрица Broker",
-    "В двух каталогах проверены наличие созданных файлов, отсутствие при отказе и отзыв доверия в callback согласия",
-    "Общий класс write с проверками пути. Нет отдельной политики создания и полноценного диалога в worker"
+    "Полностью",
+    "src/security/file-rules.ts, Broker, src/tools/files.ts",
+    "test/file-rules.test.ts, test/file-rules.e2e.ts, docs/file-rules.md",
+    "Обе роли записали точное содержимое с CRLF и кириллицей. Запрещены замена, повторная запись, создание вне заданной маски и действие после отзыва.",
+    "Текстовые операции через Broker. Настройки fileRules общие для одного каталога состояния."
   ],
   "F050": [
-    "Частично",
-    "src/tools/index.ts FileTools.confirmReads и prepare, src/tools/files.ts Journal.commit",
-    "test/access.test.ts G10, test/developer-tools.test.ts F157 и F160, test/tools.test.ts A12",
-    "Замена ограничивается показанным фрагментом, смещённая правка и устаревший патч отклонены",
-    "Изменение и создание относятся к write, полная перезапись к protected. Не проверены все сочетания прав у детей"
+    "Полностью",
+    "src/security/file-rules.ts, Broker, src/tools/files.ts",
+    "test/file-rules.test.ts, test/file-rules.e2e.ts, docs/file-rules.md",
+    "Обе роли заменили только прочитанную строку. Сверены diff и итоговые байты. Повтор, скрытый участок, запрет и подмена во время подтверждения остановлены.",
+    "Полная замена требует отдельного согласия."
   ],
   "F051": [
-    "Частично",
-    "src/broker.ts effectOf, src/tools/index.ts FileTools.prepare и prepared для delete_file",
-    "test/access.test.ts G10, test/tools.test.ts, test/scoped-approval.test.ts",
-    "Скрытые строки и подставленный хеш не разрешили удаление. Проверены удаление обычного файла и откат",
-    "Protected общий с переносом и другими действиями. Нет отдельных долговременных правил удаления"
+    "Полностью",
+    "src/security/file-rules.ts, Broker, src/tools/files.ts",
+    "test/file-rules.test.ts, test/file-rules.e2e.ts, docs/file-rules.md",
+    "Полное чтение, отказ, подмена объекта с теми же байтами, удаление, undo, отзыв и запрет redo испытаны для обеих ролей. В реальном /delegate согласие на удаление в копии не изменило корень.",
+    "Правило allow не снимает отдельный запрос подтверждения защищённого действия."
   ],
   "F052": [
     "Частично",
-    "src/tools/index.ts FileTools.prepare для move_file, src/tools/files.ts Journal.commit",
-    "test/tools.test.ts, test/access.test.ts G10",
-    "Переименование с изменением регистра и обратное действие проверены. Скрытый исходник не допускается",
-    "Перенос защищён общим правилом protected. Нет отдельных политик источника и назначения"
+    "src/security/file-rules.ts, Broker, src/tools/files.ts",
+    "test/file-rules.test.ts, test/file-rules.e2e.ts, docs/file-rules.md",
+    "Проверены оба пути, коллизия, защита от обхода запрета удаления, перенос, откат и отзыв в обеих ролях.",
+    "Не подтверждён перенос изменения только регистра из Windows-копии."
   ],
   "F053": [
-    "Частично",
-    "src/tools/index.ts FileTools.prepare для create_directory, src/tools/files.ts Journal.commit",
-    "test/developer-tools.test.ts F164–166, test/security.test.ts",
-    "Создан sub/empty, undo удалил созданные каталоги, redo восстановил. Пути вне проекта и .git отклонены",
-    "Отнесено к write. Нет независимых правил mkdir и отдельного теста полного цикла согласия у worker"
+    "Полностью",
+    "src/security/file-rules.ts, Broker, src/tools/files.ts",
+    "test/file-rules.test.ts, test/file-rules.e2e.ts, docs/file-rules.md",
+    "Обе роли создали вложенный пустой каталог, выполнили отмену и повтор. Запрет промежуточного каталога или отзыв до начала операции остановили создание.",
+    "Изменения пустых каталогов в копии не переносятся текстовым патчем в основное дерево."
   ],
   "F054": [
-    "Частично",
-    "src/tools/index.ts FileTools.prepare для remove_directory, src/broker.ts effectOf",
-    "test/developer-tools.test.ts F164–166, test/scoped-approval.test.ts",
-    "Пустой каталог удалён и восстановлен. Непустой каталог отклонён, файл пользователя сохранён",
-    "Разрешено только удаление пустого каталога с общим protected. Рекурсивное удаление не предоставляется"
+    "Полностью",
+    "src/security/file-rules.ts, Broker, src/tools/files.ts",
+    "test/file-rules.test.ts, test/file-rules.e2e.ts, docs/file-rules.md",
+    "Проверены удаление пустого каталога и восстановление для обеих ролей. Подмена ссылкой, добавление файла и отзыв блокируют удаление.",
+    "Только пустые каталоги в своей рабочей копии. Слияние пустых каталогов не поддержано."
   ],
   "F055": [
     "Частично",

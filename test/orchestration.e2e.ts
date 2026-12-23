@@ -24,7 +24,13 @@ for (const interrupt of [false, true])
       : "N02 coordinator delegates two distinct tasks concurrently and receives scoped reports",
     (t) => runCoordinator(t, interrupt),
   );
-async function runCoordinator(t: test.TestContext, interrupt: boolean) {
+test("F003 a coordinator returns a finding to its owner and reruns only the dependent review", (t) =>
+  runCoordinator(t, false, true));
+async function runCoordinator(
+  t: test.TestContext,
+  interrupt: boolean,
+  rework = false,
+) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "dt-board-")));
   const home = join(temp, "private"),
     root = join(temp, "project");
@@ -50,7 +56,13 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
     last: string[] = [];
   const protocol = interrupt
     ? "coordinator-fence-fixture"
-    : "coordinator-fixture";
+    : rework
+      ? "coordinator-rework-fixture"
+      : "coordinator-fixture";
+  let reviewer = 0;
+  let revision = 0;
+  const beforeRetry: string[] = [];
+  const afterRetry: string[] = [];
   registerAdapter(protocol, (p) => ({
     async listModels() {
       throw Error("unexpected lookup");
@@ -105,7 +117,37 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
             type: "tool.complete",
             call: { id: "run", name: "team_run", arguments: {} },
           };
-        else {
+        else if (rework && lead === 3) {
+          const note = req.messages.at(-1)!.content;
+          assert.match(note, /NEED_IMPORT_EDGE/);
+          beforeRetry.push(
+            ...new Board(db, session.id).list().map((j) => j.attempt),
+          );
+          yield {
+            type: "tool.complete",
+            call: {
+              id: "return",
+              name: "team_retry",
+              arguments: {
+                key: "a",
+                agent: "architect",
+                feedback: "Trace the missing import edge on line 21",
+              },
+            },
+          };
+        } else if (rework && lead === 4) {
+          const state = new Board(db, session.id).list();
+          assert.deepEqual(
+            state.map((j) => j.state),
+            ["waiting", "reported", "waiting"],
+          );
+          assert.ok(!state[0].report && !state[2].report);
+          afterRetry.push(req.messages.at(-1)!.content);
+          yield {
+            type: "tool.complete",
+            call: { id: "rerun", name: "team_run", arguments: {} },
+          };
+        } else {
           last.push(JSON.stringify(req.messages));
           yield { type: "text.delta", text: "Summary" };
         }
@@ -115,7 +157,12 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
         children.push(JSON.stringify(req));
         await new Promise((resolve) => setTimeout(resolve, 150));
         open--;
-        yield { type: "text.delta", text: "Reviewed by " + p.model };
+        let text = "Reviewed by " + p.model;
+        if (rework && p.model === "left")
+          text += ++revision === 1 ? " INITIAL_TRACE" : " REVISED_TRACE";
+        if (rework && p.model === "review")
+          text += ++reviewer === 1 ? " NEED_IMPORT_EDGE" : " EDGE_VALIDATED";
+        yield { type: "text.delta", text };
       }
       yield { type: "usage", usage: { input: 80, output: 10 } };
       yield { type: "completed" };
@@ -195,6 +242,29 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
     JSON.stringify(reports),
   );
   assert.equal(overlap, 2);
+  if (rework) {
+    assert.equal(children.length, 5);
+    assert.deepEqual(
+      reports.map((j) => j.tries),
+      [2, 1, 2],
+    );
+    assert.deepEqual(
+      reports.map((j, i) => j.attempt === beforeRetry[i]),
+      [false, true, false],
+    );
+    assert.doesNotMatch(afterRetry[0], /INITIAL_TRACE|NEED_IMPORT_EDGE/);
+    assert.match(children[3], /Trace the missing import edge on line 21/);
+    assert.match(children[4], /REVISED_TRACE/);
+    assert.match(children[4], /Reviewed by right/);
+    assert.doesNotMatch(children[4], /INITIAL_TRACE|NEED_IMPORT_EDGE/);
+    assert.equal(reviewer, 2);
+    assert.match(last[0], /EDGE_VALIDATED/);
+    assert.equal(db.usage(session.id).calls, 10);
+    const [stats] = strategies(db, session.id);
+    assert.equal(stats.reworkRate, 1);
+    assert.equal(stats.completedGoals, 0);
+    return;
+  }
   assert.equal(children.length, 3);
   assert.match(children[2], /Reviewed by left/);
   assert.match(children[2], /Reviewed by right/);
@@ -203,13 +273,15 @@ async function runCoordinator(t: test.TestContext, interrupt: boolean) {
   assert.match(last[0], /Reviewed by left/);
   assert.match(last[0], /Reviewed by right/);
   assert.equal(db.usage(session.id).calls, 6);
-  const forecast = db.events(session.id).find(e=>e.type==="runtime.strategy")!.data;
-  assert.equal(forecast.requested,"auto");
-  assert.equal(forecast.chosen,"team");
+  const forecast = db
+    .events(session.id)
+    .find((e) => e.type === "runtime.strategy")!.data;
+  assert.equal(forecast.requested, "auto");
+  assert.equal(forecast.chosen, "team");
   assert.ok(forecast.assessment.room > 4096);
   assert.ok(forecast.assessment.coordinationBytes > 0);
-  assert.equal(forecast.assessment.modules,2);
-  assert.doesNotMatch(JSON.stringify(forecast),/COORDINATOR_ONLY_902/);
+  assert.equal(forecast.assessment.modules, 2);
+  assert.doesNotMatch(JSON.stringify(forecast), /COORDINATOR_ONLY_902/);
   const [stats] = strategies(db, session.id);
   assert.equal(stats.strategy, "team");
   assert.equal(stats.verifiedPerAttempt, null);
