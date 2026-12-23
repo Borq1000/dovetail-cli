@@ -5,7 +5,7 @@ import { rules } from "./extensions/index.js";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { Config, fail, rootOf, stateDir } from "./config.js";
+import { Config, fail, rootOf, stateDir, hash } from "./config.js";
 import { Store, type Session } from "./store/index.js";
 import { Broker } from "./broker.js";
 import { type Mode } from "./core/index.js";
@@ -167,6 +167,13 @@ async function main() {
   const id = v.profile || config.profiles?.defaultProfile || "demo";
   const p =
     cmd === "resume" || cmd === "sessions" ? undefined : config.profile(id);
+  if (
+    cmd === "exec" &&
+    process.env.DOVETAIL_EXPECT_PROFILE_SHA256 &&
+    hash(JSON.stringify(p ?? null)) !==
+      process.env.DOVETAIL_EXPECT_PROFILE_SHA256
+  )
+    fail("SDK profile changed; consent required again", 3);
   const mode = (v.mode || "plan") as Mode,
     permission = (v.permissions || "ask") as Permission;
   if (

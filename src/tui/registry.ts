@@ -226,8 +226,31 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Доставка инструкций",
     "Send or inspect queued instructions",
   ],
-  ["jobs","[log|stop ID]","Управление процессами","Inspect or stop background processes"],
-  ["background", "[command args...]", "Активные задачи и запуск в Docker", "Active tasks or isolated command"],
+  [
+    "jobs",
+    "[log|stop ID]",
+    "Управление процессами",
+    "Inspect or stop background processes",
+  ],
+  [
+    "background",
+    "[command args...]",
+    "Активные задачи и запуск в Docker",
+    "Active tasks or isolated command",
+  ],
+  [
+    "team",
+    "[single|auto|review|team] [roster]",
+    "Стратегия делегирования",
+    "Delegation strategy",
+  ],
+  ["board", "[run|retry KEY ROLE TEXT|discard]", "Граф задач", "Task graph"],
+  [
+    "roster",
+    "[list|get|create|edit|clone|team|import|export]",
+    "Специалисты и команды",
+    "Specialists and teams",
+  ],
   ["agents", "", "Роли и исполнители", "Show roles and agents"],
   [
     "delegate",

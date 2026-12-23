@@ -1,3 +1,5 @@
+import { settlement, strictReservation, cap } from "./store/ledger.js";
+import type { ControlTools } from "./runtime/board.js";
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { fireHook } from "./extensions/hooks.js";
@@ -22,6 +24,10 @@ export interface Limits {
 export type { Budget };
 export type Emit = (type: string, data: Record<string, unknown>) => void;
 export type Run = {
+  control?: ControlTools;
+  only?: string[];
+  quota?: { maxTokens?: number; maxCost?: number };
+
   channel?: import("./runtime/team.js").Channel;
   broker: Broker;
   profile?: Profile;
@@ -62,9 +68,9 @@ export function ensureFits(
 }
 export async function run(o: Run) {
   const channel = o.channel;
-  let status="failed";
+  let status = "failed";
   try {
-    fireHook(o.broker.db,o.broker.id,"UserPromptSubmit",{prompt:o.task});
+    fireHook(o.broker.db, o.broker.id, "UserPromptSubmit", { prompt: o.task });
     const result = await runInner(
       channel
         ? {
@@ -78,7 +84,7 @@ export async function run(o: Run) {
           }
         : o,
     );
-    status=result.status;
+    status = result.status;
     channel?.finish(result.status, result.answer);
     return result;
   } catch (error) {
@@ -87,7 +93,11 @@ export async function run(o: Run) {
       String(error),
     );
     throw error;
-  }finally{fireHook(o.broker.db,o.broker.id,"Stop",{status:o.signal.aborted?"cancelled":status})}
+  } finally {
+    fireHook(o.broker.db, o.broker.id, "Stop", {
+      status: o.signal.aborted ? "cancelled" : status,
+    });
+  }
 }
 async function runInner(o: Run) {
   const { broker, profileId, mode, signal, emit, send } = o;
@@ -116,7 +126,20 @@ async function runInner(o: Run) {
             !["apply_patch", "move_file", "delete_file"].includes(t.tool.name),
         )
       : available;
-  const tools = registrations.map((entry) => entry.tool);
+  const tools = registrations
+    .filter(({ tool }) => !o.only || o.only.includes(tool.name))
+    .map((entry) => entry.tool);
+  const control =
+    p &&
+    capabilities(p).tools !== "no" &&
+    generation &&
+    mode !== "ask" &&
+    !restricted
+      ? o.control
+      : undefined;
+  if (control) tools.push(...control.tools);
+  let tokens = 0,
+    micros = 0;
   const handlers = new Map(
     registrations.map((entry) => [entry.tool.name, entry.handle]),
   );
@@ -285,6 +308,27 @@ async function runInner(o: Run) {
           4,
         );
       bindCredential(config.credentialHome, p);
+      if (
+        o.quota?.maxTokens !== undefined &&
+        size + outputOf(p) + tokens > o.quota.maxTokens
+      )
+        fail("Agent token allowance exhausted", 4);
+      if (o.quota?.maxCost !== undefined) {
+        if (!p.tariff) fail("Agent spending limit requires a tariff", 4);
+        const estimate = settlement(
+          { input: size, output: outputOf(p) },
+          p.tariff,
+        ).cost;
+        const max = o.budget?.strict
+          ? strictReservation(p.tariff, estimate, accounting)
+          : estimate;
+        if (
+          max == null ||
+          max + micros >
+            cap({ maxCost: o.quota.maxCost, currency: p.tariff.currency })
+        )
+          fail("Agent spending allowance exhausted", 4);
+      }
       const reservation = db.reserve(
         id,
         profileId,
@@ -307,6 +351,8 @@ async function runInner(o: Run) {
       const key = reservations.get(stepId);
       if (key && usage) {
         try {
+          tokens += usage.input + usage.output;
+          micros += settlement(usage, p?.tariff).cost ?? 0;
           db.settle(key, usage, { ...timing, completed, recipient, stepId });
         } catch (error) {
           db.markChargeUnknown(id, key);
@@ -314,6 +360,7 @@ async function runInner(o: Run) {
         }
       }
       if (key && !usage) {
+        if (!rejected) tokens = micros = Infinity;
         if (rejected)
           db.settle(
             key,
@@ -341,6 +388,14 @@ async function runInner(o: Run) {
         };
       try {
         verifyGrant();
+        if (control?.tools.some((t) => t.name === call.name)) {
+          db.assertResolved();
+          signal.throwIfAborted();
+          const content = await control.call(call, signal);
+          signal.throwIfAborted();
+          verifyGrant();
+          return { ok: true, content: config.clean(content) };
+        }
         const handle = handlers.get(call.name);
         if (!handle) fail("Unregistered tool", 3);
         return await handle(call, signal, waiting);

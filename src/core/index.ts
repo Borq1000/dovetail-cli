@@ -202,7 +202,9 @@ function missingChecks(goal: Goal) {
   const latest = new Map(
     goal.doneEvidence.filter((c) => !c.stale).map((c) => [c.command, c]),
   );
-  const required = new Set(goal.acceptanceChecks);
+  const required = new Set(
+    goal.acceptanceChecks.map((c) => c.replace(/^regression:/, "")),
+  );
   if (!latest.size) required.add("*");
   else required.delete("*");
   for (const [command, check] of latest) {
