@@ -2783,6 +2783,7 @@ export async function interactive(o: Options) {
         };
         if (!control) guard();
         mcp ??= new (await import("./mcp/index.js")).Mcp(home, approve, {
+          credentialHome: c.credentialHome,
           project: root,
           guard,
           trustVersion: () => c.trustVersion,

@@ -52,6 +52,7 @@ export async function attachServers(
     return yes;
   };
   const client = new Mcp(parent.config.home, ask, {
+    credentialHome: parent.config.credentialHome,
     agent: role.name,
     project: parent.config.root,
     servers: [...role.mcp],

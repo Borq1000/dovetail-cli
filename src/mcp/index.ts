@@ -4,6 +4,7 @@ import {
   type OAuth,
   type Notify,
 } from "./oauth.js";
+import { bindEnvironment } from "../providers/binding.js";
 import { WorkspaceBinding } from "../security/workspace.js";
 import { atomic, hash } from "../config.js";
 import { redact } from "../security/path.js";
@@ -61,6 +62,7 @@ type Link = {
   secrets: string[];
 };
 type Scope = {
+  credentialHome?: string;
   project?: string;
   agent?: string;
   servers?: string[];
@@ -178,6 +180,18 @@ function validate(s: Server) {
         (Array.isArray(s.args) && s.args.every((a) => typeof a === "string")),
     );
     assert(!s.env || (Array.isArray(s.env) && s.env.every(envName)));
+    // Arguments are persisted in clear text and visible to process monitors.
+    // Reject known credential forms before registration or spawning.
+    const values = (s.env ?? []).map(name => process.env[name]).filter(Boolean);
+    for (const arg of s.args ?? []) {
+      assert(
+        !/^(?:--?|\/)(?:(?:access|refresh|auth)[_-]?)?(?:api[_-]?key|token|password|passwd|secret|authorization|client[_-]?secret)(?:[=:\s]|$)/i.test(arg) &&
+        !/\b(?:basic|bearer)\s+\S|\b\w+:\/\/[^/\s@]+@/i.test(arg) &&
+        !values.some(value => value && (arg === value || (value.length >= 6 && arg.includes(value)))) &&
+        !(arg.length < 4096 && !/[\r\n]/.test(arg) && redact(arg) !== arg),
+        "Inline MCP credentials are not allowed. Use env with dedicated variables.",
+      );
+    }
     if (
       [s.command, ...(s.args ?? [])].some((a) =>
         /chrome-devtools-mcp|playwright-mcp|@playwright\/mcp|--autoConnect|--browserUrl|--wsEndpoint|--user-data-dir/i.test(
@@ -387,6 +401,18 @@ function secretsFor(server: Server) {
         ? [server.bearerEnv]
         : []
   ).map(env);
+}
+// Never persist command arguments, addresses or credential values in MCP pins.
+// Using the exact HTTP resource (including trailing slash) avoids crossing
+// tenant paths. A stdio server is identified by its full launch command.
+function checkDestination(home: string, server: Server, publish = false) {
+  if ("command" in server && server.env?.length) {
+    const target = "mcp:stdio:" + hash(JSON.stringify([server.command, server.args ?? []]));
+    for (const name of server.env) bindEnvironment(home, name, target, publish);
+  } else if ("url" in server && server.bearerEnv) {
+    const target = "mcp:http:" + hash(new URL(server.url).href);
+    bindEnvironment(home, server.bearerEnv, target, publish);
+  }
 }
 function present(value: unknown, secrets: string[]) {
   const shown = JSON.stringify(value, (key, v) => {
@@ -984,13 +1010,19 @@ export class Mcp implements Extension {
     }
     const secrets = secretsFor(server);
     const envSecrets = JSON.stringify(secrets);
-    const check = () => {
-      connected();
-      this.check(id, source, signal);
+    const credentialHome = this.scope.credentialHome ?? this.home;
+    let bound = false;
+    const credentials = () => {
+      if (bound) checkDestination(credentialHome, server);
       assert(
         JSON.stringify(secretsFor(server)) === envSecrets,
         "MCP credential changed",
       );
+    };
+    const check = () => {
+      connected();
+      this.check(id, source, signal);
+      credentials();
     };
     assert(
       await this.approve(
@@ -1012,6 +1044,8 @@ export class Mcp implements Extension {
       "MCP permission denied",
     );
     check();
+    checkDestination(credentialHome, server, true);
+    bound = true;
     if ("browser" in server) {
       const tools = browserTools("mcp_" + id + "__").filter(
         (t) => !server.allowTools || server.allowTools.includes("inspect"),
@@ -1105,10 +1139,7 @@ export class Mcp implements Extension {
           JSON.stringify(this.servers()[id]) === source,
           "MCP changed, reconnect",
         );
-        assert(
-          JSON.stringify(secretsFor(server)) === envSecrets,
-          "MCP credential changed",
-        );
+        credentials();
         const operation = activeRpc.getStore();
         if (operation?.remote === remote) operation.check();
       };
@@ -1151,6 +1182,7 @@ export class Mcp implements Extension {
       const guard = () => {
         assert(this.live(id) === link, "MCP disconnected");
         this.check(id, link.source, signal);
+        link.remote?.check();
         current?.();
       };
       const release = async (text: string) => {
