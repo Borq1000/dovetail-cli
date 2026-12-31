@@ -88,8 +88,8 @@ def check(tmp, stack):
     term.send("/permissions workspace", '"permission": "workspace"')
     term.expect()
     term.send("/autonomous 1 USD Create report.txt containing the exact text North",
-              "workspace все разрешённые данные")
-    term.send("workspace", "workspace все разрешённые данные")
+              "workspace all permitted project data")
+    term.send("workspace", "workspace all permitted project data")
     term.send("workspace", '"state": "completed"')
     term.expect()
     term.finish()

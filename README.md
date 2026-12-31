@@ -1,238 +1,124 @@
 # Dovetail Code
 
-Терминальный ИИ-агент для разработки. Dovetail читает код, правит файлы, запускает проверки и сохраняет ход работы между сеансами. В командном режиме координатор может распределять задачи между исполнителями и отправлять результат на независимую проверку.
+A coding agent for your terminal. Ask Dovetail to explore a repository, make a change, run tests, and review the result. Resume unfinished work later with the same local history.
 
-**Предварительная версия 0.1.0.** CLI устанавливается из этого репозитория. Для демонстрации ключ не нужен. При подключении внешней модели запросы и разрешённые данные проекта передаются провайдеру. Вызовы могут быть платными.
+## Install
 
-[Установка](#install) · [Проверка без ключа](#demo) · [Подключение OpenAI](#openai) · [Автономный режим](docs/autonomous.md) · [Команды](docs/commands.md) · [Ограничения](KNOWN_ISSUES.md) · [English quickstart](#english-quickstart)
+Install [Node.js](https://nodejs.org/en/download) 22.16 or later with npm. Node.js 24 is recommended. Run this command from **any directory**.
 
-<a id="install"></a>
-## Установка
+```sh
+npm install -g dovetail-code
+```
 
-Для установки нужен только [Node.js с npm](https://nodejs.org/en/download). Рекомендуется Node.js 24, минимум 22.16.0. В любом каталоге терминала выполните одну команду.
+Check the installation with `dovetail --version`. You do not need to clone this repository or install a compiler. Git is useful for diffs and worktrees. Docker is optional for the basic CLI.
 
-~~~sh
-npm install -g https://github.com/Borq1000/dovetail-cli/releases/latest/download/dovetail-code.tgz
-~~~
+## Connect a model
 
-Пакет уже собран. Клонировать репозиторий, устанавливать Git или Docker для запуска CLI не требуется. Для работы с историей Git и рабочими деревьями установите [Git](https://git-scm.com/downloads).
+Open a terminal in your project and run **one** of these commands.
 
-Проверьте установку командой `dovetail --help`. Затем откройте терминал в папке проекта, с которым хотите работать, и запустите
+| Provider | Command | Optional environment variable |
+| --- | --- | --- |
+| OpenAI | `dovetail setup openai` | `OPENAI_API_KEY` |
+| Mistral | `dovetail setup mistral` | `MISTRAL_API_KEY` |
+| Kimi (Moonshot) | `dovetail setup kimi` | `MOONSHOT_API_KEY` |
+| Ollama | `dovetail setup ollama` | No key required for a local model |
+| OpenAI-compatible Chat Completions server | `dovetail setup custom` | Follow the prompts |
 
-~~~sh
-dovetail
-~~~
+You can also run `dovetail setup` to choose a provider. Select a model ID available to your account that supports tool calling. Check the API address before entering a key. The prompt hides the key as you type. If the corresponding environment variable is already set, Dovetail uses it automatically.
 
-Если PowerShell блокирует скрипты `.ps1`, используйте `npm.cmd` вместо `npm` и `dovetail.cmd` вместо `dovetail`. Менять системные настройки не нужно.
+Setup opens the interactive CLI and saves the profile. It does not send a model request. On Windows, you can choose to remember a key with Windows Data Protection (DPAPI). Otherwise the key you enter is available only in the current process. On macOS and Linux, use your shell or a secret manager to supply the environment variable on future launches. Never put a key in a prompt, command argument, or repository file.
 
-**Обновление.** Повторите команду установки. Ссылка ведёт на готовый пакет из [последнего выпуска](https://github.com/Borq1000/dovetail-cli/releases/latest). Для удаления программы выполните `npm uninstall -g dovetail-code`. История и настройки сохранятся.
+**Already configured?** Run `dovetail` in your project. Use `/setup` to add another provider, `/providers` to list profiles, and `/model NAME` to switch. For custom capabilities or additional profiles with the same provider, use `/connect PROVIDER --options`.
 
-**Если команда не найдена**, откройте новый терминал и проверьте `npm prefix -g`. В Windows в `PATH` должен быть сам выведенный каталог, в Linux и macOS — его подкаталог `bin`.
+## First task
 
-<details>
-<summary>Сборка из исходников для разработки</summary>
+Start with read-only access. Check the project root and model shown by `/status`. Only grant trust to a workspace you recognize.
 
-~~~sh
+```text
+/status
+/permissions read-only
+/trust on
+/plan Find the code that handles session recovery. Explain what happens when a process exits during a write.
+```
+
+Review the proposed plan and the data recipient. To let Dovetail make changes with your approval, enter
+
+```text
+/permissions ask
+/build Add a regression test for the interrupted write, fix the issue, and run the relevant tests.
+```
+
+Use `/diff` to inspect changes and `/exit` to leave. To reopen the latest session from your shell, run
+
+```sh
+dovetail resume --last
+```
+
+## Longer tasks and teams
+
+Use `/team team` to let a coordinator delegate work to specialists. Inspect progress with `/agents` and `/board`. Delegation and applying patches can require approval.
+
+With a strict pricing profile configured, start an autonomous goal. Separate requirements with a spaced `|` to get an independent finding for each one.
+
+```text
+/autonomous 10 USD Fix duplicate invoice IDs | Add a concurrency test | Run the billing suite
+```
+
+The amount sets the total shared session limit, including previous charges. Dovetail continues across work cycles, saves checkpoints, recovers stalled workers, and sends the final changes through a separate read-only review. Permissions and human acceptance requirements still apply.
+
+- Use `/pause` to interrupt safely and `/goals` to locate the task ID.
+- Check `/cost` for charges and open reservations. A request interrupted before usage was reported may still hold funds.
+- If the limit is exhausted, review the ledger before increasing the cap with `/budget 15 USD strict`. Continue the same goal with `/autonomous resume ID`.
+
+Model calls can incur charges. Setup does not infer a price or grant a spending allowance. Strict mode requires a matching `tariff` and a current `tariff.ceiling` for the provider, endpoint, protocol, and model in `profiles.json`. Set these using verified provider pricing and a valid per-request upper bound. An incorrect ceiling can invalidate the estimate. Use provider-side spending controls as well.
+
+## Try it without an API key
+
+Create an **empty** folder, open a terminal there, and run
+
+```sh
+dovetail trust --root .
+dovetail exec --root . --profile demo --mode build --permissions workspace --json "Check discounts"
+```
+
+The offline demo uses a fixed example. It writes `dovetail-demo.json` and `dovetail-demo.test.json`. Look for a final `run.finished` event with status `completed` and code `0`.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | Browse built-in commands |
+| `/profile` | Inspect the active model and capabilities |
+| `/doctor` | Check local configuration |
+| `/permissions` | Inspect the current access policy |
+| `/compact` | Summarize the current context |
+| `/usage` | Inspect model usage |
+| `/review` | Review changes |
+| `/continue` | Continue a paused task |
+| `/exit` | Leave the session |
+
+## Updates and troubleshooting
+
+- **Update** with `npm install -g dovetail-code@latest`.
+- **Uninstall** with `npm uninstall -g dovetail-code`. Local profiles and session history remain on disk.
+- **Command not found?** Open a new terminal. Check `npm prefix -g`. Add that directory to your PATH on Windows or its `bin` subdirectory on macOS and Linux.
+- **PowerShell blocks scripts?** Use `npm.cmd` and `dovetail.cmd`.
+- **No tools available?** Check `/profile` and confirm your provider supports tool calls for the selected model. The setup wizard assumes a tool-capable model. Provider features vary.
+- **Need the standalone package?** Use `npm install -g https://github.com/Borq1000/dovetail-cli/releases/latest/download/dovetail-code.tgz`.
+
+Dovetail stores local state under `%LOCALAPPDATA%\Dovetail` on Windows and `$XDG_DATA_HOME/Dovetail` or `~/.local/share/Dovetail` on Unix. Override it with `DOVETAIL_HOME` outside the project. On Unix, keep this directory private with mode `0700`. Treat transcripts as sensitive. Review outbound data and command approvals before accepting them.
+
+## Development
+
+```sh
 git clone https://github.com/Borq1000/dovetail-cli.git
 cd dovetail-cli
 npm ci
 npm run build
 node dist/src/cli.js --help
-~~~
-
-Для запуска локальной сборки в другом проекте выполните `node dist/src/cli.js --root "путь-к-вашему-проекту"`. Команда `npm pack` создаёт архив для установки из локального файла.
-
-</details>
-
-<a id="demo"></a>
-## Первая проверка без ключа
-
-Проверка выполняется в новом временном каталоге. Встроенный профиль `demo` работает с фиксированным примером скидки и не обращается к внешней модели.
-
-**PowerShell**
-
-~~~powershell
-$demo = Join-Path $env:TEMP ("Dovetail " + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $demo
-dovetail.cmd trust --root "$demo"
-dovetail.cmd exec --root "$demo" --profile demo --mode build --permissions workspace --json "Проверь скидку"
-~~~
-
-**Bash или Zsh**
-
-~~~bash
-demo="$(mktemp -d)"
-dovetail trust --root "$demo"
-dovetail exec --root "$demo" --profile demo --mode build --permissions workspace --json "Check discounts"
-~~~
-
-Ожидайте событие `run.finished` со статусом `completed` и кодом `0`. В каталоге появятся `dovetail-demo.json` и `dovetail-demo.test.json`. Чтобы посмотреть результат, выполните `dovetail resume --root "$demo" --last` и попробуйте `/diff`, `/usage` и `/exit`.
-
-<a id="openai"></a>
-## Первый запуск с OpenAI
-
-1. Создайте свой API-ключ в [кабинете OpenAI](https://platform.openai.com/api-keys). Храните его вне репозитория. Не вставляйте ключ в команды Dovetail, файлы проекта, коммиты и сообщения об ошибках.
-2. Перед запуском передайте ключ через переменную окружения `OPENAI_API_KEY` текущего терминала. Если переменная уже настроена, пропустите этот шаг.
-
-**PowerShell**
-
-~~~powershell
-$secret = Read-Host "OpenAI API key" -AsSecureString
-$env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new("", $secret).Password
-Remove-Variable secret
-~~~
-
-**Bash**
-
-~~~bash
-read -r -s -p "OpenAI API key: " OPENAI_API_KEY
-echo
-export OPENAI_API_KEY
-~~~
-
-3. Перейдите в каталог проекта, с которым хотите работать, и вызовите `dovetail`. Для начала выберите `/permissions read-only`. Проверьте путь проекта через `/status`. Выполните `/trust on`, только если доверяете проекту.
-4. Введите `/connect openai --options`. В поле `API key ENV` оставьте имя переменной `OPENAI_API_KEY`. Укажите точный ID доступной вам модели. Для модели с поддержкой инструментов можно использовать следующий пример настроек с отключённым потоковым выводом.
-
-~~~json
-{"capabilities":{"tools":"yes","streaming":"no","parallelTools":"no"}}
-~~~
-
-5. Назовите профиль, например `openai`, и подтвердите сохранение. Проверьте активный профиль через `/profile` и при необходимости выберите `/model openai`. Перед платными вызовами проверьте адрес получателя, [тариф и лимиты](docs/budget-v2.md).
-6. Первое задание можно дать в режиме планирования.
-
-~~~text
-/plan Изучи структуру проекта и объясни, как запустить его тесты.
-~~~
-
-Для правок переключитесь на `/permissions ask` и `/build`. Для [длительной работы](docs/autonomous.md) настройте строгий тариф и верхнюю стоимость запроса. При желании разрешите делегирование через `/team team`. Пример с общим пределом счёта в 10 USD
-
-~~~text
-/autonomous 10 USD Исправь ошибку | Добавь регрессионный тест | Проверь результат
-~~~
-
-## Руководства и состояние разработки
-
-В [четвёртой итерации](docs/iteration4.md) проверили командную разработку через терминал. В новой интерактивной сессии доступно 120 шагов, 360 действий и два часа на запуск. Команда `/limits` показывает текущие значения, `/limits 300 900 480` задаёт их для долгой работы, а `/continue` продолжает задачу после паузы.
-
-В [третьей итерации](docs/iteration3.md) проверяем самостоятельную работу агента на задачах из [сервиса бронирования «Тихо»](eval/booking/README.md) и самого CLI. В отчёте приведены команды повторного запуска и границы проверки.
-
-[`/goal propose`](docs/proposal55.md) помогает составить проверки до запуска задачи. Доступны [продолжение из SDK](docs/sdk55.md), [пользовательский протокол JSON](docs/adapter55.md), [границы кэша](docs/cache57.md), [запуск MCP в Docker](docs/stdio55.md) и [проверка оболочек](docs/shell50.md).
-
-[Рабочий процесс](docs/workflow52.md) можно возобновить по ID. Для локального сравнения снимков используйте [`/image --inspect --compare`](docs/vision53.md), для сверки расходов по моделям [`/stats model`](docs/usage53.md). [Пакетная правка с созданием и удалением файлов](docs/patch52.md) требует явного включения и отдельного подтверждения.
-
-Для просмотра [большой вставки](docs/paste52.md) нажмите Ctrl+O. Наберите `@#имя` внутри вопроса для поиска символа. Стрелки выбирают объявление, Tab вставляет [ссылку на файл и строку](docs/mentions52.md). Клавиша F6 открывает [ленту исполнителя](docs/activity51.md), включая команды, результаты и коды выхода. Доступны [пауза и продолжение](docs/pause51.md) и [согласование действий](docs/approval51.md).
-
-Чтобы подключить модель, начните с [настройки профиля и флагов API](docs/model50.md). Для командной работы задайте [исполнимые правила роли](docs/custom50.md), проверьте `/permissions` и `/team`. Для авторов проверьте [доступ к файлам](docs/revauthors51.md), [режим согласования](docs/worker-policies53.md) и [открытые ограничения](KNOWN_ISSUES.md). При обрыве связи начните с [проверки доски и доставки](docs/mail51.md).
-
-Через [`/approvals history`](docs/permission-audit.md) можно сверить решение и итог вызова, а [`/approvals match test`](docs/scopes48.md) показывает, применится ли ранее выданное разрешение. [`/roots`](docs/roots49.md) подключает справочный каталог только для чтения с отдельным согласием на каждый файл. См. также [выбор правок нескольких авторов](docs/conflict49.md), [проверку npm без сети](docs/deps49.md) и [расходы по исполнителям](docs/teamcost47.md).
-
-Для работы с подтверждением правок каждого автора используйте [`/permissions ask`](docs/ask46.md). Для узкого запрета выберите [`deny-project`](docs/deny45.md). Настроить модель можно через [`/connect custom --options`](docs/providers.md), посмотреть эффективный предел ответа через [`/profile`](docs/modeloptions46.md). При прерывании командной цели начните с [проверки доски и журнала](docs/team_restore45.md).
-
-В доверенном проекте попробуйте `/plan Найди причину сбоя импорта`. Посмотрите результат через `/plan --show`. Команда `/build` запросит согласие с текущей версией. После согласования задайте работу отдельным сообщением или через `/goal`. Примеры [проверки плана](docs/plan44.md), [сравнения попыток](docs/experiments43.md), [назначения исполнителей](docs/team-runtime.md), [своей команды /audit](docs/custom44.md) и [просмотра файла внутри архива](docs/archive44.md).
-
-Во время работы `/goal` команда `/background` оставляет цель активной и освобождает строку ввода для `/tasks add`, `/usage` или просмотра участников. Вернуться можно через `/background --foreground`. Подробнее в [инструкции](docs/goal-background.md). На [панели F6](docs/dashboard-qa.md) навигация стрелками, Enter открывает выбранный канал. [Правила запуска команд](docs/process-rules.md) и [операции Git](docs/git-operations.md) настраиваются отдельно.
-
-В предварительной сборке доступны [выбор стратегии и роли](docs/team-runtime.md), [права на отдельные пути](docs/file-rules.md), [выбор фрагментов для сжатия](docs/selective-compact.md) и [журнал HTTP](docs/http-accounting.md). Для длительной задачи используйте `/goal`, проверяйте `/tasks` и [условия подтверждения](docs/goal-verification.md). Если нужно остановить только цель, используйте `/goal pause ID` или `/goal stop ID`. Для отдельного участника команды откройте F6. Команда `/team auto` включает оценку целесообразности делегирования. Разрешение на передачу данных и расход средств проверяется отдельно.
-
-## Разработка второй итерации
-
-[Состояние и ограничения](ITERATION_2_STATUS.md) · [Справочник команд](docs/commands.md) · [Техническая приёмка](FEATURE_MATRIX_V2.md) · [Проверки](TEST_REPORT.md)
-
-После сборки запустите `node dist/src/cli.js` из доверенной папки проекта или `dovetail` после установки. Начните с `/status`, `/permissions read-only` и `/plan`. Настройте профиль через `/connect`, выберите его через `/model` и проверьте `/budget`. Используйте отдельную переменную окружения для ключа каждого адреса API. Для быстрых проверок без внешних обращений доступен демонстрационный режим.
-
-Для первой командной проверки в проекте с настроенной моделью попробуйте следующий диалог.
-
-~~~text
-/plan
-/team review
-Проверь последние изменения в обработке ошибок. Попроси независимого рецензента проверить отмену запросов и перечисли непроверенные предположения.
-/agents
-/board
-/stats strategy
-~~~
-
-Проверяйте предлагаемые назначения перед отправкой. Клавиша F6 открывает панель. `/tell ID текст` отправляет уточнение, `/agent ID log` показывает журнал, `/agent ID open` открывает обсуждение после завершения, `/agent main` возвращает управление координатору. Перед закрытием проверьте `/mail` и `/goals`. После перезапуска используйте `dovetail resume --last`. Результат с неизвестным исходом сначала сверяется.
-
-| Задача | Руководства |
-|---|---|
-| Делегирование, работа и приёмка | [Команда](docs/team-runtime.md), [профили](docs/roster.md), [иерархия](docs/hierarchy.md), [диалог](docs/agent-resume.md), [панель](docs/terminal-v2.md), [проверка объединения](docs/integration-v2.md) |
-| Непрерывность | [Цели](docs/goal-verification.md), [память](docs/memory-v2.md), [смена модели](docs/memory-handoff.md), [поиск и архив](docs/flow-restart.md) |
-| Управление | [Модели](docs/model-controls.md), [схемы ответа](docs/structured-output.md), [лимиты](docs/budget-v2.md), [сверка](docs/cost-qa.md), [риск и правка](docs/risk.md) |
-| Работа с кодом | [Инструменты](docs/permissions-tools-v2.md), [навигация](docs/intelligence.md), [зависимости](docs/monorepo.md), [npm без сети](docs/dependencies-v2.md) |
-| Расширение | [MCP](docs/mcp-v2.md), [Skills и hooks](docs/extensions-v2.md), [проверка UI](docs/browser-v2.md), [вход в тестовое приложение](docs/browser-profile.md), [изображения](docs/vision.md), [голос](docs/voice.md) |
-| Автоматизация | [SDK](docs/sdk.md), [запуск команды](docs/automation.md), [переносимость](docs/portable-v2.md) |
-
-## Реальный проект
-
-1. Откройте репозиторий командой `dovetail`. Изучите найденные правила и [границы безопасности](SECURITY.md). Выдайте доверие командой `/trust on`. Отзыв выполняет `/trust off`.
-2. Вызовите `/connect`, укажите поставщика, имя переменной окружения и точный ID модели. Секрет должен быть установлен вне проекта до запуска CLI. Не вводите его в текст задачи. Вариант ручной настройки описан в [справке по профилям](docs/providers.md). В [примере](docs/profiles.example.json) указаны начальные ID, доступность зависит от провайдера.
-3. Проверьте получателя через `/profile`, права через `/permissions` и изоляцию через `/sandbox`. Команды `/models` и `/doctor --probe` обращаются к выбранному серверу. Проба может быть платной. До работы с платным профилем задайте тариф и лимит, например `/budget 2 EUR`, и отдельную квоту у поставщика.
-4. Выполните `/plan Найди причину падения теста`. Для передачи другому профилю используйте `/model hetzner`. Выберите empty, edit, summary или select с номерами сообщений. Для короткой беседы summary готовит предварительную сводку без обязательного `/compact`. Проверьте текст и адрес перед подтверждением. При переполнении окна сократите передачу.
-5. Перейдите в `/build`, затем задайте `/goal Исправь дефект и добавь регрессионный тест`. Ограничения и точные команды проверок вводятся через вертикальную черту. Оставьте условия пустыми для проверки по обнаруженному тестовому набору. Условие human:… требует независимой оценки. Без доказательства тестирования цель останется открытой.
-6. Для сравнения двух профилей используйте `/permissions workspace` и `/compare alpha,beta Исправь дефект`. Проверьте каждый адресат, общий предел, diff и повторный тест. `/route review alpha` задаёт маршрут для `/delegate review Проверь риски`. Для обычного ревью используйте `/review`.
-7. Прервать задачу можно Ctrl+C. После перезапуска выполните `dovetail resume --last`, проверьте `/tasks`, `/diff`, `/budget` и состояние внешних эффектов. Для следующего шага явно введите `/continue`.
-
-Реестр [всех команд](docs/commands.md), [терминал](docs/terminal.md), [правила и навыки](docs/extensions.md), [MCP](docs/mcp.md), [проверки живых моделей](docs/live.md) и [практические задания](docs/eval.md).
-
-### Контроль изменений и расходов
-
-- Перед серией правок задайте `/checkpoint перед-миграцией`. Команда `/checkpoint list` показывает доступность точек. Для возврата в режиме build используйте `/checkpoint restore перед-миграцией` и проверьте предложенный diff. Восстановление записывается одной новой операцией. Ручное изменение, разрывающее цепочку версий, блокирует возврат.
-- После прерванной записи откройте сессию, проверьте состояние путей и выполните `/recover`. Сверьте изменения до подтверждения. При неизвестном эффекте процесса или сервиса дополнительно проверьте его вне агента. Не запускайте его повторно для проверки факта исполнения.
-- `/tasks add Исправить проверки` добавляет задачу. Команды `/tasks check ID python -m unittest`, `/tasks constraint ID Не менять API`, `/tasks priority ID 3` редактируют критерии до `/tasks start ID`. Следующая задача доступна через `/tasks next`. Остановка активного вызова выполняется Ctrl+C.
-- `/budget` выводит предел и остаток в миллионных долях валюты. `/clear` и `/fork` сохраняют общий счёт. В `/cost` найдите незакрытый резерв и сессию-владельца. Только после проверки у провайдера выполните в этой сессии `/cost reconcile ID input output cached reasoning` с числом токенов по каждой категории. Укажите источник сверки без секретов и подтвердите. Нулевые значения допустимы только при подтверждённом отсутствии расхода.
-- Команда `/forget --project` показывает область удаления истории проекта и отзыва доверия. В `--ephemeral` используются настроенные профили и доверие проекта, а история и снимки правок хранятся во временном каталоге до выхода. Изменения рабочих файлов сохраняются. Привязка ключа к адресату по-прежнему проверяется в основном каталоге данных.
-
-В автономном режиме с правом записи агент изменяет файлы по одному. Для подтверждения пакетного патча, перемещения или удаления используйте интерактивный режим. Перед выходом из одноразовой сессии проверьте diff, после очистки её истории откат через CLI будет недоступен.
-
-### Настройки и разрешения
-
-Файл `settings.json` в каталоге данных пользователя необязателен. Пример для `--permissions custom` позволяет читать файлы в доверенном проекте и запрашивает согласие на изменения и запуск процессов. Неуказанные виды действий в этом режиме запрещены.
-
-~~~json
-{
-  "lang": "ru",
-  "custom": {
-    "read": "allow",
-    "write": "ask",
-    "process": "ask",
-    "protected": "deny",
-    "network": "deny",
-    "external": "deny"
-  }
-}
-~~~
-
-Имена полей и типы проверяются при запуске. Ошибка в файле останавливает запуск. Проверяйте [настройки](schemas/settings.json), [профили](schemas/profiles.json) и [события JSONL](schemas/event.json) по схемам. Точные привязки имён клавиш задаются в объекте `bindings`. Защищённые операции и процессы вне изоляции могут требовать подтверждения даже с правилом `allow`.
-
-## Автоматизация
-
-Для exec нужны заранее выданное доверие, явная политика и задача через аргумент или stdin. Для API укажите область передачи. `--send prompt` допускает запрос, но останавливается перед передачей результата локального инструмента. `--send workspace` разрешает отправлять выбранной модели разрешённое содержимое проекта, результаты инструментов и правила. Не задавайте этот флаг для непроверенного адресата. Команды без действующей изоляции автоматически не запускаются. Если нужен Docker Desktop, задайте проверенный локальный образ по [инструкции](SECURITY.md).
-
-~~~powershell
-dovetail exec --root . --profile local --mode plan --permissions read-only --send workspace --max-steps 10 --json "Найди обработчики ошибок"
-dovetail exec --root . --profile local --mode build --permissions workspace --send workspace --verify-objective --check "python -m unittest" --constraint "Не менять публичный API" --json "Исправь дефект. Добавь регрессионный тест."
-~~~
-
-В stdout поступают строки по [схеме JSONL](schemas/event.json). Последнее событие run.finished содержит статус, пути, проверки, использование и следующий шаг. Коды выхода 0 — успех, 1 — выполнение, 2 — параметры, 3 — требуется согласие, 4 — лимит, 5 — провайдер, 6 — нет успешной проверки, 130 — отмена. Диагностика идёт в stderr.
-
-## Данные и устранение проблем
-
-Путь по умолчанию в Windows — `%LOCALAPPDATA%\Dovetail`, в Linux — `$XDG_DATA_HOME/Dovetail` или `~/.local/share/Dovetail`. Изменить его можно через DOVETAIL_HOME. На Unix каталог должен иметь режим 0700. Для одноразовой демонстрации доступен `--ephemeral`. Временный каталог очищается при штатном выходе.
-
-Перед переносом закройте все экземпляры. Скопируйте весь каталог данных, включая history.sqlite, файлы WAL, если остались, и patches. Восстановление требует совпадения канонического пути проекта. На другой машине заново проверьте доверие, профили, переменные и образы. Смену корня автоматически не выполняйте. Для чтения сохраните очищенную копию через `/export`. Она не служит полной резервной копией. Проверяйте экспорт на секреты.
-
-При ошибке 401 или 403 проверьте переменную и права на конкретную модель. При неизвестной цене настройте tariff. При ошибке пути проверьте .dovetailignore, ссылки и права. При недоступной изоляции изучите `/sandbox`. При конфликте сохраните ручную правку и просмотрите `/diff`. Не используйте git reset для отмены действий агента.
-
-Удалить отдельную историю можно через `/forget ID` с подтверждением. Команда `npm uninstall --global dovetail-code` удаляет программу и оставляет пользовательские данные. Для полного удаления после резервного копирования удалите проверенный каталог Dovetail через проводник. Проекты, журналы провайдеров и внешние копии сохраняются.
-
-## English quickstart
-
-Dovetail Code is a pre-release terminal coding agent. Install Node.js 24 with npm (minimum Node.js 22.16.0), then run this command from any directory.
-
-~~~sh
-npm install -g https://github.com/Borq1000/dovetail-cli/releases/latest/download/dovetail-code.tgz
-~~~
-
-Check the installation with `dovetail --help`. On Windows, use `npm.cmd` and `dovetail.cmd` if PowerShell blocks scripts. Try the [offline demo](#demo) in an empty directory first. For real projects, set `OPENAI_API_KEY` outside the repository. Open a terminal in your project and run `dovetail`. Check `/status`, use `/permissions read-only` and grant trust with `/trust on` only for a project you trust. Use `/connect openai --options` to configure the environment variable name, model ID and [tool support](docs/model50.md). Verify your profile and pricing before sending code to the provider. Start with `/plan Explain how to run this project's tests`. Use `dovetail resume --last` to return to a session.
-
-Repeat the install command to update to the latest release. To uninstall, run `npm uninstall --global dovetail-code`. Local session history is retained.
+npm test
+npm run test:e2e
+npm run test:package
+```
+
+This is an early release. Test new workflows in a disposable checkout before granting write access to important files. Report reproducible problems in [GitHub Issues](https://github.com/Borq1000/dovetail-cli/issues) without credentials, private source, or raw session logs.

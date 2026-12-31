@@ -1,22 +1,22 @@
-# Проверка тестов на отдельном исполнителе
+# Isolated test verifier
 
-Прототип F303. Доверенный оператор готовит рабочую папку на стороне исполнителя и утверждает один конкретный снимок. Клиенту доступны только запуск `node --test --test-reporter=tap` и отмена текущего запроса. Загрузки файлов, терминала, произвольных команд, аргументов, адресов назначения, переменных окружения и пересылки журнала нет.
+A trusted operator prepares and approves one snapshot on the verifier. The client can request `node --test --test-reporter=tap` and cancel its request. It cannot upload files, start a shell, supply arguments, or access logs.
 
-Транспорт — HTTPS с взаимной аутентификацией TLS 1.3. Обе стороны принимают только заранее согласованный сертификат другой стороны. Сервер слушает исключительно `127.0.0.1`. Подтверждена проверка двумя процессами на одном компьютере. Реальная связь двух машин, внешний транспорт и управление парком исполнителей не проверены. Этот код не входит в набор инструментов модели и не запускается вместе с CLI.
+The prototype uses mutually authenticated TLS 1.3, pins both certificates, and listens on `127.0.0.1` only. Testing covers separate processes on the same host. The CLI does not start the service or expose it to models.
 
-## Границы разрешения
+## Trust boundaries
 
-- За доверие к проекту отвечает Dovetail на стороне исполнителя. Папка `DOVETAIL_HOME` должна быть выделена для этой проверки вне проекта. Используйте отдельную приватную папку для ключей клиента. Права на каталоги в Unix 0700, на закрытые ключи 0600. В Windows проверьте ACL обоих каталогов самостоятельно. Код проверяет обычные файлы без ссылок, но не гарантирует конфиденциальность ACL.
-- В каждом из двух каталогов нужны собственный закрытый ключ `key.pem`, открытый сертификат `cert.pem` и заранее сверенная копия открытого сертификата другой стороны `peer.pem`. Используйте отдельные сертификаты для сервера и клиента с назначениями `serverAuth` и `clientAuth`. Для сервера требуется запись IP `127.0.0.1` в SAN. В испытании временные сертификаты создаются через OpenSSL, действуют один день и удаляются после теста. Никогда не копируйте закрытый ключ другой стороне, в проект или в запрос модели.
-- Исполнитель использует `Config.trustVersion` и `sandboxInputs` из собранного Dovetail. Отпечаток включает разрешённые пути, их содержимое и режимы, образ Docker, команду, поколение доверия и идентичности сторон. При несовпадении одобренного снимка выполнение блокируется. Источник сверяется повторно перед выдачей результата. Изменения, произошедшие между этими проверками и уже отменённые, не наблюдаются.
-- Каждый клиентский запрос требует явного согласия до установки соединения. `verify` передаёт вызывающему приложению неизменяемое описание операции. Только точный ответ `true` разрешает передачу. SDK-интегратор обязан получать это решение у человека. Используйте `check.mjs` для интерактивного запуска. Данные запроса ограничены версией протокола, фиксированным типом проверки, UUID и отпечатком. Обратный ответ добавляет только состояние и число тестов.
-- Лимит сервера составляет одну активную проверку и до 20 принятых заданий за запуск. HTTPS ограничен восемью соединениями и сообщением до 1 КиБ. Длительность тестов задаётся в диапазоне от одной до 60 секунд. Дополнительные 30 секунд отведены на проверку окружения и завершение. Дочерний процесс использует штатный `runProcess` только в Docker с одноразовой копией проекта, без сети, с лимитами 1 CPU, 512 МиБ и 64 процесса. Максимум вывода 32 КиБ. При отсутствии изоляции запуска на хосте нет.
-- Изменение сертификатов и отзыв доверия проверяются при подготовке, перед запуском и в ходе проверки. Ctrl+C закрывает запрос клиента, сервер запрашивает отмену. Внутренний тайм-аут контейнера ограничивает выполнение при аварийной потере процесса. Разрыв связи не доказывает остановку. Файлы `check-UUID.json` и `check-UUID.json.result` в защищённом каталоге исполнителя содержат заявку и ответ. Отсутствующий ответ означает необходимость сверки. Повтор того же ID блокируется, включая перезапуск. Автоматического удаления квитанций нет.
-- `passed` означает нулевой код и непротиворечивую сводку TAP с хотя бы одним успешным тестом без пропусков. `failed` означает ошибку выполнения, `inconclusive` — недостаточно проверяемого вывода, `stale` — изменился вход. Есть отдельные состояния `timeout`, `cancelled` и `unknown`. Сводка TAP может быть подделана самим тестом. Результат не является независимым доказательством выполнения цели агента.
+- Use a dedicated verifier `DOVETAIL_HOME` outside the project and a separate private client directory. On Unix use mode 0700 for directories and 0600 for private keys. On Windows check both ACLs yourself.
+- Each party needs its own `key.pem`, `cert.pem`, and the verified public certificate of the other party as `peer.pem`. Use the correct serverAuth and clientAuth purposes and include the IP address 127.0.0.1 in the server SAN. Never transfer private keys to a peer, project, or model.
+- The snapshot binds approved paths, contents, modes, image, command, trust generation, and peer identities. It is checked before execution and again before releasing the result. Changes reverted between checks can go undetected.
+- Before connecting, the SDK requires an explicit human decision. The callback receives an immutable operation description and must return exactly `true`. Requests carry a protocol version, fixed operation, UUID, and fingerprint. Results add status and test count.
+- One active check is allowed, with up to 20 accepted checks per server run. HTTPS allows eight connections and 1 KiB messages. Checks run for 1 to 60 seconds in disposable, offline Docker copies with one CPU, 512 MiB of memory, 64 processes, and 32 KiB of output. There is no host fallback.
+- Certificate changes and trust revocation are checked during setup, before dispatch, and during execution. Ctrl+C requests cancellation. A disconnected client cannot confirm that processing stopped. Review `check-UUID.json` and its `.result` file before taking further action. Reusing an ID is blocked across restarts. Receipts persist until manually removed.
+- A passing result requires exit code zero and a consistent TAP summary with a passing test and no skips. Other statuses include failed, inconclusive, stale, timeout, cancelled, and unknown. Tests can fabricate TAP output. Review evidence separately.
 
-## Запуск после предварительной настройки
+## Run
 
-Пример PowerShell. Нужны собранный репозиторий Dovetail, локальный доверенный образ Linux с Node.js и `/usr/bin/timeout`, выделенная папка для запуска проверенных тестов и заранее подготовленные ключи. Команды не загружают образы. Перед выдачей доверия лично проверьте проект и тесты.
+After provisioning, use a trusted Linux image with Node.js and `/usr/bin/timeout`. From the repository root in PowerShell, inspect the snapshot.
 
 ```powershell
 npm.cmd run build
@@ -29,22 +29,22 @@ if ($LASTEXITCODE) { throw 'trust' }
 node integrations/remote/server.mjs inspect $project
 ```
 
-Сверьте отпечатки сертификатов и снимок. Затем запустите исполнителя из той же оболочки. Замените значение `$revision` на проверенный SHA-256. Сервер выберет доступный локальный порт и выведет его в событии `ready`.
+Check the certificate fingerprints and replace the placeholder with the approved snapshot digest. In the same shell, run
 
 ```powershell
-$revision = 'подтверждённый SHA-256'
+$revision = 'REVIEWED_SHA256'
 node integrations/remote/server.mjs serve $project $revision 30000
 ```
 
-Во второй оболочке укажите полученный порт и проверенный отпечаток снимка. Перед запуском сверьте отпечаток исполнителя в диалоге.
+In another shell, enter the actual port and approved digest. Confirm the peer fingerprint before dispatch.
 
 ```powershell
-node integrations/remote/check.mjs 'D:\Private\Client' 12345 'подтверждённый SHA-256'
+node integrations/remote/check.mjs 'D:\Private\Client' 12345 'REVIEWED_SHA256'
 ```
 
-## Проверка без внешних систем
+## Test locally
 
-Из корня собранного проекта на Windows с локальными Docker и OpenSSL выполните команды ниже. Запуск без указания образа пропускает интеграционные проверки. Вывод Node должен показать ноль пропущенных тестов.
+The integration test uses Docker and OpenSSL. It generates short-lived test certificates and removes them after the run. Without a configured image, integration checks are skipped.
 
 ```powershell
 $env:DOVETAIL_TEST_OPENSSL = 'C:\Program Files\Git\usr\bin\openssl.exe'

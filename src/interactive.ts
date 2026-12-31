@@ -437,7 +437,8 @@ export async function interactive(o: Options) {
   }
   const appearancePath = join(home, "appearance.json");
   let fields: Widget[] | undefined;
-  const tr = (ru: string, en: string) => (c.settings.lang === "en" ? en : ru);
+  const language = c.settings.lang ?? "en";
+  const tr = (ru: string, en: string) => (language === "en" ? en : ru);
   type Notices = "on" | "errors" | "off";
   let notifications: Notices = "on";
   let theme: Theme = "plain";
@@ -730,7 +731,7 @@ export async function interactive(o: Options) {
   }
   const ui: Terminal = new Terminal({
     plain: o.plain,
-    lang: c.settings.lang,
+    lang: language,
     bindings: c.settings.bindings,
     clean: (t) => c.clean(t),
     beforeSubmit: checkInput,
@@ -892,7 +893,8 @@ export async function interactive(o: Options) {
     if (scope?.startsWith("send:")) {
       show(text);
       const answer = await ask(
-        "y один запрос • workspace все разрешённые данные проекта и вывод инструментов этому получателю до конца запуска • N отказ ",
+        tr("y один запрос • workspace все разрешённые данные проекта и вывод инструментов этому получателю до конца запуска • N отказ ",
+          "y one request • workspace all permitted project data and tool output to this recipient for this run • N deny "),
       );
       recheck();
       if (answer === "workspace") {
@@ -1381,6 +1383,10 @@ export async function interactive(o: Options) {
       return;
     }
     const p = c.profile(id);
+    if (!save && process.platform === "win32") {
+      const { restoreKey } = await import("./providers/setup.js");
+      await restoreKey(c, p);
+    }
     const target = memoryRecipient(id, p, c.trustVersion);
     refreshEvidence();
     const original = db.context(s.id);
@@ -1504,6 +1510,19 @@ export async function interactive(o: Options) {
     db.assertGoalReady(s.id);
     save?.();
     await reset(db.transfer(s.id, id, text, carry), "transfer");
+  }
+  async function setup(arg: string, signal: AbortSignal) {
+    writer();
+    if (!tty || c.credentialHome !== c.home)
+      fail("Setup requires a persistent interactive terminal");
+    const { configure } = await import("./providers/setup.js");
+    await configure(c, arg, signal, (label, secret) => ui.ask(label, secret), show,
+      async (id, p, existing) => {
+        if (!existing) await registerProfile(id, p, signal);
+        else if (s.profile !== id) await switchProfile(id, signal);
+        return s.profile === id;
+      },
+    );
   }
   async function connect(arg: string, signal: AbortSignal) {
     const [provider, flag] = arg === "--options" ? ["", arg] : split(arg);
@@ -2277,7 +2296,7 @@ export async function interactive(o: Options) {
         return false;
       case "help":
       case "":
-        show(help(arg, profile()?.baseURL || "demo", c.settings.lang, recipientHint));
+        show(help(arg, profile()?.baseURL || "demo", language, recipientHint));
         break;
       case "status":
         status();
@@ -2291,6 +2310,9 @@ export async function interactive(o: Options) {
         break;
       case "doctor":
         await doctor(arg === "--probe", signal);
+        break;
+      case "setup":
+        await setup(arg,signal);
         break;
       case "connect":
         await connect(arg, signal);
@@ -2693,7 +2715,7 @@ export async function interactive(o: Options) {
         const { authorize } = await import("./security/index.js");
         const generation = c.trustVersion;
         const permission = broker.permission;
-        const lang = c.settings.lang === "en" ? "en" : "ru";
+        const lang = language;
         const authorized = () =>
           generation === c.trustVersion &&
           id === s.id &&
@@ -3904,7 +3926,7 @@ export async function interactive(o: Options) {
         control("/agents");
         break;
       case "palette":
-        show(help(arg, profile()?.baseURL || "demo", c.settings.lang, recipientHint));
+        show(help(arg, profile()?.baseURL || "demo", language, recipientHint));
         break;
       case "follow":
         show("F6 • End");
@@ -5149,6 +5171,12 @@ export async function interactive(o: Options) {
       await catalog(o.provider || "", new AbortController().signal);
       return;
     }
+    if (o.cmd === "setup") await setup(o.provider ?? "", new AbortController().signal);
+    if (o.cmd === "resume" && process.platform === "win32") {
+      const { restoreKey } = await import("./providers/setup.js");
+      await restoreKey(c, c.profile(s.profile));
+    }
+    if (s.profile === "demo") show("Connect a model with /setup or try /help.");
     show(tty ? root : "Dovetail   " +
       [root, s.profile, s.mode, broker.permission, isolation].join(" • "));
     const currentProfile = c.profiles?.profiles[s.profile];
@@ -5202,7 +5230,7 @@ export async function interactive(o: Options) {
         show("Extension discovery failed • /skills or /commands");
       }
     if (o.cmd === "resume") await reset(s, "resume");
-    if (canRead()) show("Сводка Git • /status");
+    if (canRead()) show(tr("Сводка Git • /status","Git summary • /status"));
     if (tty) show([
       "Dovetail · " + (basename(root) || root) + " · " +
         (c.trusted ? tr("доверен", "trusted") : tr("нет доверия", "untrusted")),

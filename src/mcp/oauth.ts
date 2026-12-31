@@ -90,7 +90,7 @@ const checkAcl = [
 const local = /^[a-z]:\\[^<>:"|?*\x00-\x1f]+$/i;
 
 // NTFS records DACL changes in ChangeTime, including when ciphertext is unchanged.
-function grantStorage(file: string) {
+export function grantStorage(file: string) {
   check(local.test(file));
   const home = dirname(file);
   const dir = lstatSync(home, { bigint: true });
@@ -110,7 +110,7 @@ function grantStorage(file: string) {
 
 // Check the ACL before consent and again in the DPAPI process. Secrets cross
 // this boundary only through stdin/stdout. Non-Windows grants stay in memory.
-function protect(
+export function protect(
   file: string,
   mode: "check" | "Protect" | "Unprotect",
   input = "",

@@ -1,10 +1,10 @@
-# Тихо
+# Booking example
 
-Локальный пример на Next.js и PostgreSQL для проверки Dovetail на задаче из работающего приложения. В каталоге восемь демонстрационных домов. Цены указаны за ночь в рублях. Бронирования сохраняются в PostgreSQL, избранное и список поездок — в браузере.
+A local Next.js and PostgreSQL application for evaluating Dovetail on a working project. The catalog has eight sample homes. PostgreSQL stores bookings. Favorites and trips stay in the browser.
 
-## Запуск
+## Start
 
-Выполните из `eval/booking` с Node.js 24 и Docker Compose.
+From `eval/booking` with Node.js 24 and Docker Compose, run
 
 ```sh
 npm ci
@@ -12,13 +12,9 @@ docker compose up -d --wait
 npm run dev -- --port 3138
 ```
 
-[Открыть каталог](http://127.0.0.1:3138). Для остановки нажмите Ctrl+C и выполните `docker compose down`. Именованный том сохранится. PostgreSQL слушает только 127.0.0.1:55372. Docker применяет `schema.sql` при создании пустой базы. При подключении собственной базы задайте `DATABASE_URL` и примените схему самостоятельно.
+Open the [catalog](http://127.0.0.1:3138) or the [budget calculator](http://127.0.0.1:3138/weekend.html). The calculator compares price and capacity before dates are chosen. Use Ctrl+C and `docker compose down` to stop. The named volume persists. PostgreSQL binds to 127.0.0.1:55372. Compose applies `schema.sql` when initializing an empty database. For your own instance set `DATABASE_URL` and apply the schema first.
 
-## Проверки
-
-В [подборе по бюджету](http://127.0.0.1:3138/weekend.html) можно выбрать число гостей, продолжительность поездки и общий бюджет. При переходе в каталог укажите дату заезда. Дата выезда рассчитывается автоматически, её можно изменить. До выбора дат калькулятор сравнивает только вместимость и стоимость.
-
-Для проверки перехода при работающем сайте на порту 3138 выполните `node evaluation/weekend-browser.mjs`. Нужны Chrome и зависимость playwright-core из корня проекта. Тест проверяет мобильный и настольный режимы без отправки брони.
+## Checks
 
 ```sh
 npm test
@@ -26,14 +22,14 @@ npm run build
 npm run test:integration
 ```
 
-- Автономные тесты сравнивают календарь с независимым перебором 3 025 пар интервалов.
-- Интеграционный тест требует запущенный PostgreSQL из Compose и свежую сборку. Он создаёт отдельную временную базу и поднимает локальный HTTP-сервер на свободном порту. После проверки удаляет свою базу. Проверяет фильтр, ошибки ввода, расчёт стоимости, пересечение дат и восемь одновременных запросов.
-- Для проверки агента из корня Dovetail используйте сценарий `ts-booking` в `eval/suite-v2.mjs`. В нём агент получает изолированную копию дефектного модуля из `evaluation/starter.mjs`. Исправленная версия из `lib/availability.mjs` служит эталоном. Для ручной проверки есть отдельное задание `evaluation/task.txt` и публичный тест. Не передавайте эталон или независимый тест модели.
+Offline tests compare 3,025 interval pairs against an independent implementation. Integration tests require the local database and a fresh build. They create a temporary database and local HTTP server to test filtering, validation, pricing, availability, and eight concurrent requests. Run `node evaluation/weekend-browser.mjs` with Chrome, the root playwright-core dependency and the server on port 3138 to test desktop and mobile navigation.
 
-## Контракт API
+The `ts-booking` case in `eval/suite-v2.mjs` gives the agent an isolated copy of the faulty module in `evaluation/starter.mjs`. Keep the reference solution and independent tests outside the agent workspace.
 
-- `GET /api/stays?location=Карелия&guests=2&checkIn=2031-07-14&checkOut=2031-07-18` возвращает доступные дома в поле `stays`. Оба параметра дат можно опустить.
-- `POST /api/bookings` принимает JSON с полями `stayId` (строка), `checkIn`, `checkOut` (YYYY-MM-DD) и `guests` (целое). Успешный ответ 201 содержит `booking`. Конфликт дат даёт 409. Валидация допускает от 1 до 365 ночей с сегодняшнего дня по Москве. Сервер сам вычисляет итоговую стоимость.
-- Поиск применяет правило занятых ночей из `lib/availability.mjs`. Дата выезда свободна для следующего гостя. При записи PostgreSQL независимо проверяет исключающее ограничение GiST, включая одновременные запросы.
+## API
 
-Демонстрационная конфигурация предназначена для локальных испытаний. У неё фиксированный пароль локальной базы, отсутствуют учётные записи, оплата и отмена. Используйте вымышленные данные. Источники фотографий перечислены в [credits.txt](public/stays/credits.txt).
+- `GET /api/stays?guests=2&checkIn=2031-07-14&checkOut=2031-07-18` returns available properties in `stays`. Both dates may be omitted.
+- `POST /api/bookings` accepts a string `stayId`, ISO dates `checkIn` and `checkOut`, and an integer `guests`. The server calculates the price for 1 to 365 nights. A successful response returns 201 and a booking. Date conflicts return 409.
+- Checkout day is available to the next guest. A PostgreSQL exclusion constraint prevents overlapping stays during concurrent writes.
+
+Use fictional data only. This local fixture uses a fixed development password and has no authentication or payment processing. See [photo credits](public/stays/credits.txt).

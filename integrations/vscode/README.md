@@ -1,10 +1,10 @@
-# Dovetail Code в VS Code
+# Dovetail Code for VS Code
 
-Экспериментальное локальное расширение для чтения выделенного кода. Требуется настольный VS Code, проверенный Node.js и собранный пакет Dovetail той же ревизии. Встроенный терминал запускает обычный CLI независимо от расширения.
+This experimental desktop extension reviews a single selection in a saved local file. It requires a trusted Node.js executable and the CLI package built from the same commit. The integrated terminal runs the normal CLI independently.
 
-## Запуск в отдельном профиле
+## Run in an isolated profile
 
-Пример PowerShell из корня исходного дерева на Windows. Зависимости основного проекта уже установлены. Ключей API для запуска не требуется. Имя каталога проекта и путь к Code.exe замените своими. Подтверждайте доверие только к собственным проверенным проектам.
+From a checkout with dependencies installed, edit the paths below to match your Windows installation. Trust only a project you have inspected. The demo requires no API key.
 
 ```powershell
 $node = (Get-Command node.exe).Source
@@ -28,24 +28,24 @@ if ($LASTEXITCODE) { throw 'trust' }
 & $code "--user-data-dir=$stage\profile" "--extensions-dir=$stage\plugins" --disable-extensions "--extensionDevelopmentPath=$ext" $project
 ```
 
-Расширение не устанавливается в обычный профиль. Проект должен быть доверенным в VS Code и в Dovetail. В деморежиме можно проверить цепочку запуска без отправки данных модели и без анализа кода. Папку `$stage` с локальной историей следует хранить как рабочие данные. Не размещайте её в проекте.
+The extension stays out of your normal editor profile. Both VS Code and Dovetail must trust the project. Demo mode exercises the launch flow without sending code or analyzing it. Keep the staging folder outside the project. It contains session history.
 
-## Действия
+## Review a selection
 
-1. Сохраните локальный UTF-8 файл размером до 2 МиБ и выделите один фрагмент до 16 КиБ. Вызовите **Dovetail Code: Review Selection** в контекстном меню или палитре команд.
-2. Проверьте проект, путь, объём, модель и адрес. Решение об отправке принимается на каждый запуск. Данные выделения входят в локальную историю CLI. В окно **Output → Dovetail Code** поступают состояния и ответ. Текст ответа недоверенный.
-3. **Dovetail Code: Stop Review** отменяет выполнение. Смена папок проекта, редактирование или закрытие документа также прерывают текущий запрос. Отмена после отправки не возвращает резерв и не отзывает данные с сервера.
-4. **Dovetail Code: Show Reviewed Selection** возвращает к исходному выделению после успешного ответа. Ссылка живёт до новой проверки, изменения или закрытия документа либо смены папок. Команда не открывает пути, предложенные моделью.
+1. Save a UTF-8 file of up to 2 MiB. Select up to 16 KiB, then choose **Dovetail Code: Review Selection**.
+2. Check the project, path, size, destination, model, and selected text. Each run needs your approval. The selection becomes part of local history.
+3. Choose **Dovetail Code: Stop Review** to cancel. Editing or closing the document or changing workspace folders also cancels the request.
+4. **Dovetail Code: Show Reviewed Selection** returns to the original range after a successful review. The link expires on another review, document change, closure, or workspace change. The extension never follows paths suggested by the model.
 
-Модель получает формулировку проверки и выделение. При согласовании отдельный локальный процесс Node сверяет фрагмент с сохранённым файлом, политикой путей Dovetail и фильтром секретов. Проверка повторяется при разрешении и перед показом результата. Секреты могут иметь произвольный вид. Перед разрешением самостоятельно проверьте содержимое выделения. Виртуальные, удалённые и недоверенные проекты, несохранённые документы и множественные выделения отклоняются. Инструменты модели отключены, CLI работает в режиме `review` с правами `read-only`.
+A separate Node process checks the selected text against the saved file, path policy, and secret filter at approval and before display. Check for sensitive data yourself. The model receives the review request and the selection with tools disabled. The CLI runs in read-only review mode. Remote and virtual workspaces, unsaved files, multiple selections, and untrusted projects are rejected.
 
-## Подключение локального сервера
+## Local server
 
-Задайте `DOVETAIL_VSCODE_PROFILE` равным идентификатору уже настроенного в том же `DOVETAIL_HOME` профиля и перезапустите отдельный экземпляр VS Code. Допускаются только `custom`, `chat-completions`, `tools: "no"`, адрес `http://127.0.0.1:PORT` с необязательным `/v1`, без `apiKeyEnv`. Необходимо указать реальный тариф с действующим, подтверждённым `ceiling` для данной модели и адреса. Переменная `DOVETAIL_VSCODE_MAX_MICROS` задаёт положительный лимит в миллионных долях валюты на один запуск. Это не общий лимит всех запусков. Сервер может пересылать запросы наружу, поэтому используйте только контролируемый сервис. Договорной пример профиля приведён в `test/review.test.cjs`, цены в нём относятся исключительно к локальному испытанию.
+Set `DOVETAIL_VSCODE_PROFILE` to an existing profile in the same `DOVETAIL_HOME` and restart the isolated editor. Use a controlled server on `http://127.0.0.1:PORT` with an optional `/v1` suffix and no `apiKeyEnv`. Configure a verified price ceiling for that model and address. Set `DOVETAIL_VSCODE_MAX_MICROS` to a positive per-run limit in millionths of the currency. A local server can still forward requests elsewhere. Prices in `test/review.test.cjs` are fixtures.
 
-## Воспроизведение проверок
+## Tests
 
-В приведённой выше оболочке после сборки и установки архива можно отдельно выполнить следующие команды.
+From the same PowerShell session after installation, run
 
 ```powershell
 & $node --test "$ext\test\review.test.cjs"
@@ -53,6 +53,4 @@ $env:VSCODE_EXE = $code
 & $node "$ext\test\isolated.cjs"
 ```
 
-Проверки Node используют настоящий дочерний процесс CLI и HTTP-контракт на loopback. Редактор и ответ диалога в них программные. Проверка `isolated.cjs` открывает реальный Extension Development Host с новым временным профилем, отдельным проектом и одноразовым хранилищем. Она проверяет активацию команд, открытие документа и выделение в реальном редакторе. При недоверенном проекте ожидается отказ до диалога и создания истории. При доверенном проекте программный диалог подтверждает демозапуск. Вывод содержит фактические `trusted` и `approved`. Тест не меняет настройки доверия VS Code.
-
-23.12.2026 в Windows на Node.js 24.24.0 три проверки контроллера с локальным архивом прошли. В VS Code 1.151.1 проверен отказ для недоверенного проекта. Полный сценарий с ручным подтверждением в доверенном окне, оценка ответа реальной модели, Linux и macOS требуют проверки. Установка расширения в Marketplace и запуск с внешним провайдером не выполнялись.
+The controller tests use a real CLI subprocess and a loopback HTTP server with a simulated editor and consent dialog. The isolated test launches a separate editor instance.

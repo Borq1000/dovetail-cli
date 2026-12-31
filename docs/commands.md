@@ -8,6 +8,7 @@
 `/status` | Текущий сеанс и права | Show session and permissions | —
 `/doctor [--probe]` | Диагностика, проба может быть платной | Diagnose setup, probe may cost money | →
 `/exit` | Сохранить сессию и выйти | Save and exit | —
+`/setup [provider]` | Настроить модель | Set up a provider and enter a key privately | —
 `/connect [provider] [--options]` | Подключить профиль | Configure a profile | —
 `/providers` | Поставщики и профили | List providers and profiles | —
 `/models [provider\|favorites\|use profile\|select profile new-profile model-id\|refresh [profile]]` | Каталог и выбор модели | List and select models | →

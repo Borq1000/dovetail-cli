@@ -17,6 +17,13 @@ const validateProfile = ajv.compile<Profile>(
 );
 
 export const presets: Record<string, Profile> = {
+  kimi: {
+    provider: "kimi",
+    protocol: "chat-completions",
+    baseURL: "https://api.moonshot.ai/v1",
+    apiKeyEnv: "MOONSHOT_API_KEY",
+    model: "kimi-k2.5",
+  },
   hetzner: {
     provider: "hetzner",
     protocol: "chat-completions",

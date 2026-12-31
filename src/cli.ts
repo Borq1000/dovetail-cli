@@ -5,7 +5,7 @@ import { adapterCommand, registerInstalled } from "./providers/adapter-install.j
 import { rules } from "./extensions/index.js";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { Config, fail, rootOf, stateDir, hash } from "./config.js";
 import { Store, type Session } from "./store/index.js";
 import { executionGrant, restoreExec } from "./exec-resume.js";
@@ -14,7 +14,7 @@ import { type Goal, type Mode } from "./core/index.js";
 import { run, type Budget, type Limits } from "./runner.js";
 import type { Permission } from "./security/index.js";
 const usage =
-  "Dovetail Code\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail adapter install FILE | adapter connect NAME MODEL URL --profile ID\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build|review [--resume SESSION_ID --resume-turn TURN_ID] [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
+  "Dovetail Code\n  dovetail setup [openai|mistral|kimi|ollama|custom]\n  dovetail [--root DIR] [--profile ID] [--plain] [--ephemeral]\n  dovetail trust --root DIR | untrust --root DIR\n  dovetail resume ID | resume --last | --continue | sessions [query]\n  dovetail models [--provider ID] | doctor [--profile ID] [--probe]\n  dovetail adapter install FILE | adapter connect NAME MODEL URL --profile ID\n  dovetail exec --permissions read-only|ask|accept-edits|auto|workspace|custom --mode ask|plan|build|review [--resume SESSION_ID --resume-turn TURN_ID] [--send prompt|context|workspace] [--verify-objective] [--machine-contract] [--schema JSON] [--check COMMAND] [--constraint TEXT] [--json] [--max-steps N] [--max-cost N --currency EUR [--strict-budget]] TASK\n  Offline: --profile demo. --send workspace permits transmission of tool output.";
 const bool = { type: "boolean" } as const,
   str = { type: "string" } as const;
 const json = process.argv.slice(2).includes("--json");
@@ -130,6 +130,8 @@ async function main() {
       version: bool,
     },
   });
+  if (command === "setup" && (args.length > 1 || v.ephemeral || v.provider || v.profile))
+    fail("Use dovetail setup [provider] in a persistent interactive terminal");
   if (v.continue && command) fail("Use --continue alone");
   const cmd = v.continue ? "resume" : command;
   const resuming = v.resume !== undefined || v["resume-turn"] !== undefined;
@@ -137,7 +139,7 @@ async function main() {
     fail("Use exec --resume SESSION_ID --resume-turn TURN_ID with persistent state");
   if (v.help || cmd === "help" || v.version) {
     if (json) end(0, usage);
-    else console.log(v.version ? "0.1.0" : usage);
+    else console.log(v.version ? JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version : usage);
     return;
   }
   if (v.schema !== undefined && (cmd !== "exec" || !v.schema.trim()))
@@ -153,6 +155,7 @@ async function main() {
     ![
       "resume",
       "sessions",
+      "setup",
       "exec",
       "trust",
       "untrust",
@@ -190,6 +193,10 @@ async function main() {
     return;
   }
   const id = v.profile || config.profiles?.defaultProfile || "demo";
+  if (process.platform === "win32" && !["resume","sessions","setup"].includes(cmd ?? "") && id !== "demo") {
+    const { restoreKey } = await import("./providers/setup.js");
+    await restoreKey(config, config.profile(id));
+  }
   const p =
     cmd === "resume" || cmd === "sessions" ? undefined : config.profile(id);
   if (
@@ -223,7 +230,7 @@ async function main() {
     fail("Empty check or constraint");
   // Interactive projects can span several implementation and review waves.
   // Keep the unattended exec contract and explicit session overrides intact.
-  const interactiveRun = !cmd || cmd === "resume";
+  const interactiveRun = !cmd || cmd === "resume" || cmd === "setup";
   const limits: Limits = {
     maxSteps: Number(v["max-steps"] ?? (interactiveRun ? 120 : 30)),
     maxActions: Number(v["max-actions"] ?? (interactiveRun ? 360 : 80)),
@@ -423,7 +430,7 @@ async function main() {
     },
     plain: v.plain,
     cmd,
-    provider: v.provider,
+    provider: cmd === "setup" ? args[0] : v.provider,
     verifyObjective: v["verify-objective"],
     probe: v.probe,
   });
