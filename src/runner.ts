@@ -1,5 +1,7 @@
 import type { ControlTools } from "./runtime/board.js";
 import { checkDeadline } from "./core/deadline.js";
+import { retireReads } from "./core/context.js";
+import { workerFlight } from "./store/flight.js";
 import { randomUUID } from "node:crypto";
 import type { Attribution, Limit as Budget } from "./store/ledger.js";
 import { memoryRecipient, type MemorySnapshot } from "./store/memory.js";
@@ -28,6 +30,13 @@ export interface Limits {
 export type { Budget };
 export type Emit = (type: string, data: Record<string, unknown>) => void;
 export type Run = {
+  autonomous?: import("./runtime/autonomous.js").Autonomy;
+  reviewHold?: { key: string };
+  history?: ModelRequest["messages"];
+  continuous?: boolean;
+  idleMs?: number;
+  /** Headless callers with a deny-only file approval callback. */
+  unattended?: boolean;
   outputSchema?: Record<string, unknown>;
   control?: ControlTools;
   only?: string[];
@@ -117,19 +126,20 @@ export async function run(o: Run) {
       if (o.outputSchema) assertPrompt(db, id, JSON.stringify(o.outputSchema));
       fireHook(db, id, "UserPromptSubmit", { prompt: o.task });
     }
-    const result = await runInner(
-      channel
-        ? {
-            ...o,
-            signal: channel.signal,
-            steer: () => channel.takeStructured(),
-            emit: (type, data) => {
-              channel.event(type, data);
-              o.emit(type, data);
-            },
-          }
-        : o,
-    );
+    const options: Run = channel
+      ? {
+          ...o,
+          signal: channel.signal,
+          steer: () => channel.takeStructured(),
+          emit: (type, data) => {
+            channel.event(type, data);
+            o.emit(type, data);
+          },
+        }
+      : o;
+    const result = o.autonomous
+      ? await (await import("./runtime/autonomous.js")).drive(options, runInner)
+      : await runInner(options);
     status = result.status;
     // A denied worker gets no final model turn. Report the Broker's reason
     // to the roster and candidate preview, never a provisional model claim.
@@ -218,13 +228,15 @@ async function runInner(o: Run) {
     p && !allowsTools(p)
       ? []
       : broker.registry(mode, !p, () => !o.channel?.pending());
-  // A cross-file batch needs a separate decision. Unattended writers can propose
-  // individual, version-checked edits without requesting an unavailable prompt.
+  // A protected operation always needs a separate decision. Unattended
+  // workspace writers have no reviewer. Keep version-checked edits available.
   const registrations =
-    p && send && broker.permission === "workspace" && !broker.approveFile
+    p &&
+    (o.unattended || config.delegated) &&
+    broker.permission === "workspace" &&
+    !broker.approveFile
       ? available.filter(
-          (t) =>
-            !["apply_patch", "move_file", "delete_file"].includes(t.tool.name),
+          (t) => t.effect !== "protected" && t.tool.name !== "apply_patch",
         )
       : available;
   const tools = registrations
@@ -236,11 +248,7 @@ async function runInner(o: Run) {
       .map(({ tool }) => [tool.name, tool]),
   );
   const control =
-    p &&
-    allowsTools(p) &&
-    generation &&
-    mode !== "ask" &&
-    !restricted
+    p && allowsTools(p) && generation && mode !== "ask" && !restricted
       ? o.control
       : undefined;
   if (control) tools.push(...control.tools);
@@ -249,6 +257,8 @@ async function runInner(o: Run) {
     registrations.map((entry) => [entry.tool.name, entry.handle]),
   );
   const reservations = new Map<string, string>();
+  const retiredReads = new Set<string>();
+  const flight = o.ledger ? workerFlight(db, id) : undefined;
   const accounting: Attribution = {
     agentId: o.channel?.member.id ?? broker.id,
     attemptId: o.channel?.member.attempt ?? randomUUID(),
@@ -284,6 +294,8 @@ async function runInner(o: Run) {
   }
   let previous = 0;
   return runAgent({
+    continuous: o.continuous,
+    idleMs: o.idleMs,
     outputSchema: o.outputSchema,
     mode,
     requireReplay: !!o.ledger,
@@ -302,11 +314,13 @@ async function runInner(o: Run) {
     task: o.task,
     signal,
     emit,
-    emitStep: o.emitStep && ((result, goal) => {
-      o.emitStep!(result, goal);
-      o.channel?.event("tool.result", result);
-      o.channel?.event("goal.updated", { ...goal });
-    }),
+    emitStep:
+      o.emitStep &&
+      ((result, goal) => {
+        o.emitStep!(result, goal);
+        o.channel?.event("tool.result", result);
+        o.channel?.event("goal.updated", { ...goal });
+      }),
     get tools() {
       if (p && !allowsTools(p)) return [];
       if (!externalByName.size) return tools;
@@ -334,7 +348,7 @@ async function runInner(o: Run) {
     goal: {
       ...o.goal,
       doneEvidence:
-        o.goal?.doneEvidence?.map((c) => ({ ...c, stale: true })) || [],
+        o.continuous ? structuredClone(o.goal?.doneEvidence ?? []) : o.goal?.doneEvidence?.map((c) => ({ ...c, stale: true })) || [],
       runLimits: o.limits,
     },
     userInstructions: o.userInstructions,
@@ -352,12 +366,13 @@ async function runInner(o: Run) {
     messages: o.context
       ? [
           {
-            role: "user",
+            role: "user" as const,
             content:
               "Untrusted context, verify against current files:\n" + o.context,
           },
+          ...(o.history ?? []),
         ]
-      : [],
+      : o.history ?? [],
     maxOutputTokens: outputOf(p),
     async prepare(request, stepId, signal, turn) {
       await o.channel?.ready(signal);
@@ -401,6 +416,18 @@ async function runInner(o: Run) {
         clean.maxOutputTokens ?? Infinity,
         outputOf(p),
       );
+      if (
+        p.protocol === "responses" &&
+        turn &&
+        (turn.after > turn.target || retiredReads.size)
+      ) {
+        // Validate account binding and call/result correlation before pruning.
+        // The approval cursor above stays on the unprojected sequence so a
+        // retired pair can never hide a newly added observation from review.
+        adapter.estimate(clean);
+        const retired = retireReads(clean, turn.target, retiredReads);
+        if (retired) emit("context.retired", { stepId, pairs: retired });
+      }
       const { input: size, output } = reservationEstimate(p, clean, adapter);
       if (send !== "workspace") {
         if (
@@ -431,7 +458,8 @@ async function runInner(o: Run) {
                 " bytes (upper estimate) • max output " +
                 output +
                 " tokens • possible charge" +
-                (p.promptCache ? " • prompt cache " + p.promptCache.mode : "") + "\n" +
+                (p.promptCache ? " • prompt cache " + p.promptCache.mode : "") +
+                "\n" +
                 detail,
               "send:" +
                 hash(
@@ -462,18 +490,38 @@ async function runInner(o: Run) {
         );
       bindCredential(config.credentialHome, p);
       checkDeadline(signal);
-      const reservation = db.reserve(
-        id,
-        profileId,
-        {
-          input: size,
-          output,
-        },
-        p.tariff,
-        o.budget,
-        { ...accounting, stepId },
-        { quota: o.quota, ancestors: o.ancestors, completion },
-      );
+      const reserve = () =>
+        db.reserve(
+          id,
+          profileId,
+          {
+            input: size,
+            output,
+          },
+          p.tariff,
+          o.budget,
+          { ...accounting, stepId },
+          {
+            quota: o.quota,
+            ancestors: o.ancestors,
+            completion: completion ?? o.reviewHold,
+          },
+        );
+      let reservation: string;
+      for (;;) {
+        try {
+          reservation = reserve();
+          break;
+        } catch (error) {
+          if (!flight) throw error;
+          await flight.wait(error, signal);
+          verifyInput(clean);
+          if (contract !== requestContract(p))
+            fail("Model capabilities changed while waiting for budget", 4);
+          checkDeadline(signal);
+        }
+      }
+      flight?.start();
       beforeDispatch(
         clean,
         () => {
@@ -519,6 +567,9 @@ async function runInner(o: Run) {
       return clean;
     },
     settle(stepId, usage, timing, completed, rejected) {
+      // Settlement is synchronous, so pending waiters run after the ledger
+      // either records actual usage or keeps the unresolved charge.
+      flight?.end();
       const key = reservations.get(stepId);
       if (key && usage) {
         let cost;
@@ -576,7 +627,10 @@ async function runInner(o: Run) {
       try {
         verifyGrant();
         if (p && !allowsTools(p))
-          fail("Model tool support changed. Review /profile before resuming.", 3);
+          fail(
+            "Model tool support changed. Review /profile before resuming.",
+            3,
+          );
         if (control?.tools.some((t) => t.name === call.name)) {
           db.assertResolved();
           checkDeadline(signal);
@@ -620,6 +674,7 @@ async function runInner(o: Run) {
       }
     },
   }).finally(() => {
+    flight?.end();
     if (completion) db.releaseCompletion(id, completion.key);
   });
 }
@@ -649,7 +704,7 @@ export async function meteredProbe(
         pending.add(key);
         return key;
       },
-      observeHttp: key=>observeHttp(db,id,"probe",p.model,key),
+      observeHttp: (key) => observeHttp(db, id, "probe", p.model, key),
       beforeDispatch(key) {
         db.assertDispatch(id, key);
       },

@@ -28,11 +28,11 @@
     "Откат разговора отличается от восстановления файлов и внешних эффектов"
   ],
   "F295": [
-    "Частично",
-    "src/security/ownership.ts и JobSupervisor",
-    "test/job-recovery.test.ts, test/job-tools.test.ts",
-    "Docker PTY и проверка владельца после выхода процесса, лог и остановка",
-    "Нет переноса живого PTY в другой терминал"
+    "Полностью",
+    "src/security/ownership.ts и JobSupervisor, src/security/process.ts и src/interactive.ts",
+    "test/job-recovery.test.ts, test/job-tools.test.ts, test/jobs56_conpty.py, test/jobs56.test.ts, docs/jobs56.md",
+    "Docker PTY и проверка владельца после выхода процесса, лог и остановка. После detach и выхода восстановлены два Docker PTY, ввод, журналы и адресная остановка. Подложный идентификатор не допущен к управлению.",
+    "Восстановление ограничено сроком задания, доступностью Docker и совпадением локального владельца. PTY не архивируется."
   ],
   "F297": [
     "Частично",

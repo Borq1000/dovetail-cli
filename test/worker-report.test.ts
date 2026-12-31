@@ -2,7 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/store/index.js";
 import { Board, coordinator, type Report } from "../src/runtime/board.js";
-import { WorkerReport, dependencies } from "../src/runtime/worker-report.js";
+import {
+  WorkerReport,
+  dependencies,
+  workerStop,
+} from "../src/runtime/worker-report.js";
+
+test("resource notices cannot echo arbitrary worker messages", () => {
+  assert.match(
+    workerStop("paused", "Error: Budget exhausted"),
+    /shared budget/,
+  );
+  assert.equal(
+    workerStop("paused", "Error: Budget exhausted PRIVATE"),
+    "Worker paused",
+  );
+  assert.equal(workerStop("failed", "PRIVATE"), "Worker failed");
+});
 
 const claims = {
   summary: "Check parser",

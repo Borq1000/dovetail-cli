@@ -295,6 +295,7 @@ for (const scenario of [
             : scenario === "overdepth"
               ? " --depth 2"
               : " --depth 3"),
+        ...(scenario === "allocation" ? ["/team allocations on"] : []),
         "MAIN_ONLY_MARKER examine design",
         ...(scenario === "policy"
           ? [

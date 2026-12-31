@@ -133,25 +133,25 @@
     "Смещения предполагают стабильную историю. Без графа."
   ],
   "F175": [
-    "Частично",
-    "src/security/process.ts · runProcess, src/interactive.ts · /background --pty",
-    "job-tools.test F175, access.test G02",
-    "В локальном Docker проверены isatty обоих потоков, ввод строки и ответ. Инструменты модели не получили доступ к PTY",
-    "Нет эмулятора экрана или восстановления stdin. Требуется образ с Python и timeout"
+    "Полностью",
+    "src/security/process.ts · runProcess, src/interactive.ts · /background --pty, src/security/process.ts и src/interactive.ts",
+    "job-tools.test F175, access.test G02, test/jobs56_conpty.py, test/jobs56.test.ts, docs/jobs56.md",
+    "В локальном Docker проверены isatty обоих потоков, ввод строки и ответ. Инструменты модели не получили доступ к PTY. На df2b1b2 проверены isatty обоих потоков, две строки, процессы с потомками и остановка дерева.",
+    "Терминал Docker и Python, построчный ввод. Не поддерживается эмуляция полноэкранного терминала."
   ],
   "F176": [
-    "Частично",
-    "src/security/jobs.ts · JobSupervisor.start, /background",
-    "job-tools.test F176–177, job-recovery.test F177",
-    "Проверены старт в Docker, отмена, отзыв доверия и отказ при отсутствии изоляции",
-    "Лимит 4 процесса и 10 минут. Без сети, записи в рабочий проект и фонового хоста"
+    "Полностью",
+    "src/security/jobs.ts · JobSupervisor.start, /background, src/interactive.ts и src/security/process.ts",
+    "job-tools.test F176–177, job-recovery.test F177, test/jobs56_conpty.py, docs/jobs56.md",
+    "Проверены старт в Docker, отмена, отзыв доверия и отказ при отсутствии изоляции. На df2b1b2 две именованные задачи приняты CLI, последующие команды, адресное завершение и отзыв доверия проверены.",
+    "Лимит четыре процесса и десять минут. После полного выхода изменение доверия обнаруживается при восстановлении с правом записи либо процесс останавливается по сроку."
   ],
   "F177": [
-    "Частично",
-    "JobSupervisor.recover, src/security/ownership.ts · inspectOwned",
-    "job-recovery.test F177, job-tools.test F177",
-    "После обрыва CLI получен очищенный лог, проверен отказ для чужой сессии, неверного образа и истёкшего доступа. Подтверждена адресная остановка и отсутствие ложной записи при exit 17",
-    "Без локальной квитанции вмешательство исключено. После аварии возможна оставшаяся временная копия"
+    "Полностью",
+    "JobSupervisor.recover, src/security/ownership.ts · inspectOwned, src/store/index.ts jobEvents",
+    "job-recovery.test F177, job-tools.test F177, test/jobs56.test.ts, test/jobs56_conpty.py, docs/jobs56.md",
+    "После обрыва CLI получен очищенный лог, проверен отказ для чужой сессии, неверного образа и истёкшего доступа. Подтверждена адресная остановка и отсутствие ложной записи при exit 17. После возобновления сверены очищенный журнал, код 17 и запрет вмешательства при подмене CID, PID, владельца или времени старта.",
+    "Архив только наблюдаемых обычных команд без PTY. При завершении и автоудалении контейнера в отсутствие CLI выход и код могут быть недоступны."
   ],
   "F178": [
     "Частично",

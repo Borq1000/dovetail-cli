@@ -5,11 +5,23 @@ import ignore from "ignore";
 import { readChecked, redact, safePath } from "../security/path.js";
 import { textFile, sha } from "../tools/files.js";
 import { type ImpactRevision, verifyImpact } from "./impact-revision.js";
+import { parseAliases } from "./aliases.js";
 
 const source = /\.(?:[cm]?[jt]sx?|py|go)$/i;
 const isTest =
   /(?:^|\/)(?:__tests__|tests?|specs?)\/|(?:^|\/)test_[^/]+\.py$|_test\.(?:go|py)$|\.(?:spec|test)\.[cm]?[jt]sx?$/i;
 const manifests = /(?:^|\/)(?:package\.json|go\.mod)$/;
+const configs = ["tsconfig.json", "jsconfig.json"];
+
+function moduleCandidates(raw: string) {
+  const base = raw.replace(/\.[cm]?jsx?$/, "");
+  const exts = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"];
+  return [
+    raw,
+    ...exts.map((s) => base + s),
+    ...exts.map((s) => path.join(base, "index" + s)),
+  ];
+}
 const exclude = new Set([
   ".git",
   ".venv",
@@ -84,7 +96,8 @@ export function projectImpact(
     deleted = new Set<string>(),
     changed = new Set(paths);
   const owners = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
-  const missingOwners = new Set<string>();
+  const missingMetadata = new Set<string>();
+  const configPaths = new Set<string>();
   const read = (p: string) => {
     const data = readChecked(
       safePath(root, p),
@@ -115,7 +128,7 @@ export function projectImpact(
   for (const p of owners) {
     try {
       if (!lstatSync(safePath(root, p), { throwIfNoEntry: false })) {
-        missingOwners.add(p);
+        missingMetadata.add(p);
         continue;
       }
       add(p);
@@ -151,7 +164,7 @@ export function projectImpact(
     try {
       const names = readdirSync(safePath(root, dir), { withFileTypes: true });
       const rank = (n: string) =>
-        manifests.test(n)
+        manifests.test(n) || configs.includes(n)
           ? 0
           : near.has(path.join(dir, n))
             ? 1
@@ -177,7 +190,13 @@ export function projectImpact(
         }
         if (exclude.has(entry.name)) continue;
         const p = path.join(dir, entry.name);
-        if (entry.isDirectory() && p.split("/").length <= 30) queue.push(p);
+        if (configs.includes(entry.name)) {
+          // A denied config must still shadow a parent config.
+          configPaths.add(p);
+          if (entry.isFile()) add(p);
+          else partial = true;
+        } else if (entry.isDirectory() && p.split("/").length <= 30)
+          queue.push(p);
         else if (entry.isFile() && (source.test(p) || manifests.test(p)))
           add(p);
         else if (entry.isSymbolicLink() || entry.isDirectory()) partial = true;
@@ -262,6 +281,31 @@ export function projectImpact(
   );
   const moduleNames = [...go.keys()].sort((a, b) => b.length - a.length);
   const unresolved = new Set<string>();
+  const resolvers = new Map<string, ReturnType<typeof parseAliases>>();
+  const aliasEvidence = new Map<string, string[]>();
+  function aliases(p: string) {
+    if (!configPaths.size) return;
+    const checked: string[] = [];
+    for (const dir of parents(p))
+      for (const name of configs) {
+        const file = path.join(dir, name);
+        checked.push(file);
+        if (!configPaths.has(file)) continue;
+        const config = files.get(file);
+        if (!config) return;
+        if (!resolvers.has(file)) {
+          resolvers.set(
+            file,
+            parseAliases(file, config.text, () => {
+              partial = true;
+            }),
+          );
+        }
+        const resolve = resolvers.get(file);
+        if (resolve) return { resolve, checked };
+        return;
+      }
+  }
   for (const p of code) {
     if (Date.now() > deadline + 1000) {
       partial = true;
@@ -321,11 +365,23 @@ export function projectImpact(
       }
     } else {
       const imports = ts.preProcessFile(text, true, true).importedFiles;
+      const mapping = aliases(p);
       if (imports.length > 256) partial = true;
       for (const item of imports.slice(0, 256)) {
         const name = item.fileName;
         let raw: string;
         if (!name.startsWith(".")) {
+          const targets = mapping?.resolve(name);
+          if (mapping && targets) {
+            aliasEvidence.set(p, mapping.checked);
+            if (
+              targets.some((target) =>
+                connection(moduleCandidates(target), item.pos),
+              )
+            )
+              continue;
+            unresolved.add(p);
+          }
           const key = name
             .split("/")
             .slice(0, name.startsWith("@") ? 2 : 1)
@@ -340,24 +396,7 @@ export function projectImpact(
           }
           raw = target;
         } else raw = path.join(dir, name);
-        const base = raw.replace(/\.[cm]?jsx?$/, "");
-        const exts = [
-          ".ts",
-          ".tsx",
-          ".js",
-          ".jsx",
-          ".mjs",
-          ".mts",
-          ".cjs",
-          ".cts",
-        ];
-        const found = connection(
-          [
-            raw,
-            ...exts.flatMap((s) => [base + s, path.join(base, "index" + s)]),
-          ],
-          item.pos,
-        );
+        const found = connection(moduleCandidates(raw), item.pos);
         if (!found) unresolved.add(p);
       }
       if (changed.has(p) && isTest.test(p)) {
@@ -434,7 +473,7 @@ export function projectImpact(
   const rows: string[] = [];
   const selected = new Set([
     ...changed,
-    ...missingOwners,
+    ...missingMetadata,
     ...owners.filter((p) => files.has(p)),
   ]);
   const traced = new Set<string>();
@@ -448,6 +487,10 @@ export function projectImpact(
       traced.add(at);
       if (exists(at)) {
         selected.add(at);
+        for (const config of aliasEvidence.get(at) ?? []) {
+          selected.add(config);
+          if (!configPaths.has(config)) missingMetadata.add(config);
+        }
         const pkg = parents(at).find((dir) => packages.has(dir));
         if (pkg) selected.add(path.join(pkg, "package.json"));
       } else if (at.startsWith("pkg:"))
@@ -461,7 +504,14 @@ export function projectImpact(
     }
   }
   let used = bytes(header + " • partial");
-  function include(row: string, p?: string) {
+  function include(row: string, p?: string, owned = false) {
+    if (p && owned) {
+      const team = owner(p);
+      const withOwner = row + " owner " + team;
+      // Avoid losing a proven graph edge to a redundant placeholder.
+      if (team !== "unassigned" || used + bytes(withOwner) <= budget)
+        row = withOwner;
+    }
     const cost = bytes(row);
     if (used + cost > budget) {
       partial = true;
@@ -473,41 +523,28 @@ export function projectImpact(
     return true;
   }
   for (const p of changed)
-    include(
-      (deleted.has(p) ? "deleted " : "scope ") + p + " owner " + owner(p),
-      p,
-    );
+    include((deleted.has(p) ? "deleted " : "scope ") + p, p, true);
   for (const line of warnings) include(line.text, line.p);
   function includeTests(paths: string[]) {
     for (const p of paths)
       if (
         !include(
-          "test " +
-            p +
-            " via " +
-            (incoming.get(p) ?? "changed") +
-            " owner " +
-            owner(p),
+          "test " + p + " via " + (incoming.get(p) ?? "changed"),
           p,
+          true,
         )
       )
         break;
   }
   includeTests(proven);
   for (const p of related)
-    if (
-      !include(
-        "related " + p + " via " + incoming.get(p) + " owner " + owner(p),
-        p,
-      )
-    )
-      break;
+    if (!include("related " + p + " via " + incoming.get(p), p, true)) break;
   includeTests(guesses);
   // Do not deliver a stale path or ownership result after policy changes or edits.
   const revision = [...selected].map((path) => ({
     path,
     hash:
-      deleted.has(path) || missingOwners.has(path)
+      deleted.has(path) || missingMetadata.has(path)
         ? null
         : files.get(path)?.hash,
   }));

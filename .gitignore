@@ -6,3 +6,14 @@ dist/
 
 dist-*/
 .tmp-*/
+
+# Local operator instructions and credentials
+/mds/prompt.txt
+/mds/goal.txt
+/profiles.json
+/.dovetail/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.pem
+*.key

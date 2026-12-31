@@ -36,9 +36,9 @@
   ],
   "F234": [
     "Частично",
-    "src/obligations.ts criteria и evaluate, src/queue.ts GoalQueue.approve, src/core/regression.ts, src/obligations.ts, src/runtime/proposed-goal.ts, src/queue.ts addProposal",
-    "test/obligations.test.ts, test/core.test.ts, test/integration-v2.e2e.ts, scripts/goal-check.mjs, test/goal50.e2e.ts, docs/goal50.md, test/proposal55.test.ts, test/proposal55_conpty.py, docs/proposal55.md",
-    "Правка README с зелёным тестом не закрыла создание авторизации. Два объединённых изменения и три машинных условия потребовали явной приёмки свободной цели после 101101 независимых сравнений. Для задачи с двумя артефактами, регрессионным тестом и ручным условием отказано при смене байтов любого файла и устаревшем свидетельстве. Управляемый ответ на три части цели сохранён после согласия, после перезапуска проверено сопоставление каждой части. Неполное предложение, отказ и изменение проекта не создают запись. Настоящий тест Node отвергал неверные байты, постороннюю проверку и устаревшие свидетельства.",
+    "src/obligations.ts criteria и evaluate, src/queue.ts GoalQueue.approve, src/core/regression.ts, src/obligations.ts, src/runtime/proposed-goal.ts, src/queue.ts addProposal, src/store/index.ts appendProposal",
+    "test/obligations.test.ts, test/core.test.ts, test/integration-v2.e2e.ts, scripts/goal-check.mjs, test/goal50.e2e.ts, docs/goal50.md, test/proposal55.test.ts, test/proposal55_conpty.py, docs/proposal55.md, test/revproposal56.test.ts, test/revproposal56_conpty.py, docs/revproposal56.md",
+    "Правка README с зелёным тестом не закрыла создание авторизации. Два объединённых изменения и три машинных условия потребовали явной приёмки свободной цели после 101101 независимых сравнений. Для задачи с двумя артефактами, регрессионным тестом и ручным условием отказано при смене байтов любого файла и устаревшем свидетельстве. Управляемый ответ на три части цели сохранён после согласия, после перезапуска проверено сопоставление каждой части. Неполное предложение, отказ и изменение проекта не создают запись. Настоящий тест Node отвергал неверные байты, постороннюю проверку и устаревшие свидетельства. Независимая проверка выявила потерю уточнения, изменение после показа проекта и перед ручной приёмкой при занятой SQLite. Исправление проверено в ConPTY и повторными транзакциями.",
     "Предложения требуют интерактивного согласия и приёмки исходной цели. Содержательность критериев живой модели на неизвестном проекте не оценена."
   ],
   "F235": [

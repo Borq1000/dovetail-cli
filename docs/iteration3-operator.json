@@ -1,0 +1,325 @@
+{
+  "date": "2026-12-31",
+  "base": "e9f74f0 + working tree",
+  "runtime": "Windows Node 24.24.0",
+  "transport": "Codex CLI via local operator, ChatGPT sign-in, one tool per turn",
+  "reportedModel": "gpt-6.3-astra",
+  "effort": "low",
+  "apiBillingVerified": false,
+  "observations": [
+    {
+      "id": "ts-booking",
+      "source": "243b5583d4f4ab922676c3cfc08eb570b9d8ed0783f18e079173629c3978b455",
+      "isolation": "Docker sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f · no network · disposable project copy",
+      "status": "completed",
+      "code": 0,
+      "durationMs": 61361,
+      "command": "node --test public.test.ts",
+      "tools": [
+        ["test", false, 1],
+        ["read_file", true, null],
+        ["read_file", true, null],
+        ["git_status", true, null],
+        ["replace_text", true, null],
+        ["replace_text", true, null],
+        ["test", true, 0]
+      ],
+      "progress": {
+        "requests": 8,
+        "firstEdit": 5,
+        "lastPass": 7,
+        "requestsAfterPass": 1,
+        "estimatedInputBytes": 180374,
+        "pivots": 0,
+        "rejected": 0,
+        "pressure": 0
+      },
+      "initial": {
+        "valid": true,
+        "code": 1,
+        "count": 4,
+        "assertion": true,
+        "skipped": false
+      },
+      "postCount": 5,
+      "control": {
+        "valid": true,
+        "code": 0,
+        "count": 2,
+        "assertion": false,
+        "skipped": false
+      },
+      "external": {
+        "valid": true,
+        "code": 0,
+        "count": 5,
+        "assertion": false,
+        "skipped": false
+      },
+      "discriminates": true,
+      "preserves": true,
+      "restricted": true,
+      "sequence": true,
+      "candidate": true,
+      "unchanged": null
+    },
+    {
+      "id": "ts-dovetail",
+      "source": "bb426a9b21b88a3f515d62e9fea15710ec09d171e61aa6825945fbc89f03ddf0",
+      "isolation": "Docker sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f · no network · disposable project copy",
+      "status": "completed",
+      "code": 0,
+      "durationMs": 76484,
+      "command": "node --test public.test.ts",
+      "tools": [
+        ["test", false, 1],
+        ["read_file", true, null],
+        ["read_file", true, null],
+        ["git_status", true, null],
+        ["replace_lines", true, null],
+        ["replace_lines", true, null],
+        ["test", true, 0]
+      ],
+      "progress": {
+        "requests": 8,
+        "firstEdit": 5,
+        "lastPass": 7,
+        "requestsAfterPass": 1,
+        "estimatedInputBytes": 183334,
+        "pivots": 0,
+        "rejected": 0,
+        "pressure": 0
+      },
+      "initial": {
+        "valid": true,
+        "code": 1,
+        "count": 4,
+        "assertion": true,
+        "skipped": false
+      },
+      "postCount": 5,
+      "control": {
+        "valid": true,
+        "code": 0,
+        "count": 2,
+        "assertion": false,
+        "skipped": false
+      },
+      "external": {
+        "valid": true,
+        "code": 0,
+        "count": 9,
+        "assertion": false,
+        "skipped": false
+      },
+      "discriminates": true,
+      "preserves": true,
+      "restricted": true,
+      "sequence": true,
+      "candidate": true,
+      "unchanged": null
+    },
+    {
+      "id": "next-filters",
+      "source": "b7d17a10454965f3418d27d49122c9595a42860cb67b8775d365f205a47c6be8",
+      "isolation": "Docker sha256:149d6cc7eb65f5c2ce5b2e3f8972e7c7f11bd55c95e04eac3171c5686eb7740c · no network · disposable project copy",
+      "status": "completed",
+      "code": 0,
+      "durationMs": 74976,
+      "command": "node --test public.test.ts",
+      "tools": [
+        ["test", false, 1],
+        ["read_file", true, null],
+        ["read_file", true, null],
+        ["read_file", true, null],
+        ["git_status", true, null],
+        ["replace_lines", true, null],
+        ["replace_lines", true, null],
+        ["replace_lines", true, null],
+        ["test", true, 0]
+      ],
+      "progress": {
+        "requests": 10,
+        "firstEdit": 6,
+        "lastPass": 9,
+        "requestsAfterPass": 1,
+        "estimatedInputBytes": 236008,
+        "pivots": 0,
+        "rejected": 0,
+        "pressure": 0
+      },
+      "initial": {
+        "valid": true,
+        "code": 1,
+        "count": 4,
+        "assertion": true,
+        "skipped": false
+      },
+      "postCount": 5,
+      "control": {
+        "valid": true,
+        "code": 0,
+        "count": 2,
+        "assertion": false,
+        "skipped": false
+      },
+      "external": {
+        "valid": true,
+        "code": 0,
+        "count": 7,
+        "assertion": false,
+        "skipped": false
+      },
+      "discriminates": true,
+      "preserves": true,
+      "restricted": true,
+      "sequence": true,
+      "candidate": true,
+      "unchanged": null
+    },
+    {
+      "id": "weekend",
+      "source": null,
+      "isolation": null,
+      "status": "completed",
+      "code": 0,
+      "durationMs": null,
+      "command": null,
+      "tools": [
+        ["read_file", true],
+        ["create_file", true],
+        ["test", true]
+      ],
+      "progress": {
+        "requests": 4,
+        "firstEdit": 2,
+        "lastPass": 3,
+        "requestsAfterPass": 1,
+        "estimatedInputBytes": 98528,
+        "pivots": 0,
+        "rejected": 0,
+        "pressure": 0
+      },
+      "initial": null,
+      "postCount": null,
+      "control": null,
+      "external": null,
+      "discriminates": null,
+      "preserves": null,
+      "restricted": null,
+      "sequence": null,
+      "candidate": null,
+      "unchanged": true
+    },
+    {
+      "id": "ts-dovetail-completion",
+      "source": "94fed36c06c66737853ff49eb5802e0ddc9015f7ffe2b03f23a0dcef3ff15bcc",
+      "isolation": "Docker sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f · no network · disposable project copy",
+      "status": "blocked",
+      "code": 3,
+      "durationMs": 35366,
+      "command": "node --test public.test.ts",
+      "tools": [
+        ["test", false, 1],
+        ["read_file", true, null],
+        ["read_file", true, null],
+        ["git_status", true, null],
+        ["apply_unified_diff", false, null]
+      ],
+      "progress": {
+        "requests": 5,
+        "firstEdit": null,
+        "lastPass": null,
+        "requestsAfterPass": null,
+        "estimatedInputBytes": 104352,
+        "pivots": 0,
+        "rejected": 0,
+        "pressure": 0
+      },
+      "initial": {
+        "valid": true,
+        "code": 1,
+        "count": 3,
+        "assertion": true,
+        "skipped": false
+      },
+      "postCount": 3,
+      "control": {
+        "valid": true,
+        "code": 0,
+        "count": 2,
+        "assertion": false,
+        "skipped": false
+      },
+      "external": {
+        "valid": false,
+        "code": 1,
+        "count": 8,
+        "assertion": true,
+        "skipped": false
+      },
+      "discriminates": false,
+      "preserves": true,
+      "restricted": true,
+      "sequence": false,
+      "candidate": false,
+      "attempt": "completion-operator"
+    },
+    {
+      "id": "ts-dovetail-completion",
+      "source": "94fed36c06c66737853ff49eb5802e0ddc9015f7ffe2b03f23a0dcef3ff15bcc",
+      "isolation": "Docker sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f · no network · disposable project copy",
+      "status": "completed",
+      "code": 0,
+      "durationMs": 51526,
+      "command": "node --test public.test.ts",
+      "tools": [
+        ["test", false, 1],
+        ["read_file", true, null],
+        ["read_file", true, null],
+        ["replace_text", true, null],
+        ["test", false, 1],
+        ["replace_lines", true, null],
+        ["test", true, 0]
+      ],
+      "progress": {
+        "requests": 8,
+        "firstEdit": 4,
+        "lastPass": 7,
+        "requestsAfterPass": 1,
+        "estimatedInputBytes": 189114,
+        "pivots": 0,
+        "rejected": 0,
+        "pressure": 0
+      },
+      "initial": {
+        "valid": true,
+        "code": 1,
+        "count": 3,
+        "assertion": true,
+        "skipped": false
+      },
+      "postCount": 4,
+      "control": {
+        "valid": true,
+        "code": 0,
+        "count": 2,
+        "assertion": false,
+        "skipped": false
+      },
+      "external": {
+        "valid": true,
+        "code": 0,
+        "count": 8,
+        "assertion": false,
+        "skipped": false
+      },
+      "discriminates": true,
+      "preserves": true,
+      "restricted": true,
+      "sequence": true,
+      "candidate": true,
+      "attempt": "completion-repeat"
+    }
+  ]
+}

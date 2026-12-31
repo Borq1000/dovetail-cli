@@ -1,6 +1,31 @@
 import type { Goal, Outcome } from "../core/index.js";
 import type { Job, Report } from "./board.js";
 
+// Keep untrusted provider and tool messages private. Only translate known
+// local resource failures into fixed guidance for the coordinator.
+export function workerStop(status: string, next: string) {
+  if (status === "paused") {
+    switch (next) {
+      case "Error: Agent token allowance exhausted":
+        return "Worker paused: cumulative token allowance exhausted. Retrying with the same allocation cannot fund this request.";
+      case "Error: Agent spending allowance exhausted":
+        return "Worker paused: spending allowance exhausted. Check the worker allocation before retrying.";
+      case "Error: Budget exhausted":
+        return "Worker paused: shared budget exhausted after reservations. Check /cost before retrying.";
+      case "Time limit":
+        return "Worker paused: time limit reached.";
+      case "Error: Context too large • /compact, /drop or use an empty handoff":
+        return "Worker paused: context exhausted. Split the work or reduce repeated reads. Unmerged drafts are not in the next checkout.";
+    }
+  }
+  if (
+    status === "failed" &&
+    next === "Invalid provider response or broken transport"
+  )
+    return "Worker failed: incomplete provider response. Check pending reservations before retrying.";
+  return "Worker " + status;
+}
+
 // Replay exceptions can contain raw output, private command arguments and
 // expected values. The local worker.result holds details for the operator.
 export function boardFailure(phase: string, error: unknown) {

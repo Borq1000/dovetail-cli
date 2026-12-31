@@ -343,6 +343,7 @@ async function runCoordinator(
       }
       for (const line of [
         interrupt ? "/team team" : "/team auto",
+        ...(allocation ? ["/team allocations on"] : []),
         "Assess independent frontend and backend modules in parallel. COORDINATOR_ONLY_902",
       ])
         await dispatch(line, new AbortController().signal);
@@ -361,6 +362,8 @@ async function runCoordinator(
   if (budget) {
     const [left, right, review] = reports;
     assert.deepEqual(left.allocation, allocation);
+    if (budget === "tokens" || budget === "money")
+      assert.match(left.report!.summary, /allowance exhausted/);
     assert.deepEqual(
       [left.state, right.state, review.state],
       ["blocked", "reported", "waiting"],

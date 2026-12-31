@@ -1,5 +1,6 @@
 // These definitions, reference patches and withheld cases live outside every
 // task workspace. Fixtures are intentionally small enough for a fixed turn cap.
+import { readFileSync } from "node:fs";
 export const extended = [];
 function fixture(
   id,
@@ -87,6 +88,34 @@ function fixture(
     ),
   });
 }
+
+// Execute the same JS source as the booking app in the flat TS sandbox.
+// The exhaustive oracle is loaded only by the controller.
+const bookingSource = (file) =>
+  readFileSync(new URL("./booking/" + file, import.meta.url), "utf8");
+fixture(
+  "ts-booking",
+  "ts",
+  "Fix overlaps in availability.ts. Stays occupy nights starting on check-in, excluding checkout. Dates are valid YYYY-MM-DD strings, each stay has positive length. Preserve the exported function and only change its body plus the required regression test.",
+  { "availability.ts": bookingSource("evaluation/starter.mjs") },
+  { "availability.ts": bookingSource("lib/availability.mjs") },
+  "import { overlaps } from './availability.ts'",
+  [
+    ["overlaps('2027-01-02','2027-01-04','2027-01-01','2027-01-03')", "true"],
+    ["overlaps('2027-01-04','2027-01-05','2027-01-01','2027-01-03')", "false"],
+  ],
+  [
+    ["overlaps('2027-01-03','2027-01-04','2027-01-01','2027-01-03')", "false"],
+    ["overlaps('2027-01-01','2027-01-08','2027-01-02','2027-01-04')", "true"],
+  ],
+  [],
+);
+const booking = extended.at(-1);
+booking.hidden = bookingSource("evaluation/hidden.test.mjs")
+  .replace("../lib/availability.mjs", "./availability.ts");
+booking.external += "\n" + booking.hidden.replace(/^import .*$/gm, "");
+booking.counts.hidden = 1;
+booking.counts.external++;
 
 fixture(
   "django-stay",

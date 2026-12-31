@@ -7,6 +7,7 @@ import { FailedChecks } from "./store/failed-checks.js";
 import { proposalContract, type ProposalMapping } from "./runtime/proposed-goal.js";
 
 export interface QueueItem {
+  autonomous?: { idleMs: number };
   id: string;
   objective: string;
   constraints: string[];
@@ -181,6 +182,9 @@ export class GoalQueue {
   ) {
     return this.persist(newTask(objective, constraints, acceptanceChecks));
   }
+  addAutonomous(objective: string, idleMs: number) {
+    return this.persist({ ...newTask(objective), autonomous: { idleMs } });
+  }
   addProposal(
     objective: string,
     checks: string[],
@@ -275,6 +279,24 @@ export class GoalQueue {
     const final = current.findLast((e) => e.type === "state.changed");
     const goal = last?.data as Goal | undefined;
     const assessment = goal?.verification;
+    if (item.autonomous) {
+      const review = current.findLast((e) => e.type === "autonomy.review");
+      if (
+        !review ||
+        !last ||
+        !final ||
+        review.seq <= last.seq ||
+        review.seq >= final.seq ||
+        review.turnId !== last.turnId ||
+        review.data.accepted !== true ||
+        review.data.goalId !== id ||
+        review.data.attempt !== goal?.attemptId ||
+        review.data.revision !== assessment?.revision
+      )
+        throw Error(
+          "Missing independent review for current autonomous attempt",
+        );
+    }
     if (
       !last ||
       !goal ||

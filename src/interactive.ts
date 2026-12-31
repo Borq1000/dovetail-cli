@@ -16,6 +16,7 @@ import {
 } from "./runtime/discussion.js";
 import {
   Board,
+  MAX_BOARD_ATTEMPTS,
   ownsPath,
   commandTool,
   coordinator,
@@ -206,6 +207,9 @@ export async function interactive(o: Options) {
     show(jobs.map((job) => ({ ...job, goalPriority })));
   }
   let useTeam: Strategy | "auto" = "single";
+  let allowAllocations = false;
+  let autonomous: QueueItem["autonomous"];
+  const lostLeases = new Set<string>();
   let teamDepth = 1;
   let roster = "";
   const eligible = () => (roster ? registry.members(roster) : registry.list());
@@ -280,6 +284,59 @@ export async function interactive(o: Options) {
       // Bind the worker to the same roster that authorized this claim.
       // A second terminal may edit a role before asynchronous setup resumes.
       const claimRevision = registry.revision();
+      if (autonomous) {
+        for (const job of board.list()) {
+          if (
+            job.goalId !== runningGoal?.id ||
+            job.tries >= MAX_BOARD_ATTEMPTS ||
+            !(
+              job.state === "interrupted" ||
+              (job.state === "blocked" && lostLeases.has(job.attempt))
+            )
+          )
+            continue;
+          const original = specialist(job.agent);
+          // Never broaden a private scope, profile, role quota or tool set.
+          // A constrained job gets a new worker under the exact same policy.
+          const compatible = (spec: Specialist) =>
+            !spec.tools &&
+            !spec.profile &&
+            !spec.readPaths &&
+            !spec.mcp?.length &&
+            !spec.criteria?.length &&
+            spec.maxCost === undefined &&
+            !spec.maxTokens &&
+            !spec.timeoutMs &&
+            !spec.maxSteps &&
+            !spec.skills?.length &&
+            !assigned.get("agent:" + spec.name)?.length;
+          const next =
+            broker.permission !== "custom" &&
+            !job.profile &&
+            !job.allocation &&
+            compatible(original)
+              ? eligible().find(
+                  (x) =>
+                    x.name !== original.name &&
+                    x.mode === original.mode &&
+                    compatible(x),
+                )
+              : undefined;
+          board.retry(
+            job.key,
+            next?.name ?? original.name,
+            "Previous worker stopped. Inspect the current snapshot and dependency reports. Preserve verified changes. Do not assume private drafts were merged or repeat unknown effects.",
+          );
+          lostLeases.delete(job.attempt);
+          record("autonomy.reassigned", {
+            key: job.key,
+            from: original.name,
+            to: next?.name ?? original.name,
+            previous: job.attempt,
+          });
+        }
+      }
+      const account = db.budgetStatus(s.id, budget);
       const work = board.claim(
         useTeam === "review" || teamDepth > 1 ? 1 : 3,
         (job) => {
@@ -303,6 +360,14 @@ export async function interactive(o: Options) {
           }
           return spec.mode;
         },
+        account?.strict && account.remainingMicros != null
+          ? {
+              remainingMicros: account.remainingMicros,
+              requestMicros: job => forecastRequest(
+                c.profile(workerProfileId(job, specialist(job.agent))), account,
+              ),
+            }
+          : undefined,
       );
       if (!work.length && mailError) throw mailError;
       if (!work.length) break;
@@ -920,6 +985,27 @@ export async function interactive(o: Options) {
     presentEvent(type, data);
   }
   function presentEvent(type: string, data: Record<string, unknown>) {
+    if (!runningGoal?.detached) {
+      if (type === "autonomy.cycle")
+        show(
+          tr("Продолжаю работу. Цикл ", "Continuing cycle ") +
+            (Number(data.cycle) + 1),
+        );
+      if (type === "autonomy.reassigned")
+        show(
+          tr("Замена исполнителя ", "Worker replacement ") +
+            data.key +
+            " · " +
+            data.from +
+            " → " +
+            data.to,
+        );
+      if (type === "autonomy.review")
+        show({
+          [tr("Независимая проверка", "Independent review")]: data.accepted,
+          checks: data.checks,
+        });
+    }
     if (type === "state.changed") {
       step = data.state + " " + data.step;
       ui.refresh();
@@ -1108,6 +1194,7 @@ export async function interactive(o: Options) {
     team = openTeam();
     board = openBoard();
     useTeam = "single";
+    allowAllocations = false;
     teamDepth = 1;
     roster = "";
     team.onFinish = onFinish;
@@ -1735,6 +1822,7 @@ export async function interactive(o: Options) {
             rosterRoles,
             goal?.queueId,
             validateCustomAssignment,
+            allowAllocations,
           )
         : undefined;
       const assessment = assessStrategy(text,{
@@ -1839,6 +1927,17 @@ export async function interactive(o: Options) {
         broker,
         profile: p,
         profileId: s.profile,
+        autonomous: autonomous && {
+          ...autonomous,
+          checkpoint: goal?.attemptId
+            ? db.events(s.id).findLast(
+                e => e.type === "autonomy.checkpoint" && e.data.goalId === goal?.queueId,
+              )?.data.notes
+            : undefined,
+          board: () => board.list()
+            .filter(j => j.goalId === goal?.queueId)
+            .map(({key, after, state, report}) => ({key, after, state, paths: report?.paths})),
+        },
         verifyObjective: o.verifyObjective,
         mode,
         task: text,
@@ -1967,9 +2066,21 @@ export async function interactive(o: Options) {
       JSON.stringify(prior?.constraints) !== JSON.stringify(item.constraints)
     )
       prior = { doneEvidence: blockingChecks(prior.doneEvidence ?? []) };
+    if (item.autonomous && (!profile() || !budget?.strict))
+      fail("Autonomous goals require a model and a strict budget", 4);
     const finish = beginGoal(queue, item.id, signal);
+    autonomous = item.autonomous;
     let completed: Awaited<ReturnType<typeof task>> | false = false;
     try {
+      if (autonomous && board.pendingFor(item.id)) {
+        const interrupted = new Set(board.list().map((job) => job.attempt));
+        for (const event of db.events(s.id))
+          if (
+            event.type === "autonomy.workerLost" &&
+            interrupted.has(event.data.attempt)
+          )
+            lostLeases.add(event.data.attempt);
+      }
       const goal = {
         ...prior,
         queueId: item.id,
@@ -1991,7 +2102,17 @@ export async function interactive(o: Options) {
       );
       completed = result;
     } finally {
+      autonomous = undefined;
+      lostLeases.clear();
       const saved = finish(completed);
+      if (item.autonomous)
+        show({
+          goal: item.id,
+          state: saved.state,
+          ...(saved.state === "paused"
+            ? { resume: "/autonomous resume " + item.id }
+            : {}),
+        });
       if (saved.state === "stale")
         show("Task changed after verification • /continue");
     }
@@ -3202,6 +3323,41 @@ export async function interactive(o: Options) {
         }
         show(db.charges(id));
         break;
+      case "autonomous": {
+        writer();
+        trusted();
+        if (s.mode !== "build") fail("/build required", 3);
+        const model = profile();
+        if (!model || !allowsTools(model))
+          fail("Autonomous goals require a model with file tools");
+        const queue = new GoalQueue(db, id, canRead);
+        if (first === "resume") {
+          const item = queue.list().find(t => t.id === rest && t.autonomous);
+          if (!item) fail("Unknown autonomous goal");
+          await startQueued(queue, item, signal);
+          break;
+        }
+        const [currency, input] = split(rest);
+        const match = /^(?:--idle-seconds=(\d+)\s+)?([\s\S]+)$/.exec(input);
+        const idle = Number(match?.[1] ?? 180);
+        if (!match || !match[2].trim() || (input.startsWith("--idle-seconds=") && !match[1]) ||
+            !Number.isInteger(idle) || idle < 1 || idle > 86400 ||
+            !/^[A-Z]{3}$/.test(currency) || !/^\d+(?:\.\d+)?$/.test(first) ||
+            !(Number(first) > 0) || !Number.isFinite(Number(first)))
+          fail("/autonomous AMOUNT USD [--idle-seconds=N] GOAL");
+        if (model.tariff?.currency !== currency || !model.tariff.ceiling)
+          fail("Set a matching tariff and per-request ceiling for the model", 4);
+        const objective = match[2].trim();
+        assertPrompt(db, id, objective);
+        if (queue.active()) fail("Another task is active");
+        await dispatch("/budget " + first + " " + currency + " strict", signal);
+        signal.throwIfAborted();
+        if (!budget?.strict || budget.currency !== currency || budget.maxCost !== Number(first)) break;
+        const item = queue.addAutonomous(objective, idle * 1000);
+        show({goal: item.id, budget});
+        await startQueued(queue, item, signal);
+        break;
+      }
       case "budget":
         if (first === "day" || first === "month") {
           writer();
@@ -3767,7 +3923,12 @@ export async function interactive(o: Options) {
         show(await registry.command(arg, approve));
         break;
       case "team":
-        if (first) {
+        if (first === "allocations") {
+          if (!["on", "off"].includes(rest)) fail("/team allocations on|off");
+          trusted();
+          writer();
+          allowAllocations = rest === "on";
+        } else if (first) {
           if (!["single", "auto", "review", "team"].includes(first))
             fail("/team single|auto|review|team [roster]");
           if (first !== "single") {
@@ -3786,6 +3947,7 @@ export async function interactive(o: Options) {
         }
         show({
           strategy: useTeam,
+          modelAllocations: allowAllocations,
           lastAssessment: latest("runtime.strategy")?.assessment,
           depth: teamDepth,
           roster: roster || "all",
@@ -3871,7 +4033,7 @@ export async function interactive(o: Options) {
     if (!jobs) assertPrompt(db, s.id, text);
     const hierarchical =
       kind === "board" && teamDepth > 1 && useTeam === "team";
-    const { boardFailure, dependencies, reportInstructions, WorkerReport } =
+    const { boardFailure, dependencies, reportInstructions, WorkerReport, workerStop } =
       await import("./runtime/worker-report.js");
     const revisionAtStart = assignments?.revision ?? thread?.registryRevision;
     if (assignments && assignments.revision !== registry.revision())
@@ -4512,6 +4674,9 @@ export async function interactive(o: Options) {
             const observed = new WorkerReport();
             const out = await run({
               broker: worker,
+              autonomous: autonomous && detail && !branch
+                ? { ...autonomous, worker: true, maxSteps: spec?.maxSteps, timeoutMs: spec?.timeoutMs }
+                : undefined,
               // The parent journal can legitimately contain a sibling MCP
               // operation until its result has been reviewed. Do not waive
               // assertResolved. Take the snapshot after that review instead.
@@ -4552,6 +4717,8 @@ export async function interactive(o: Options) {
               },
               emit: (type, data) => {
                 if (type === "request.reserved") steps.add(data.stepId);
+                if (type === "autonomy.cycle")
+                  record("autonomy.workerCycle", { agent: agentId, ...data });
                 if (type === "tool.result") observed.observe(data);
                 if (type !== "text.delta")
                   store.append(session.id, type, data, turn);
@@ -4572,6 +4739,19 @@ export async function interactive(o: Options) {
             });
             await exclusive(async () => authorize());
             if (
+              autonomous &&
+              detail &&
+              !branch &&
+              out.next === "Worker idle timeout after recovery"
+            ) {
+              lostLeases.add(detail.job.attempt);
+              record("autonomy.workerLost", {
+                key: detail.job.key,
+                attempt: detail.job.attempt,
+                paths: out.paths,
+              });
+            }
+            if (
               detail &&
               out.paths.some((path) => !ownsPath(detail.job.paths, path))
             )
@@ -4584,7 +4764,7 @@ export async function interactive(o: Options) {
             const report = observed.finish(
               final || out.projectDenial || out.processDenial
                 ? out
-                : { ...out, answer: "", next: "Worker " + out.status },
+                : { ...out, answer: "", next: workerStop(out.status, out.next) },
               (value) => c.clean(value),
             );
             const verification = out.goal.verification;
@@ -4695,6 +4875,24 @@ export async function interactive(o: Options) {
           preview = c.clean(previews);
           show(preview);
           if (mode !== "build") return -1;
+          if (autonomous && details) {
+            for (const [index, diff] of drafts.entries()) {
+              const job = details[index].job;
+              if (diff && lostLeases.has(job.attempt))
+                record("worker.draft", {
+                  batch,
+                  candidate: index + 1,
+                  attempt: job.attempt,
+                  diff: c.clean(diff),
+                  unverified: true,
+                });
+            }
+            if (
+              !available.length &&
+              details.every((d) => lostLeases.has(d.job.attempt))
+            )
+              return -1;
+          }
           const patches = reviews.map((review, index) => {
             if (!review) return;
             const author = authors[index];

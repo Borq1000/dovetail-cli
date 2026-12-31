@@ -10,6 +10,7 @@ import { run, workspace } from "./offline.mjs";
 import { sandboxStatus, redact } from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
 import { plan } from "./budget.mjs";
+import { progress } from "./progress.mjs";
 
 const args = process.argv.slice(2);
 const verifyObjective = args.includes("--verify-objective");
@@ -195,6 +196,7 @@ for (const task of selected)
       });
       const result = {
         ...gradeResult,
+        progress: progress(lines, task.command.join(" ")),
         reservation,
         kind: allocation.local
           ? "loopback, model identity unverified"

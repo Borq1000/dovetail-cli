@@ -24,6 +24,13 @@ const pager = {
   visible: 2,
 };
 export const scenarios = [
+  {
+    name: "suite-v2", id: "ts-booking", variant: "repair", accept: true,
+    path: "availability.ts", visible: 4,
+    target: "start >= otherStart && start <= otherEnd",
+    replacement: "start < otherEnd && otherStart < end",
+    regression: "test('cross-year overlap', () => assert.equal(overlaps('2027-12-30','2028-01-02','2028-01-01','2028-01-03'), true))",
+  },
   { ...completion, name: "suite-v2", variant: "repair", accept: true },
   { ...pager, name: "live", variant: "repair", accept: true },
   {

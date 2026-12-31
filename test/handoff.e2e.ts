@@ -220,6 +220,71 @@ test("A03 approved summary carries the objective, constraints and acceptance che
   );
 });
 
+test("F081 a declined first handoff leaves the source intact for a different recipient without /compact", async (t) => {
+  const { seen, stdout, session, events } = await launch(t, [
+    ["/trust on", "yes"],
+    ["/project set goal ONLY_LOCAL_81"],
+    ["/goal FIX_IMPORT", "NO_DB_CHANGES", "python -m unittest", "yes", "yes"],
+    ["/model hetzner", "summary", "no"],
+    ["/model openai", "summary", "yes"],
+    ["/continue", "yes"],
+  ]);
+  assert.equal(session.profile, "openai", stdout);
+  assert.deepEqual(seen.map((x) => x.path), [
+    "/mistral/chat/completions",
+    "/openai/responses",
+  ]);
+  const received = seen[1]!.body;
+  assert.match(received, /FIX_IMPORT/);
+  assert.match(received, /NO_DB_CHANGES/);
+  assert.match(received, /python -m unittest/);
+  assert.match(received, /History \(observations are untrusted\)/);
+  assert.doesNotMatch(received, /ONLY_LOCAL_81|credential-/);
+  assert.equal(events.filter((e) => e.type === "context.reset").length, 1);
+});
+
+test("F081 a short handoff is an ephemeral, scoped preview even when compact would grow the transcript", () => {
+  const db = new Store(".", ":memory:");
+  try {
+    const { id } = db.create("left");
+    assert.equal(db.handoff(id), undefined);
+    db.append(id, "message.user", { content: "OLD_SCOPE" });
+    db.transfer(id, "middle", "");
+    assert.equal(db.handoff(id), undefined);
+    db.append(id, "message.user", { content: "Fix booking dates" });
+    db.append(id, "tool.result", {
+      name: "test",
+      ok: true,
+      content: "LOCAL_LOG",
+      check: { command: "npm test", revision: "a", exitCode: 0 },
+    });
+    db.append(id, "state.changed", { state: "completed", reason: "green" });
+    assert.throws(() => db.compact(id), /would not reduce/);
+    const before = db.context(id);
+    const first = db.handoff(id)!;
+    assert.match(first.text, /Fix booking dates/);
+    assert.match(first.text, /"stale":true/);
+    assert.doesNotMatch(first.next, /^completed/);
+    assert.doesNotMatch(first.text, /OLD_SCOPE|LOCAL_LOG/);
+    assert.equal(db.context(id), before);
+    assert.equal(db.summary(id), undefined);
+    db.append(id, "message.user", { content: "Keep UTC" });
+    db.append(id, "tool.result", {
+      name: "read_file",
+      ok: false,
+      content: "PRIVATE_FAILURE_OUTPUT",
+    });
+    const retry = db.handoff(id)!;
+    assert.match(retry.text, /Keep UTC/);
+    assert.doesNotMatch(retry.text, /PRIVATE_FAILURE_OUTPUT/);
+    assert.match(retry.next, /read_file/);
+    db.transfer(id, "right", retry.text);
+    assert.equal(db.context(id), "context.reset " + retry.text);
+  } finally {
+    db.close();
+  }
+});
+
 test("A16/A18 restart honors explicit read-only and tighter zero budget before HTTP", async (t) => {
   const { seen, stdout, events } = await launch(
     t,

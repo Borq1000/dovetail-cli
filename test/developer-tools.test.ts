@@ -12,6 +12,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { FileTools } from "../src/tools/index.js";
+import { fileTools } from "../src/tools/schema.js";
 import { createTwoFilesPatch } from "diff";
 import { execFileSync } from "node:child_process";
 
@@ -62,6 +63,20 @@ test("F164–166 journal directories, copy without replacing destination, refuse
     assert.throws(() => files.prepare("copy_file", { path: "base", to: path }));
     assert.throws(() => files.prepare("create_directory", { path }));
   }
+});
+test("F160 unified diff declares the multi-file approval boundary before dispatch", (t) => {
+  const { files, write, read } = project(t);
+  const patches = ["source.ts", "case.test.ts"].map((path) => {
+    write(path, "old\n");
+    files.read("read_file", { path });
+    return createTwoFilesPatch("a/" + path, "b/" + path, "old\n", "new\n");
+  });
+  const tool = fileTools.find((tool) => tool.name === "apply_unified_diff")!;
+  assert.match(tool.description, /multi-file.*approval/i);
+  assert.equal(files.prepare(tool.name, { patch: patches[0] }).protected, false);
+  assert.equal(files.prepare(tool.name, { patch: patches.join("") }).protected, true);
+  assert.equal(read("source.ts"), "old\n");
+  assert.equal(read("case.test.ts"), "old\n");
 });
 test("F157/F160 whole-file write and unified diff preserve G10, reject shifted and stale hunks", (t) => {
   const { files, write, read } = project(t);

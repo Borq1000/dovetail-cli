@@ -373,7 +373,14 @@ export function summarize(
           }
           summary.checks[d.check.command] = { ...d.check };
         }
-        if (!d.ok) summary.next = String(d.content).slice(0, 320);
+        // Raw failure output may contain file contents or remote payloads.
+        // Retain a pointer for recovery rather than copying a log fragment
+        // into the next recipient's instructions.
+        if (!d.ok)
+          summary.next =
+            purpose === "handoff"
+              ? `Review failed ${d.name ?? "tool"} at event ${seq} before retrying`
+              : String(d.content).slice(0, 320);
         keep = protectedResult(d);
         if (keep && d.operatorRevised)
           (summary.operatorRevisions ??= {})[seq] = revisionNotice(d);

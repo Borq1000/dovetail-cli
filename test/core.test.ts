@@ -517,6 +517,44 @@ test("a single complete schema mismatch can be corrected without executing rejec
   assert.equal(blocked.requests.length, 2);
 });
 
+test("repair messages name declared fields without replaying rejected names or values", async () => {
+  const tool = {
+    ...demoTool,
+    name: "test",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: { timeout: { type: "integer", maximum: 60 } },
+      required: ["timeout"],
+    },
+  };
+  for (const [args, expected] of [
+    [{}, "Missing required field: timeout"],
+    [{ timeout: "private_value" }, "timeout requires type integer"],
+    [{ timeout: 5000 }, "maximum for field timeout is 60"],
+    [
+      { timeout: 20, private_field: "private_value" },
+      "Only these fields are accepted: timeout",
+    ],
+  ] as const) {
+    const f = setup(
+      [
+        [call("bad", "test", args), done],
+        [call("ok", "test", { timeout: 30 }), done],
+        ready,
+      ],
+      { tools: [tool] },
+    );
+    assert.equal((await f.run()).code, 0);
+    assert.deepEqual(f.executed, ["test"]);
+    assert.ok(f.requests[1].messages.at(-1)?.content.includes(expected));
+    assert.doesNotMatch(
+      JSON.stringify([f.requests, f.events]),
+      /private_field|private_value/,
+    );
+  }
+});
+
 test("A19 disposable diagnostics preserve verification only for a matching revision", async () => {
   for (const isolatedUnchanged of [false, true]) {
     const runner = setup(
@@ -703,17 +741,14 @@ test("F236 repeated searches pivot to an alternative observation, then restore t
 test("F235 cancellation retains completed failed checks and stops the rest of the batch", async () => {
   const controller = new AbortController();
   const calls: string[] = [];
-  const cancelled = await setup(
-    [[call("a"), call("b"), call("c"), done]],
-    {
-      signal: controller.signal,
-      async execute(c) {
-        calls.push(c.id);
-        if (c.id === "b") controller.abort();
-        return checked(1);
-      },
+  const cancelled = await setup([[call("a"), call("b"), call("c"), done]], {
+    signal: controller.signal,
+    async execute(c) {
+      calls.push(c.id);
+      if (c.id === "b") controller.abort();
+      return checked(1);
     },
-  ).run();
+  }).run();
   assert.equal(cancelled.status, "cancelled");
   assert.deepEqual(calls, ["a", "b"]);
   assert.deepEqual(Object.values(cancelled.goal.failures!), [2]);
@@ -871,8 +906,7 @@ test("G03 an inconclusive rerun cannot erase a failing suite on unchanged bytes"
         currentRevision: () => "v1",
         async execute(c) {
           if (c.id === "failed") return checked(1);
-          if (c.id === "inconclusive")
-            return { ok: true, content: "0 tests" };
+          if (c.id === "inconclusive") return { ok: true, content: "0 tests" };
           return checked(0, corrected ? "node --test" : "node --test smoke");
         },
       },

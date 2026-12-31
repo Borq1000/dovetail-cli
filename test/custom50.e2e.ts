@@ -181,7 +181,15 @@ for (const scenario of [
           dispatch: Parameters<Terminal["run"]>[0],
         ) {
           this.ask = async (label, _, options) => {
-            if (options?.preview?.includes("create_file")) {
+            // Roster and delegation previews list tool names too. Revoke
+            // only while the worker's actual file operation is pending.
+            const edit = /\ncreate_file (\{[^\n]+\})\n/.exec(options?.preview ?? "");
+            if (edit) {
+              assert(options?.owner && options.owner !== "main");
+              assert.deepEqual(JSON.parse(edit[1]), {
+                path: "draft.txt",
+                content: "fixture",
+              });
               questions++;
               if (scenario === "revoked")
                 writeFileSync(

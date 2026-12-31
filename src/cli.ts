@@ -221,10 +221,13 @@ async function main() {
   if (v.check && mode !== "build") fail("Checks require build mode");
   if ([...(v.check || []), ...(v.constraint || [])].some((x) => !x.trim()))
     fail("Empty check or constraint");
+  // Interactive projects can span several implementation and review waves.
+  // Keep the unattended exec contract and explicit session overrides intact.
+  const interactiveRun = !cmd || cmd === "resume";
   const limits: Limits = {
-    maxSteps: Number(v["max-steps"] ?? 30),
-    maxActions: Number(v["max-actions"] ?? 80),
-    timeoutMs: Number(v["max-minutes"] ?? 30) * 60000,
+    maxSteps: Number(v["max-steps"] ?? (interactiveRun ? 120 : 30)),
+    maxActions: Number(v["max-actions"] ?? (interactiveRun ? 360 : 80)),
+    timeoutMs: Number(v["max-minutes"] ?? (interactiveRun ? 120 : 30)) * 60000,
   };
   if (
     !Object.values(limits).every((x) => Number.isSafeInteger(x) && x > 0) ||
@@ -385,6 +388,7 @@ async function main() {
       budget,
       send: v.send,
       outputSchema: v.schema ? JSON.parse(v.schema) : undefined,
+      unattended: true,
       verifyObjective: v["verify-objective"],
       machineContract: v["machine-contract"],
       goal: restored ?? {

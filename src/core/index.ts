@@ -15,7 +15,7 @@ import {
   regressionPassed,
   type Evaluation,
 } from "../obligations.js";
-import { Ajv } from "ajv";
+import { Ajv, type ErrorObject } from "ajv";
 import { compactTurn, revisedObservation } from "./context.js";
 import {
   requestsRegressionTest,
@@ -81,6 +81,8 @@ export interface Tool {
 }
 export type Mode = "ask" | "plan" | "build" | "review";
 export interface AgentOptions {
+  idleMs?: number;
+  continuous?: boolean;
   outputSchema?: Record<string, unknown>;
   mode: Mode;
   task: string;
@@ -205,8 +207,7 @@ function fault(code: number, message: string) {
 // batches. The search workers have no shared state. read_file updates an
 // edit witness keyed by normalized workspace path.
 function independent(first: Call, next: Call) {
-  if (!parallelRead(first.name) || !parallelRead(next.name))
-    return false;
+  if (!parallelRead(first.name) || !parallelRead(next.name)) return false;
   if (first.name !== "read_file" || next.name !== "read_file") return true;
   const a = first.arguments.path,
     b = next.arguments.path;
@@ -215,6 +216,47 @@ function independent(first: Call, next: Call) {
     typeof b === "string" &&
     resolve(a).toLowerCase() !== resolve(b).toLowerCase()
   );
+}
+
+// Only reference fields already declared in the offered tool. An AJV path,
+// unknown property or raw validation message can contain rejected input.
+function repairHint(schema: Record<string, unknown>, problem?: ErrorObject) {
+  if (!problem) return "";
+  const props = schema.properties;
+  const declared = (key: unknown): key is string =>
+    typeof key === "string" &&
+    /^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(key) &&
+    !!props &&
+    typeof props === "object" &&
+    Object.hasOwn(props, key);
+  if (
+    !problem.instancePath &&
+    problem.keyword === "required" &&
+    declared(problem.params.missingProperty)
+  )
+    return " Missing required field: " + problem.params.missingProperty + ".";
+  if (!problem.instancePath && problem.keyword === "additionalProperties") {
+    const names = Object.keys(props ?? {}).filter(declared);
+    if (names.length && names.length <= 8)
+      return " Only these fields are accepted: " + names.join(", ") + ".";
+  }
+  const name = problem.instancePath.slice(1);
+  if (!declared(name)) return "";
+  if (
+    problem.keyword === "type" &&
+    ["integer", "number", "string", "boolean", "object", "array"].includes(
+      problem.params.type,
+    )
+  )
+    return " Field " + name + " requires type " + problem.params.type + ".";
+  if (
+    ["minimum", "maximum", "minLength", "maxLength"].includes(problem.keyword) &&
+    Number.isFinite(problem.params.limit)
+  )
+    return ` The ${problem.keyword} for field ${name} is ${problem.params.limit}.`;
+  if (["enum", "pattern"].includes(problem.keyword))
+    return " Check " + problem.keyword + " for field " + name + ".";
+  return "";
 }
 
 // No schema or model value may supply a handler. Validate a whole turn before
@@ -234,7 +276,7 @@ function registry(tools: Tool[]) {
       throw fault(2, "Async tool schemas are forbidden");
     validators.set(t.name, validate);
   }
-  return (calls: Call[]) => {
+  return (calls: Call[], onInvalid?: (problem?: ErrorObject) => void) => {
     const ids = new Set<string>();
     for (const c of calls) {
       if (!c.id || ids.has(c.id)) throw fault(5, "Ambiguous tool call ID");
@@ -259,6 +301,7 @@ function registry(tools: Tool[]) {
         Array.isArray(c.arguments) ||
         !valid(c.arguments)
       ) {
+        onInvalid?.(valid?.errors?.[0]);
         throw fault(
           5,
           "Invalid call: " +
@@ -471,7 +514,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
   async function readyForReview() {
     if (!strict) return !missingChecks(goal).length;
     const passing = () =>
-      goal.doneEvidence.some((c) => !c.stale && c.exitCode === 0);
+      goal.doneEvidence.some(
+        (c) => !c.stale && !c.blockingOnly && c.exitCode === 0 && c.revision,
+      );
     if (!passing()) return false;
     const result = o.withEvidence ? await serialized(assess) : assess();
     checkDeadline(signal);
@@ -501,12 +546,18 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       });
     while (step < maxSteps) {
       checkDeadline(signal);
-      if (receive()) observations.clear();
+      const steered = receive();
+      if (steered) observations.clear();
       const stepId = randomUUID();
       step++;
+      // Keep actionable corrections, evidence requests and new instructions
+      // at the tail. A generic time reminder must not invite a text response
+      // on a turn that requires a tool call.
+      const canRemind = !steered && !requestedEvidence && !correcting;
       // Append once to preserve the stable prompt prefix and complete tool pairs.
       if (
-        step > 1 &&
+        canRemind &&
+        !o.continuous && step > 1 &&
         maxSteps - step === 3 &&
         o.mode === "build" &&
         o.tools.length
@@ -516,19 +567,41 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           content:
             "Runtime reminder: four model turns remain including this one. Prioritize outstanding requirements, repeat required checks after the last edit and reserve a turn for the final report. Avoid unrelated edits. Report any remaining blockers honestly.",
         });
-      if (
-        step > 1 &&
-        step === maxSteps &&
+      // Do not spend the last model turn on optional inspections. Only a
+      // verified strict contract can suppress tools. This is a scheduling
+      // decision, never a receipt: completion below rechecks the workspace.
+      const lastChance = step === maxSteps || actions === maxActions;
+      const reviewed =
+        !o.continuous && step > 1 &&
+        lastChance &&
         o.mode === "build" &&
-        !requestedEvidence &&
-        !correcting &&
+        canRemind &&
         !regression?.missing &&
-        (await readyForReview())
+        (await readyForReview()) &&
+        !regression?.missing;
+      const reportOnly = strict && reviewed;
+      if (reviewed)
+        messages.push({
+          role: "user",
+          content:
+            "Runtime reminder: final turn. If all requirements have been met, give the final report now. Skip optional inspections. If work remains, identify what is incomplete and why." +
+            (reportOnly && !validateOutput
+              ? " For incomplete work start the report with [INCOMPLETE] to pause for continuation."
+              : ""),
+        });
+      else if (
+        !o.continuous && step === maxSteps - 1 &&
+        o.mode === "build" &&
+        actions < maxActions &&
+        o.tools.length &&
+        canRemind
       )
         messages.push({
           role: "user",
           content:
-            "Runtime reminder: final turn. If all requirements have been met, give the final report now. Skip optional inspections. If work remains, identify what is incomplete and why.",
+            "Runtime reminder: two turns including this one, at most " +
+            (maxActions - actions) +
+            " tool calls left. If checks already cover the latest changes and the task is complete, report now. Otherwise prioritize outstanding verification this turn. Reserve the next turn for reporting. Never skip a required check.",
         });
       // Live instructions already travel as user turns. Keep their durable
       // goal constraints for restart/verification without duplicating them
@@ -543,11 +616,13 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         required: goal.acceptanceChecks,
         plan: goal.plan,
       };
-      const pivot = observations.next(
-        o.tools,
-        step < maxSteps - 1 && !correcting && !requestedEvidence,
-      );
-      const offered = pivot?.tools ?? o.tools;
+      const pivot =
+        !reportOnly &&
+        observations.next(
+          o.tools,
+          step < maxSteps - 1 && !correcting && !requestedEvidence,
+        );
+      const offered = reportOnly ? [] : pivot ? pivot.tools : o.tools;
       if (pivot && !correcting) {
         o.emit("strategy.pivot", {
           stepId,
@@ -556,8 +631,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         });
         messages.push({
           role: "user",
-          content:
-            "Diagnostic turn. Three identical observations produced no progress. Use another available source to test a different hypothesis or explain what is missing. Prior requirements and approval limits still apply.",
+          content: `Diagnostic turn. Three identical observations produced no progress. ${pivot.guidance} If blocked, explain what is missing. Prior requirements and approval limits still apply.`,
         });
       }
       const raw: ModelRequest = {
@@ -612,6 +686,10 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
       const calls: Call[] = [];
       let parallel: Support | undefined;
       const fragments = new Set<number>();
+      // Only time provider silence. Operator consent and tool execution are
+      // separate waits and must never be treated as a lost worker.
+      const idle = o.idleMs ? new AbortController() : undefined;
+      let timer: NodeJS.Timeout | undefined;
       try {
         checkDeadline(signal);
         change("generating", stepId);
@@ -620,7 +698,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         checkDeadline(signal);
         parallel = o.parallelTools;
         adapterStarted = true;
-        for await (const event of o.adapter.generate(request, signal)) {
+        if (idle) timer = setTimeout(() => idle.abort(), o.idleMs);
+        const transport = idle ? AbortSignal.any([signal, idle.signal]) : signal;
+        for await (const event of o.adapter.generate(request, transport)) {
+          timer?.refresh();
+          if (idle?.signal.aborted) throw fault(4, "Worker idle timeout");
           // Keep the transport receipt even if cancellation interrupted a
           // retry delay. No model content may be consumed after cancellation.
           if ("retries" in event && typeof event.retries === "number")
@@ -677,9 +759,11 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           throw fault(5, "Incomplete or empty response");
         completed = true;
       } catch (error) {
+        if (idle?.signal.aborted && !signal.aborted) throw fault(4, "Worker idle timeout");
         if (typeof (error as any)?.code === "number") throw error;
         throw fault(5, String(error));
       } finally {
+        clearTimeout(timer);
         await o.settle?.(
           stepId,
           usage,
@@ -700,8 +784,13 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
         calls.some((call) => !request.tools?.some((t) => t.name === call.name))
       )
         throw fault(5, "Call not offered for this turn");
+      let hint = "";
       try {
-        validate(calls);
+        validate(calls, (problem) => {
+          if (calls.length !== 1) return;
+          const tool = request.tools?.find((t) => t.name === calls[0].name);
+          if (tool) hint = repairHint(tool.parameters, problem);
+        });
       } catch (error) {
         // Only a single, complete, known call can be requested again. No output
         // or arguments from the rejected turn are retained or dispatched.
@@ -730,7 +819,9 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           content:
             "Your last " +
             calls[0].name +
-            " call did not satisfy its argument schema and was not executed. Submit a corrected native call using only declared properties. Use {} for a tool without parameters.",
+            " call did not satisfy its argument schema and was not executed." +
+            hint +
+            " Submit a corrected native call using only declared properties. Use {} for a tool without parameters.",
         });
         continue;
       }
@@ -759,6 +850,16 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
           observations.clear();
           continue;
         }
+        if (
+          reportOnly &&
+          !validateOutput &&
+          content.trimStart().startsWith("[INCOMPLETE]")
+        )
+          return finish(
+            6,
+            "paused",
+            "Model reported unfinished work · /continue",
+          );
         let revision: string | undefined;
         if (!strict && o.currentRevision && goal.doneEvidence.length) {
           revision = o.currentRevision();
@@ -1014,7 +1115,7 @@ export async function runAgent(o: AgentOptions): Promise<Outcome> {
             "Before completing, audit the original request against the actual changes. A passing suite is not sufficient by itself.",
             ...(regression?.missing ? [regressionReason] : []),
             "Check each explicit requirement and every boundary condition against the implementation. If new tests were requested, verify that a behavioral regression test was actually added.",
-            "For any omission, add the missing tests and fix the implementation, then rerun the suite. Use native tools now, not a plan. If blocked, identify the unmet requirement.",
+            "If the work is complete, report the result now without optional tool calls. For any omission, add the missing tests and fix the implementation, then rerun the suite if resources permit. If blocked, identify the unmet requirement.",
             "Original request: " + goal.objective,
             "Changed files (untrusted paths): " + JSON.stringify([...paths]),
           ].join("\n"),

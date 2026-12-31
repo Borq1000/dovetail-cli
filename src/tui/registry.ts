@@ -189,6 +189,7 @@ const definitions: [string, string, string, string, boolean?][] = [
     "Лимит расходов",
     "Set spending limit",
   ],
+  ["autonomous", "AMOUNT USD GOAL | resume ID", "Автономная цель", "Run a goal across cycles with independent review"],
   ["limits", "[steps actions minutes]", "Пределы запуска", "Set run limits"],
   ["goals", "", "Все цели", "List goals"],
   ["todo", "[add task]", "Открытые задания", "Open tasks", true],

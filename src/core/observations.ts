@@ -15,8 +15,70 @@ const sources = new Set([
   "symbols",
   "references",
   "git_status",
+  "git_status_page",
+  "git_log",
+  "git_log_page",
+  "git_show",
   "git_diff",
 ]);
+
+// Keep the fingerprint for the common, omitted-default form so an existing
+// session can continue. Never modify the submitted arguments or the result.
+function readKey(tool: string, args: Record<string, unknown>) {
+  const a = { ...args };
+  if (tool === "read_file" && a.start === 1) delete a.start;
+  if (tool === "grep") {
+    if (a.context === 0) delete a.context;
+    if (a.ignoreCase === false) delete a.ignoreCase;
+  }
+  if (
+    [
+      "list_files",
+      "list_directory",
+      "grep",
+      "search_text",
+      "symbols",
+      "references",
+    ].includes(tool) &&
+    (a.path === "" || a.path === ".")
+  )
+    delete a.path;
+  if (tool === "git_diff" && a.source === "head") delete a.source;
+  if (
+    ["git_log_page", "git_status_page", "git_diff", "list_directory"].includes(
+      tool,
+    )
+  ) {
+    if (a.offset === 0) delete a.offset;
+    const limit =
+      tool === "git_log_page" ? 20 : tool === "list_directory" ? 50 : 100;
+    if (a.limit === limit) delete a.limit;
+  }
+  // The log and status aliases sometimes produce the same first page.
+  // Distinct content, offsets and non-default limits remain independent.
+  return JSON.stringify([readFamily(tool), orderedArguments(a)]);
+}
+
+function readFamily(tool: string) {
+  return tool === "git_log_page" || tool === "git_status_page"
+    ? tool.slice(0, -5)
+    : tool;
+}
+
+function guidance(repeated: string, tools: Tool[]) {
+  const has = (name: string) => tools.some((tool) => tool.name === name);
+  if (repeated.startsWith("git_status") && has("git_diff"))
+    return "Use git_diff on one relevant changed path to inspect the actual edits.";
+  if (repeated.startsWith("git_log") && has("git_show"))
+    return "Use git_show on a relevant commit from the existing log to check which paths changed.";
+  if (repeated === "read_file" && has("references"))
+    return "Trace a relevant identifier with references to check a caller or test instead of rereading the file.";
+  if (has("read_file"))
+    return "If a relevant path is known, use read_file on a narrow, unseen range to test a specific hypothesis.";
+  if (has("search_text"))
+    return "Use search_text on a distinctive error fragment or identifier within the relevant directory.";
+  return "Use a different source to test one new hypothesis.";
+}
 
 export interface ReadProgress {
   frequency: [string, number][];
@@ -98,7 +160,7 @@ export class Observations {
       return "fresh";
     }
     const key = createHash("sha256")
-      .update(JSON.stringify([tool, orderedArguments(args)]))
+      .update(readKey(tool, args))
       .update(output)
       .digest("hex");
     const count = (this.frequency.get(key) ?? 0) + 1;
@@ -127,9 +189,11 @@ export class Observations {
     const repeated = this.pivot;
     if (!repeated || (!allowNew && !this.diagnosing)) return;
     const tools = available.filter(
-      (t) => sources.has(t.name) && t.name !== repeated,
+      (t) => sources.has(t.name) && readFamily(t.name) !== readFamily(repeated),
     );
     this.diagnosing = tools.length > 0;
-    return tools.length ? { repeated, tools } : undefined;
+    return tools.length
+      ? { repeated, tools, guidance: guidance(repeated, tools) }
+      : undefined;
   }
 }

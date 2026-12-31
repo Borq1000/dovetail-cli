@@ -20,7 +20,7 @@ const properties = {
 export const allocationSchema = {
   type: "object",
   description:
-    "Optional tighter limits. Steps and time per attempt. Tokens and cost in worker tariff currency include retries and consultations.",
+    "Omit unless the user requested tighter limits. Existing budget always applies. Steps and time per attempt. maxTokens covers cumulative input plus output, including tool schemas, history, retries and consultations, not just generated tokens. Small limits can prevent even the first request. maxCost must cover the worker request reservation.",
   properties,
   additionalProperties: false,
 };

@@ -242,7 +242,11 @@ export class Board {
       throw Error("Active tasks");
     this.save([]);
   }
-  claim(width: number, group: (x: Job) => string | undefined = () => "default") {
+  claim(
+    width: number,
+    group: (x: Job) => string | undefined = () => "default",
+    capacity?: { remainingMicros: number; requestMicros: (x: Job) => number | null },
+  ) {
     if (!Number.isInteger(width) || width < 1 || width > 3)
       throw Error("Expected concurrency from 1 to 3");
     const jobs = this.list();
@@ -256,6 +260,8 @@ export class Board {
         ),
     );
     const result: Job[] = [];
+    let remaining = capacity?.remainingMicros ?? Infinity;
+    let deferred = false;
     let selectedGroup: string | undefined;
     for (const job of ready) {
       if (result.length === width) break;
@@ -263,6 +269,18 @@ export class Board {
       if (lane === undefined) continue;
       if (result.length && selectedGroup !== lane) continue;
       if (result.some((other) => conflicts(job.paths, other.paths))) continue;
+      // Only count compatible, ready workers. Actual charges and concurrent
+      // changes to the account are still enforced atomically by Store.reserve.
+      if (capacity) {
+        const cost = capacity.requestMicros(structuredClone(job));
+        if (cost !== null) {
+          if (cost > remaining) {
+            deferred = true;
+            continue;
+          }
+          remaining -= cost;
+        }
+      }
       if (job.tries >= MAX_BOARD_ATTEMPTS)
         throw Error("Attempt limit for " + job.key);
       selectedGroup = lane;
@@ -272,6 +290,8 @@ export class Board {
       job.started = Date.now();
       result.push(job);
     }
+    if (!result.length && deferred)
+      throw Error("Insufficient worker budget after reservations. No attempt consumed. Check /cost before retrying or use a lower-cost profile.");
     if (!result.length) return [];
     this.db.assertResolved();
     this.save(jobs);
@@ -418,14 +438,13 @@ export class Board {
     const jobs = this.list();
     if (jobs.some((j) => j.state === "running")) throw Error("Active tasks");
     const job = jobs.find((x) => x.key === key);
-    if (
-      !job ||
-      !/^[a-z][a-z0-9_-]{0,62}$/.test(agent) ||
-      !feedback.trim() ||
-      feedback.length > 2000 ||
-      job.tries >= MAX_BOARD_ATTEMPTS
-    )
-      throw Error("Unknown assignment, invalid feedback or attempt limit");
+    if (!job) throw Error("Unknown assignment. Inspect team_board for task keys.");
+    if (job.tries >= MAX_BOARD_ATTEMPTS)
+      throw Error("Assignment attempt limit reached. Do not retry this assignment. Report the blocker and preserve available drafts.");
+    if (!/^[a-z][a-z0-9_-]{0,62}$/.test(agent))
+      throw Error("Invalid specialist name");
+    if (!feedback.trim() || feedback.length > 2000)
+      throw Error("Feedback must contain 1 to 2000 characters");
     if (job.agent !== agent) delete job.profile;
     job.agent = agent;
     job.feedback = feedback;
@@ -482,6 +501,7 @@ export function coordinator(
   roster: readonly { name: string; mode: "plan" | "review" | "build"; profile?: string }[] = [],
   goalId?: string,
   validateAssignment?: (job: Assignment) => void,
+  allowAllocations = false,
 ): ControlTools {
   const recovering = board.pendingFor(goalId);
   // Local call IDs can recur in unrelated turns. A queued goal keeps its
@@ -531,7 +551,7 @@ export function coordinator(
             paths: list,
             after: list,
             profile: word,
-            allocation: allocationSchema,
+            ...(allowAllocations ? { allocation: allocationSchema } : {}),
           },
           required: ["key", "agent", "objective", "paths", "after"],
           additionalProperties: false,
@@ -576,7 +596,11 @@ export function coordinator(
               "Resume the existing assignments via team_board and team_run",
             );
           scope(assignments);
-          for (const job of assignments) validateAssignment?.(job);
+          for (const job of assignments) {
+            if (!allowAllocations && job.allocation !== undefined)
+              throw Error("Use shared limits. Omit allocation on every assignment.");
+            validateAssignment?.(job);
+          }
           board.plan(assignments, goalId, commandId(call.id));
           break;
         case "team_retry":

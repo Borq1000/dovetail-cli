@@ -4,6 +4,59 @@ import { assessRun } from "./check-v2.mjs";
 import { ordered } from "./candidate.mjs";
 import { tasks, dogfood } from "./tasks.mjs";
 import { extended } from "./cases-v2.mjs";
+import { progress, stopReason } from "./progress.mjs";
+
+test("classify failures without persisting free-form provider or tool output", () => {
+  assert.equal(stopReason({ status: "completed", next: "Step limit" }), null);
+  assert.equal(
+    stopReason({ next: "Context too large · private/path" }),
+    "context",
+  );
+  assert.equal(stopReason({ next: "private/path HTTP 429" }), "rate-limit");
+  assert.equal(stopReason({ next: "confidential argument" }), "unclassified");
+});
+
+test("evaluation tracks the last relevant check and invalidates it on edits", () => {
+  const request = { type: "request.reserved", data: { size: 1024 } };
+  const edit = { type: "tool.result", data: { ok: true, paths: ["private"] } };
+  const pass = {
+    type: "tool.result",
+    data: {
+      ok: true,
+      check: { command: "test", exitCode: 0 },
+    },
+  };
+  const events = [request, pass, request, edit];
+  assert.equal(progress(events, "test").lastPass, null);
+  events.push(request, pass, { type: "strategy.pivot" }, request);
+  assert.deepEqual(progress(events, "test"), {
+    requests: 4,
+    firstEdit: 2,
+    lastPass: 3,
+    requestsAfterPass: 1,
+    estimatedInputBytes: 4096,
+    pivots: 1,
+    rejected: 0,
+    pressure: 0,
+  });
+  assert.equal(progress(events, "other").lastPass, null);
+  assert.equal(
+    progress(
+      [
+        ...events,
+        {
+          type: "tool.result",
+          data: {
+            ...pass.data,
+            ok: false,
+          },
+        },
+      ],
+      "test",
+    ).lastPass,
+    null,
+  );
+});
 
 test("all public fixtures declare their actual test counts", () => {
   for (const task of [...tasks, dogfood, ...extended]) {
@@ -117,4 +170,43 @@ test("zero, skipped, truncated and incomplete reports never grant credit", () =>
   assert.ok(!assessRun("ts", run("ℹ tests 1"), 2).valid);
   for (const prop of ["truncated", "timedOut", "cancelled"])
     assert.ok(!assessRun("ts", { ...run("ℹ tests 1"), [prop]: true }, 1).valid);
+});
+
+import { scorecard } from "./scorecard.mjs";
+
+test("score all attempts once and separate passed checks from verified completion", () => {
+  const run = {
+    kind: "OpenAI live",
+    reservation: { id: 1, micros: 100 },
+    id: "fixture",
+    candidate: true,
+    code: 0,
+    status: "completed",
+    external: { valid: true },
+    progress: { requests: 2, rejected: 0, pressure: 0 },
+    durationMs: 200,
+    usage: {
+      knownTokens: { input: 5, output: 1, cached: 0, cacheWrite: 0 },
+      pending: 0,
+    },
+    budget: { spentMicros: 4, reservedMicros: 0 },
+  };
+  const failed = {
+    ...run,
+    reservation: { id: 2, micros: 80 },
+    code: 4,
+    status: "paused",
+    usage: { ...run.usage, pending: 1 },
+    budget: { spentMicros: 1, reservedMicros: 10 },
+  };
+  const result = scorecard([failed, run]);
+  assert.equal(result.tasks, 1);
+  assert.equal(result.solved, 1);
+  assert.equal(result.external, 2);
+  assert.equal(result.pending, 1);
+  assert.equal(result.originalReservationMicros, 180);
+  assert.equal(result.estimatedMicros, 5);
+  assert.equal(result.pendingMicros, 10);
+  assert.throws(() => scorecard([run, run]), /unique/);
+  assert.throws(() => scorecard([{ ...run, budget: {} }]), /counter/);
 });

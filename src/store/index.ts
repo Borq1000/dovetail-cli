@@ -1263,10 +1263,21 @@ export class Store {
   handoff(id: string) {
     this.assertResolved();
     const { events, prior } = this.working(id);
-    if (!prior) return;
-    const preview = events.length
-      ? summarize(events, prior.focus, prior, "handoff")
-      : prior;
+    // A short conversation may never shrink under /compact. Project it
+    // directly for approval, without publishing a summary or running hooks.
+    // A reset on its own is already reviewed text. Don't wrap it again.
+    if (
+      !prior &&
+      !events.some(
+        (e) =>
+          (e.type === "message.user" && e.data.content) ||
+          (e.type === "goal.updated" && e.data.objective),
+      )
+    )
+      return;
+    const preview = prior && !events.length
+      ? prior
+      : summarize(events, prior?.focus ?? "", prior, "handoff");
     // The recipient gets immutable display text. A future revision check in
     // that session cannot refresh these observations across context.reset.
     // Invalidate only the decoded preview, before showing it for approval.

@@ -205,16 +205,103 @@ test("recipient grant changes when a provider key rotates in place", () => {
 });
 
 test("F047 custom assignment refusal leaves the active board unchanged before plan or retry", async (t) => {
-  const {board}=fixture(t);
-  const control = coordinator(board, ["reviewer","critic"],"team",async()=>assert.fail("no dispatch"),[],undefined,
-    job=>{ if(job.agent!=="reviewer" || job.paths.length) throw Error("outside approved assignment"); });
-  const call = (name:string, args:Record<string,unknown>)=>control.call({name,id:name,arguments:args},new AbortController().signal);
-  await assert.rejects(call("team_plan",{assignments:[task("aa"),task("bb",[],["src"])]}),/outside approved/);
-  assert.deepEqual(board.list(),[]);
-  await call("team_plan",{assignments:[task("aa")]});
-  const [job]=board.claim(1);
-  board.report(job,{ok:false,summary:"needs review",paths:[],checks:[]});
-  const before=board.list();
-  await assert.rejects(call("team_retry",{key:"aa",agent:"critic",feedback:"review"}),/outside approved/);
-  assert.deepEqual(board.list(),before);
+  const { board } = fixture(t);
+  const control = coordinator(
+    board,
+    ["reviewer", "critic"],
+    "team",
+    async () => assert.fail("no dispatch"),
+    [],
+    undefined,
+    (job) => {
+      if (job.agent !== "reviewer" || job.paths.length)
+        throw Error("outside approved assignment");
+    },
+  );
+  const call = (name: string, args: Record<string, unknown>) =>
+    control.call(
+      { name, id: name, arguments: args },
+      new AbortController().signal,
+    );
+  await assert.rejects(
+    call("team_plan", { assignments: [task("aa"), task("bb", [], ["src"])] }),
+    /outside approved/,
+  );
+  assert.deepEqual(board.list(), []);
+  await call("team_plan", { assignments: [task("aa")] });
+  const [job] = board.claim(1);
+  board.report(job, {
+    ok: false,
+    summary: "needs review",
+    paths: [],
+    checks: [],
+  });
+  const before = board.list();
+  await assert.rejects(
+    call("team_retry", { key: "aa", agent: "critic", feedback: "review" }),
+    /outside approved/,
+  );
+  assert.deepEqual(board.list(), before);
+});
+
+test("strict worker budget sizes a wave after completion holds without burning retries", (t) => {
+  const { board } = fixture(t);
+  board.plan([task("one"), task("two"), task("three")]);
+  const cost = () => 6300000;
+  assert.throws(
+    () =>
+      board.claim(3, undefined, {
+        remainingMicros: 3400000,
+        requestMicros: cost,
+      }),
+    /Insufficient worker budget/,
+  );
+  assert.ok(board.list().every((j) => j.state === "waiting" && j.tries === 0));
+  const wave = board.claim(3, undefined, {
+    remainingMicros: 12600000,
+    requestMicros: cost,
+  });
+  assert.deepEqual(
+    wave.map((j) => j.key),
+    ["one", "two"],
+  );
+  assert.equal(board.list()[2].tries, 0);
+});
+
+test("a costly or conflicting job does not block affordable independent work", (t) => {
+  const { board } = fixture(t);
+  board.plan([
+    task("costly"),
+    task("left", [], ["src"]),
+    task("conflict", [], ["src/foo"]),
+    task("right", [], ["tests"]),
+  ]);
+  const wave = board.claim(3, undefined, {
+    remainingMicros: 20,
+    requestMicros: (j) => (j.key === "costly" ? 21 : 10),
+  });
+  assert.deepEqual(
+    wave.map((j) => j.key),
+    ["left", "right"],
+  );
+});
+
+test("worker allocations are absent by default and cannot be smuggled into a plan", async (t) => {
+  const { board } = fixture(t);
+  const control = coordinator(board, ["reviewer"], "team", async () => {});
+  assert.doesNotMatch(JSON.stringify(control.tools), /"allocation"/);
+  await assert.rejects(
+    control.call(
+      {
+        id: "plan",
+        name: "team_plan",
+        arguments: {
+          assignments: [{ ...task("qa"), allocation: { maxTokens: 1 } }],
+        },
+      },
+      new AbortController().signal,
+    ),
+    /Omit allocation/,
+  );
+  assert.deepEqual(board.list(), []);
 });

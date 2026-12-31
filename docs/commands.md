@@ -63,6 +63,7 @@
 `/usage` | Расход токенов | Inspect token usage | —
 `/cost [review ID\|reconcile ID input output [cached reasoning cacheWrite]]` | Стоимость и сверка резерва | Inspect cost or reconcile a pending charge | —
 `/budget [amount currency [strict] \| day amount \| month amount]` | Лимит расходов | Set spending limit | —
+`/autonomous AMOUNT USD GOAL \| resume ID` | Автономная цель | Run a goal across cycles with independent review | —
 `/limits [steps actions minutes]` | Пределы запуска | Set run limits | —
 `/goals` | Все цели | List goals | —
 `/todo [add task]` | Открытые задания | Open tasks | →

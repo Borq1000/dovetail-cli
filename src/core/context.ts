@@ -1,6 +1,68 @@
 import { createHash } from "node:crypto";
 import type { ModelRequest } from "../providers/index.js";
 
+// Opaque Responses continuations can dominate a long turn even after the
+// text of every observation has been folded. Retire only complete historical
+// read pairs, never part of a native packet. The caller validates the original
+// packet sequence and sends this projection through the adapter again.
+export function retireReads(
+  request: ModelRequest,
+  target: number,
+  retired: Set<string>,
+) {
+  const { messages } = request;
+  const omit = new Set<number>();
+  let bytes = Buffer.byteLength(JSON.stringify(request));
+  for (let i = 0; i + 1 < messages.length - 12; i++) {
+    const m = messages[i],
+      result = messages[i + 1];
+    if (
+      m.role !== "assistant" ||
+      m.content ||
+      m.calls?.length !== 1 ||
+      !m.native?.length
+    )
+      continue;
+    const call = m.calls[0];
+    if (
+      ![
+        "read_file",
+        "list_directory",
+        "list_files",
+        "glob",
+        "grep",
+        "search_text",
+      ].includes(call.name) ||
+      result.role !== "tool" ||
+      result.callId !== call.id
+    )
+      continue;
+    if (!retired.has(call.id)) {
+      if (bytes <= target) continue;
+      try {
+        const data = JSON.parse(result.content);
+        if (
+          data?.untrusted !== true ||
+          data.ok !== true ||
+          data.operatorRevised
+        )
+          continue;
+      } catch {
+        continue;
+      }
+      retired.add(call.id);
+    }
+    omit.add(i);
+    omit.add(i + 1);
+    bytes -=
+      Buffer.byteLength(JSON.stringify(m)) +
+      Buffer.byteLength(JSON.stringify(result)) +
+      2;
+  }
+  if (omit.size) request.messages = messages.filter((_, i) => !omit.has(i));
+  return omit.size / 2;
+}
+
 export const revisedObservation = {
   operatorRevised: true,
   notice:

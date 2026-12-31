@@ -194,6 +194,11 @@ test("Gateway CLI exec, tool loops, restricted egress, no false test success, fa
         : stream({ content: "passed all tests" });
   await run(6, ...build);
   assert.equal(requests[2].messages.at(-1).tool_call_id, "edit");
+  const offered = requests[0].tools.map((t: any) => t.function.name);
+  assert.ok(offered.includes("replace_text"));
+  for (const name of ["write_file", "delete_file", "copy_file", "move_file", "remove_directory", "apply_file_diff"]) {
+    assert.ok(!offered.includes(name), name + " requires an interactive decision");
+  }
   assert.equal(
     readFileSync(file, "utf8"),
     "# READ_CANARY\n# API_KEY=" + key + "\ndef add(a,b): return a+b\n",

@@ -75,13 +75,13 @@ export const projectQueries = {
 export const fileTools: FileTool[] = [
   read(
     "read_file",
-    "Read UTF-8 lines (1-based inclusive) before editing. Content uses LF, with bom and lineEndings metadata for BOM, CRLF or mixed files. Files over 1 MiB need start and end, read-only up to 16 MiB.",
+    "Read UTF-8 before editing. Omit start/end for small files. Prefer coherent ranges over consecutive single-line calls (1-based inclusive). LF content with bom and lineEndings metadata. Files over 1 MiB need start and end, read-only up to 16 MiB.",
     { path, start, end: start },
     ["path"],
   ),
   read(
     "list_directory",
-    "List names and types of direct safe children, including empty directories. Use offset to continue.",
+    "List direct safe children including empty directories. Use {} at root. Optional fields: path, offset (integer >= 0), limit (integer 1-100).",
     { path: directory, ...pagination },
   ),
   read(
@@ -122,14 +122,15 @@ export const fileTools: FileTool[] = [
       member: {
         ...query,
         maxLength: 511,
-        description: "Exact case-sensitive archive path to read in memory, e.g. docs/notes.txt. No recursive archives.",
+        description:
+          "Exact case-sensitive archive path to read in memory, e.g. docs/notes.txt. No recursive archives.",
       },
     },
     ["path"],
   ),
   read(
     "list_files",
-    "List project files recursively. Omit path for the workspace root.",
+    "List project files recursively. Use {} at the root. Only path is accepted. For pagination use list_directory.",
     { path: directory },
   ),
   read(
@@ -227,7 +228,7 @@ export const fileTools: FileTool[] = [
   ),
   write(
     "apply_unified_diff",
-    "Apply exact unified hunks to fully read files, no creates, rename or deletion.",
+    "Apply exact unified hunks to a fully read file. No creates, rename or deletion. Multi-file or large diffs require additional user approval. For a small exact edit prefer replace_text or replace_lines.",
     { patch: content },
     ["patch"],
   ),
@@ -237,10 +238,12 @@ export const fileTools: FileTool[] = [
     { patch: { ...content, minLength: 1, maxLength: 120000 } },
     ["patch"],
   ),
-  write("create_file", "Create new UTF-8 file", { path, content }, [
-    "path",
-    "content",
-  ]),
+  write(
+    "create_file",
+    "Create a new UTF-8 file. A diff over 250 lines including its header requires protected approval, which may be unavailable to a worker.",
+    { path, content },
+    ["path", "content"],
+  ),
   write(
     "move_file",
     "Move a previously read file to an unused path",

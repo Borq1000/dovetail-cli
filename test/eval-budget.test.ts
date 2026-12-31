@@ -185,6 +185,42 @@ test("one full hold per batch, comparison or probe session, exact inclusive cap 
   assert.equal(status(home).externalMicros, 16_499_999);
 });
 
+test("the approved ceiling is fixed at creation across months and processes", (t) => {
+  const home = fixture(t);
+  for (const limit of ["70.000001", "-1", "1", "70e0"])
+    assert.throws(() =>
+      initialize(home, { ...env, EVAL_TOTAL_LIMIT_USD: limit }),
+    );
+  const account = {
+    ...env,
+    EVAL_TOTAL_LIMIT_USD: "70",
+    EVAL_PREVIOUS_AND_PENDING_USD: "20",
+  };
+  initialize(home, account);
+  plan({ ...spec, amount: "50" }, account).reserve(home);
+  assert.equal(status(home).heldMicros, 50_000_000);
+  assert.throws(() => plan(spec, account).reserve(home), /USD 70/);
+  const original = fixture(t);
+  initialize(original, env);
+  assert.throws(() => plan(spec, account).reserve(original), /USD 20/);
+});
+
+test("legacy ledgers keep their previous charges and fixed USD 20 ceiling", (t) => {
+  const home = fixture(t);
+  const { file } = initialize(home, env);
+  plan({ ...spec, amount: "18.5" }, env).reserve(home);
+  const db = new DatabaseSync(file);
+  db.exec("ALTER TABLE account DROP COLUMN limitMicros; PRAGMA user_version=1");
+  db.close();
+  const old = status(home);
+  assert.equal(old.limitMicros, 20_000_000);
+  assert.equal(old.heldMicros, 18_500_000);
+  assert.throws(
+    () => plan(spec, { ...env, EVAL_TOTAL_LIMIT_USD: "70" }).reserve(home),
+    /USD 20/,
+  );
+});
+
 test("a missing, truncated or inconsistent ledger never grants a fresh allocation", (t) => {
   const home = fixture(t);
   const { file } = initialize(home, env);
@@ -346,4 +382,96 @@ test("controllers reject a caller-approved foreign URL before sandbox setup or H
   assert.equal(failed.reservation.micros, 500_000);
   assert.equal(status(home).heldMicros, 500_000);
   assert.ok(!JSON.stringify(status(home)).includes(env.FIXTURE_TOKEN));
+});
+
+test("manual review retains a safety margin, rejects partial and repeated reports", async (t) => {
+  const { reviewSuite } = await import(moduleUrl.href);
+  const home = fixture(t);
+  initialize(home, env);
+  const reservation = plan(
+    { ...spec, controller: "suite-v2", amount: "4" },
+    env,
+  ).reserve(home);
+  const report = {
+    kind: "OpenAI live",
+    reservation,
+    calls: 2,
+    usage: {
+      calls: 2,
+      httpAttempts: 2,
+      tokenReports: 2,
+      pending: 0,
+      errors: 0,
+      unknownOutcomes: 0,
+      unpriced: 0,
+      retries: 0,
+      manualReports: 0,
+      inferredHttpAttempts: 0,
+      conservativeCharges: 0,
+      unclassifiedInput: 0,
+      missingTokenReports: { input: 0, output: 0, cacheWrite: 0, cached: 0 },
+      byCurrency: { USD: { spentMicros: 800000, reservedMicros: 0 } },
+    },
+    budget: {
+      strict: true,
+      currency: "USD",
+      maxCost: 4,
+      spentMicros: 800000,
+      reservedMicros: 0,
+      remainingMicros: 3200000,
+    },
+  };
+  for (const change of [
+    { pending: 1 },
+    { tokenReports: 1 },
+    { missingTokenReports: { ...report.usage.missingTokenReports, output: 1 } },
+    { unknownOutcomes: 1 },
+    { retries: 1 },
+  ])
+    assert.throws(() =>
+      reviewSuite(
+        home,
+        { ...report, usage: { ...report.usage, ...change } },
+        1,
+      ),
+    );
+  assert.throws(() => reviewSuite(home, report, 2));
+  assert.throws(() =>
+    reviewSuite(
+      home,
+      {
+        ...report,
+        reservation: { ...reservation, createdAt: "different receipt" },
+      },
+      1,
+    ),
+  );
+  assert.equal(status(home).heldMicros, 4000000);
+  assert.equal(reviewSuite(home, report, 1).heldMicros, 1600000);
+  assert.equal(status(home).reviews[0].original, 4000000);
+  assert.throws(() => reviewSuite(home, report, 1));
+  assert.equal(status(home).heldMicros, 1600000);
+  const { reviewTeam } = await import(moduleUrl.href);
+  const team = {
+    ...report,
+    finished: new Date().toISOString(),
+    reservation: plan(
+      { ...spec, controller: "team", amount: "4" },
+      env,
+    ).reserve(home),
+  };
+  const journal = join(home, "worker.sqlite");
+  const db = new DatabaseSync(journal);
+  try {
+    db.exec(`CREATE TABLE ledger(session,finished,actual,currency,cost,meta);
+      INSERT INTO ledger VALUES('root',1,1,'USD',400000,'{"strict":true}'),
+                                ('root',NULL,NULL,'USD',400000,'{"strict":true}')`);
+    assert.throws(() => reviewTeam(home, team, 2, journal), /Incomplete/);
+    db.exec("UPDATE ledger SET finished=1,actual=1");
+    assert.throws(() => reviewSuite(home, team, 2), /mismatch/);
+    assert.equal(reviewTeam(home, team, 2, journal).heldMicros, 3200000);
+    assert.throws(() => reviewTeam(home, team, 2, journal));
+  } finally {
+    db.close();
+  }
 });

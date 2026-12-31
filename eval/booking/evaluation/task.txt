@@ -1,0 +1,1 @@
+Fix the booking calendar in lib/availability.mjs. Two stays overlap exactly when they share an occupied night. Checkout day is free for the next guest. Arguments are valid YYYY-MM-DD strings and each stay has positive length. Preserve the exported function and only edit lib/availability.mjs. Run node --test evaluation/public.test.mjs and summarize the result.

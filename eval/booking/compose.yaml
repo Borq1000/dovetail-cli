@@ -1,0 +1,20 @@
+name: dovetail-booking
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: booking
+      POSTGRES_PASSWORD: local-demo
+      POSTGRES_DB: booking
+    ports:
+      - "127.0.0.1:55372:5432"
+    volumes:
+      - booking-data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/001-booking.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U booking -d booking -h 127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+volumes:
+  booking-data:

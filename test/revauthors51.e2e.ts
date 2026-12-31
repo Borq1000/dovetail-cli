@@ -233,7 +233,16 @@ async function run(t: TestContext, transfer: boolean) {
       this.ask = async (label, _, options) => {
         if (db.events(session.id).at(-1)?.type === "worker.confirming")
           merges.push({ before: read(target), preview: shown.at(-1) });
-        if (options?.preview?.includes("replace_text")) {
+        // The delegation preview also lists replace_text. Count only the
+        // concrete worker action and verify the exact proposed change.
+        const edit = /\nreplace_text (\{[^\n]+\})\n/.exec(options?.preview ?? "");
+        if (edit) {
+          assert(options?.owner && options.owner !== "main");
+          assert.deepEqual(JSON.parse(edit[1]), {
+            path: target,
+            old: "a - b",
+            new: "a + b",
+          });
           editPrompts++;
           if (!transfer)
             await registry.command(

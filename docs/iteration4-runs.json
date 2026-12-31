@@ -1,0 +1,645 @@
+[
+    {
+        "model":  "gpt-6.1-terra",
+        "calls":  33,
+        "roles":  {
+                      "build":  {
+                                    "calls":  33,
+                                    "spentMicros":  152103,
+                                    "pending":  0
+                                }
+                  },
+        "estimatedMicros":  152103,
+        "pendingMicros":  0,
+        "goalState":  "paused",
+        "state":  "paused",
+        "models":  [
+                       "gpt-6.1-terra"
+                   ],
+        "strategy":  [
+                         "team"
+                     ],
+        "batches":  [
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "review",
+                            "workers":  2
+                        }
+                    ],
+        "candidates":  [
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           }
+                       ],
+        "jobs":  [
+                     {
+                         "key":  "backend",
+                         "agent":  "reviewer",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "server.mjs",
+                                       "server.test.mjs"
+                                   ],
+                         "tries":  3,
+                         "state":  "blocked"
+                     },
+                     {
+                         "key":  "frontend",
+                         "agent":  "reviewer",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "index.html",
+                                       "frontend.test.mjs"
+                                   ],
+                         "tries":  3,
+                         "state":  "blocked"
+                     },
+                     {
+                         "key":  "review",
+                         "agent":  "reviewer",
+                         "after":  [
+                                       "backend",
+                                       "frontend"
+                                   ],
+                         "paths":  [
+                                       "server.mjs",
+                                       "server.test.mjs",
+                                       "index.html",
+                                       "frontend.test.mjs"
+                                   ],
+                         "tries":  0,
+                         "state":  "waiting"
+                     }
+                 ],
+        "merged":  0,
+        "replay":  [
+
+                   ],
+        "authorsReported":  0,
+        "coordinatorEdits":  [
+                                 "create_file",
+                                 "create_file",
+                                 "create_file",
+                                 "apply_patch",
+                                 "replace_text",
+                                 "create_file",
+                                 "create_file",
+                                 "create_file"
+                             ],
+        "interruptedStreams":  0,
+        "contextStops":  1
+    },
+    {
+        "model":  "gpt-5.4-mini",
+        "calls":  10,
+        "roles":  {
+                      "build":  {
+                                    "calls":  10,
+                                    "spentMicros":  53297,
+                                    "pending":  1
+                                }
+                  },
+        "estimatedMicros":  53297,
+        "pendingMicros":  900000,
+        "goalState":  "paused",
+        "state":  "failed",
+        "models":  [
+                       "gpt-5.4-mini"
+                   ],
+        "strategy":  [
+                         "team"
+                     ],
+        "batches":  [
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        }
+                    ],
+        "candidates":  [
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           }
+                       ],
+        "jobs":  [
+                     {
+                         "key":  "backend-core",
+                         "agent":  "backend",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "server.mjs",
+                                       "server.test.mjs"
+                                   ],
+                         "tries":  2,
+                         "state":  "blocked"
+                     },
+                     {
+                         "key":  "frontend-ui",
+                         "agent":  "frontend",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "ui-page.mjs",
+                                       "ui-page.test.mjs"
+                                   ],
+                         "tries":  2,
+                         "state":  "blocked"
+                     },
+                     {
+                         "key":  "integrated-review",
+                         "agent":  "reviewer",
+                         "after":  [
+                                       "backend-core",
+                                       "frontend-ui"
+                                   ],
+                         "paths":  [
+                                       "server.mjs",
+                                       "server.test.mjs",
+                                       "ui-page.mjs",
+                                       "ui-page.test.mjs"
+                                   ],
+                         "tries":  0,
+                         "state":  "waiting"
+                     }
+                 ],
+        "merged":  0,
+        "replay":  [
+
+                   ],
+        "authorsReported":  0,
+        "coordinatorEdits":  [
+
+                             ],
+        "interruptedStreams":  1,
+        "contextStops":  0
+    },
+    {
+        "model":  "gpt-5.4-mini",
+        "calls":  23,
+        "roles":  {
+                      "build":  {
+                                    "calls":  10,
+                                    "spentMicros":  34253,
+                                    "pending":  1
+                                },
+                      "backend":  {
+                                      "calls":  9,
+                                      "spentMicros":  15944,
+                                      "pending":  2
+                                  },
+                      "frontend":  {
+                                       "calls":  4,
+                                       "spentMicros":  4154,
+                                       "pending":  1
+                                   }
+                  },
+        "estimatedMicros":  54351,
+        "pendingMicros":  3600000,
+        "goalState":  "paused",
+        "state":  "failed",
+        "models":  [
+                       "gpt-5.4-mini"
+                   ],
+        "strategy":  [
+                         "team"
+                     ],
+        "batches":  [
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "build",
+                            "workers":  1
+                        }
+                    ],
+        "candidates":  [
+                           {
+                               "role":  "frontend",
+                               "code":  5,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  5,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  5,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           }
+                       ],
+        "jobs":  [
+                     {
+                         "key":  "backend",
+                         "agent":  "backend",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "server.mjs",
+                                       "storage.mjs",
+                                       "backend.test.mjs"
+                                   ],
+                         "tries":  2,
+                         "state":  "blocked"
+                     },
+                     {
+                         "key":  "frontend",
+                         "agent":  "frontend",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "client.mjs",
+                                       "frontend.test.mjs"
+                                   ],
+                         "tries":  1,
+                         "state":  "waiting"
+                     },
+                     {
+                         "key":  "review",
+                         "agent":  "reviewer",
+                         "after":  [
+                                       "backend",
+                                       "frontend"
+                                   ],
+                         "paths":  [
+                                       "server.mjs",
+                                       "storage.mjs",
+                                       "client.mjs",
+                                       "backend.test.mjs",
+                                       "frontend.test.mjs"
+                                   ],
+                         "tries":  0,
+                         "state":  "waiting"
+                     }
+                 ],
+        "merged":  0,
+        "replay":  [
+
+                   ],
+        "authorsReported":  0,
+        "coordinatorEdits":  [
+
+                             ],
+        "interruptedStreams":  4,
+        "contextStops":  0
+    },
+    {
+        "model":  "gpt-6.1-terra",
+        "calls":  240,
+        "roles":  {
+                      "build":  {
+                                    "calls":  55,
+                                    "spentMicros":  250182,
+                                    "pending":  1
+                                },
+                      "backend":  {
+                                      "calls":  86,
+                                      "spentMicros":  285892,
+                                      "pending":  1
+                                  },
+                      "frontend":  {
+                                       "calls":  82,
+                                       "spentMicros":  478493,
+                                       "pending":  0
+                                   },
+                      "reviewer":  {
+                                       "calls":  17,
+                                       "spentMicros":  64394,
+                                       "pending":  0
+                                   }
+                  },
+        "estimatedMicros":  1078961,
+        "pendingMicros":  6250000,
+        "goalState":  "completed",
+        "state":  "awaiting_confirmation",
+        "models":  [
+                       "gpt-6.1-terra",
+                       "gpt-5.4-mini"
+                   ],
+        "strategy":  [
+                         "team",
+                         "team",
+                         "team"
+                     ],
+        "batches":  [
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "build",
+                            "workers":  2
+                        },
+                        {
+                            "mode":  "review",
+                            "workers":  1
+                        }
+                    ],
+        "candidates":  [
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+                                             "backend.test.mjs",
+                                             "server.mjs"
+                                         ],
+                               "checks":  [
+                                              1,
+                                              0,
+                                              0
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+                                             "index.html",
+                                             "style.css",
+                                             "app.js",
+                                             "frontend.test.mjs"
+                                         ],
+                               "checks":  [
+                                              0
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  4,
+                               "files":  [
+                                             "index.html",
+                                             "style.css",
+                                             "app.js"
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  4,
+                               "files":  [
+                                             "server.mjs",
+                                             "backend.test.mjs"
+                                         ],
+                               "checks":  [
+                                              1,
+                                              0,
+                                              0
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  3,
+                               "files":  [
+                                             "index.html"
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  5,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           },
+                           {
+                               "role":  "backend",
+                               "code":  6,
+                               "files":  [
+                                             "api-regression.test.mjs"
+                                         ],
+                               "checks":  [
+                                              0
+                                          ]
+                           },
+                           {
+                               "role":  "frontend",
+                               "code":  6,
+                               "files":  [
+                                             "ui-regression.test.mjs"
+                                         ],
+                               "checks":  [
+                                              1,
+                                              0
+                                          ]
+                           },
+                           {
+                               "role":  "reviewer",
+                               "code":  0,
+                               "files":  [
+
+                                         ],
+                               "checks":  [
+
+                                          ]
+                           }
+                       ],
+        "jobs":  [
+                     {
+                         "key":  "api-regression",
+                         "agent":  "backend",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "api-regression.test.mjs"
+                                   ],
+                         "tries":  1,
+                         "state":  "reported"
+                     },
+                     {
+                         "key":  "ui-regression",
+                         "agent":  "frontend",
+                         "after":  [
+
+                                   ],
+                         "paths":  [
+                                       "ui-regression.test.mjs"
+                                   ],
+                         "tries":  1,
+                         "state":  "reported"
+                     },
+                     {
+                         "key":  "review",
+                         "agent":  "reviewer",
+                         "after":  [
+                                       "api-regression",
+                                       "ui-regression"
+                                   ],
+                         "paths":  [
+
+                                   ],
+                         "tries":  1,
+                         "state":  "reported"
+                     }
+                 ],
+        "merged":  1,
+        "replay":  [
+                       {
+                           "scope":  "integration",
+                           "exit":  0
+                       },
+                       {
+                           "scope":  "integration",
+                           "exit":  0
+                       }
+                   ],
+        "authorsReported":  2,
+        "coordinatorEdits":  [
+                                 "create_file",
+                                 "create_file",
+                                 "create_file",
+                                 "create_file",
+                                 "create_file",
+                                 "create_file",
+                                 "replace_text",
+                                 "create_file",
+                                 "apply_patch"
+                             ],
+        "interruptedStreams":  1,
+        "contextStops":  4
+    }
+]

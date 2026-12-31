@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { run, workspace } from "./offline.mjs";
 import { tasks, dogfood } from "./tasks.mjs";
+import { operations } from "./host-operations.mjs";
 import { extended } from "./cases-v2.mjs";
 import { grade, compact } from "./candidate.mjs";
 import { verify } from "./check-v2.mjs";
@@ -12,9 +13,12 @@ import { revision } from "../dist/src/evidence.js";
 import { sandboxStatus } from "../dist/src/security/index.js";
 import { parseProfiles } from "../dist/src/providers/index.js";
 import { plan } from "./budget.mjs";
+import { progress, stopReason } from "./progress.mjs";
 
 const [taskId, profileFile, profileId] = process.argv.slice(2);
-const task = [...tasks, dogfood, ...extended].find((t) => t.id === taskId);
+const task = [...tasks, dogfood, ...extended, operations].find(
+  (t) => t.id === taskId,
+);
 if (!task || !profileFile || !profileId || process.argv.length !== 5)
   throw Error("node eval/suite-v2.mjs TASK FILE PROFILE");
 const { profiles } = parseProfiles(
@@ -110,7 +114,7 @@ try {
       "--max-minutes",
       "15",
       "--max-steps",
-      "16",
+      String(task.maxSteps ?? 16),
       "--verify-objective",
       "--machine-contract",
       "--check",
@@ -146,6 +150,7 @@ try {
     reservation,
     id: task.id,
     model: profile.model,
+    effort: profile.effort,
     profileId,
     command,
     durationMs: Date.now() - start,
@@ -154,7 +159,12 @@ try {
     isolation: isolation.reason,
     code: result.code,
     status: final.status,
+    stopReason: stopReason(final),
     calls: events.filter((e) => e.type === "request.reserved").length,
+    progress: progress(events, command),
+    rejectedCalls: events
+      .filter((e) => e.type === "tool.rejected")
+      .map(({ data }) => ({ name: data.name, reason: data.reason })),
     tools: updates.map((t) => [t.name, t.ok, t.check?.exitCode]),
     usage: final.usage,
     budget: final.budget,

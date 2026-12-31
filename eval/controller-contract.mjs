@@ -48,7 +48,7 @@ async function handle(req, res) {
     .at(-1);
   calls.push({
     required: JSON.parse(policy).required,
-    privateData: /human:inspect|cmd \$\(echo\)|offsets\(10,3\)/.test(data),
+    privateData: /human:inspect|cmd \$\(echo\)|offsets\(10,3\)|independently enumerated occupied nights/.test(data),
   });
   const message = current.path
     ? respond(current, body, calls.length - 1)
@@ -162,8 +162,8 @@ try {
       assert.equal(row.external.code, variant === "hidden failure" ? 1 : 0);
       assert.equal(row.external.assertion, variant === "hidden failure");
       if (name === "suite-v2") {
-        assert.deepEqual(row.changed, ["verification.ts"]);
-        assert.equal(row.external.count, 8);
+        assert.deepEqual(row.changed, [current.path]);
+        assert.equal(row.external.count, id === "ts-booking" ? 5 : 8);
         assert.equal(row.control.count, 2);
       }
     }

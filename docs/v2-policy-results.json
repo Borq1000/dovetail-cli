@@ -21,18 +21,18 @@
     "Закрытие локальной отмены до вызова. Переданное внешнее действие не отзывается."
   ],
   "F044": [
-    "Частично",
+    "Полностью",
     "src/security/index.ts decide, src/tools/index.ts FileTools.prepared, src/broker.ts, src/runtime/worker-mcp.ts",
-    "test/policy-transition.test.ts, test/revpolicy53.test.ts, test/workers.e2e.ts, docs/revpolicy53.md",
-    "После /mcp list переключение на accept-edits оставило доступной работу в plan без MCP. Два автора и повтор тестов Docker. Промежуточный отзыв при согласовании теперь аннулирует попытку. Ждём повтор полной серии.",
+    "test/policy-transition.test.ts, test/revpolicy53.test.ts, test/workers.e2e.ts, docs/revpolicy53.md, docs/independent-gates-win-8.json",
+    "В ask и accept-edits проверены два автора, обычная правка без дополнительного запроса в accept-edits, отдельное подтверждение удаления, отказ и отзыв. Два реальных повтора теста Docker. В G02 на 26611f5 все обязательные проверки этой политики прошли.",
     "В этом режиме внешние справочники, HTTP и MCP у исполнителя закрыты."
   ],
   "F045": [
-    "Частично",
+    "Полностью",
     "src/security/risk.ts и Broker, src/security/permission-audit.ts",
-    "test/risk.test.ts, test/risk_conpty.py, docs/risk.md, test/revpolicy53.test.ts, test/workers.e2e.ts, docs/revpolicy53.md",
-    "Автоматическая классификация по аргументам, повторный запрос для высокого риска, ConPTY с Docker. Проверены возврат после смены режима, отказ при устаревшем подключении и оценка отклонённых вызовов. Повтор с авторами на общей сборке в работе.",
-    "Статические признаки, поведение запускаемого кода не предсказывается"
+    "test/risk.test.ts, test/risk_conpty.py, docs/risk.md, test/revpolicy53.test.ts, test/workers.e2e.ts, docs/revpolicy53.md, docs/independent-gates-win-8.json",
+    "В auto проверены обе роли, оценка аргументов включая отказ, реальное исполнение двух авторов с Docker, пересмотр полномочий и запрет повторного согласия после смены режима. В G02 на 26611f5 обязательные проверки этой политики прошли.",
+    "Оценка статическая, поведение запускаемого кода не предсказывается. У исполнителя в auto внешние справочники, HTTP и MCP закрыты."
   ],
   "F046": [
     "Полностью",
