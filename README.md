@@ -9,41 +9,40 @@
 <a id="install"></a>
 ## Установка
 
-Установите [Git](https://git-scm.com/downloads) и [Node.js](https://nodejs.org/en/download) с npm. Рекомендуется Node.js 24, минимум 22.16.0. Откройте новый терминал и проверьте версии командами `git --version`, `node --version` и `npm --version`. Docker для базового запуска не требуется.
+Для установки нужен только [Node.js с npm](https://nodejs.org/en/download). Рекомендуется Node.js 24, минимум 22.16.0. В любом каталоге терминала выполните одну команду.
 
-### Windows · PowerShell
-
-Выполните команды по очереди из каталога, где хотите хранить исходники CLI.
-
-~~~powershell
-git clone https://github.com/Borq1000/dovetail-cli.git
-cd dovetail-cli
-npm.cmd ci
-npm.cmd pack
-npm.cmd install --global .\dovetail-code-0.1.0.tgz
-dovetail.cmd --help
+~~~sh
+npm install -g https://github.com/Borq1000/dovetail-cli/releases/latest/download/dovetail-code.tgz
 ~~~
 
-Расширение `.cmd` позволяет запускать команды, даже если PowerShell блокирует скрипты `.ps1`. В этом случае используйте `dovetail.cmd` вместо `dovetail` и в следующих примерах.
+Пакет уже собран. Клонировать репозиторий, устанавливать Git или Docker для запуска CLI не требуется. Для работы с историей Git и рабочими деревьями установите [Git](https://git-scm.com/downloads).
 
-### Linux и macOS · Bash или Zsh
+Проверьте установку командой `dovetail --help`. Затем откройте терминал в папке проекта, с которым хотите работать, и запустите
 
-~~~bash
+~~~sh
+dovetail
+~~~
+
+Если PowerShell блокирует скрипты `.ps1`, используйте `npm.cmd` вместо `npm` и `dovetail.cmd` вместо `dovetail`. Менять системные настройки не нужно.
+
+**Обновление.** Повторите команду установки. Ссылка ведёт на готовый пакет из [последнего выпуска](https://github.com/Borq1000/dovetail-cli/releases/latest). Для удаления программы выполните `npm uninstall -g dovetail-code`. История и настройки сохранятся.
+
+**Если команда не найдена**, откройте новый терминал и проверьте `npm prefix -g`. В Windows в `PATH` должен быть сам выведенный каталог, в Linux и macOS — его подкаталог `bin`.
+
+<details>
+<summary>Сборка из исходников для разработки</summary>
+
+~~~sh
 git clone https://github.com/Borq1000/dovetail-cli.git
 cd dovetail-cli
 npm ci
-npm pack
-npm install --global ./dovetail-code-0.1.0.tgz
-dovetail --help
+npm run build
+node dist/src/cli.js --help
 ~~~
 
-Команда `npm ci` устанавливает зависимости из файла блокировки. При `npm pack` автоматически выполняется сборка TypeScript и создаётся архив. Если имя архива изменилось, используйте имя из последней строки вывода `npm pack`. После успешной установки `dovetail --help` показывает список команд. Теперь можно перейти в папку любого проекта и запустить `dovetail`.
+Для запуска локальной сборки в другом проекте выполните `node dist/src/cli.js --root "путь-к-вашему-проекту"`. Команда `npm pack` создаёт архив для установки из локального файла.
 
-**Без глобальной установки** выполните `npm ci` и `npm run build` в клонированном репозитории. Запускайте `node dist/src/cli.js --root "путь-к-вашему-проекту"`.
-
-**Обновление.** В папке исходников выполните `git pull --ff-only`, затем повторите команды от `npm ci` до установки полученного архива. Для удаления программы выполните `npm uninstall --global dovetail-code`. История и настройки сохранятся.
-
-**Если команда не найдена**, откройте новый терминал и проверьте `npm prefix -g`. В Windows в `PATH` должен быть сам выведенный каталог, в Linux и macOS — его подкаталог `bin`. Если нет прав на глобальную установку, используйте локальный запуск.
+</details>
 
 <a id="demo"></a>
 ## Первая проверка без ключа
@@ -228,17 +227,12 @@ dovetail exec --root . --profile local --mode build --permissions workspace --se
 
 ## English quickstart
 
-Dovetail Code is a pre-release terminal coding agent. Install Git and Node.js 24 with npm. From a terminal, run
+Dovetail Code is a pre-release terminal coding agent. Install Node.js 24 with npm (minimum Node.js 22.16.0), then run this command from any directory.
 
-~~~bash
-git clone https://github.com/Borq1000/dovetail-cli.git
-cd dovetail-cli
-npm ci
-npm pack
-npm install --global ./dovetail-code-0.1.0.tgz
-dovetail --help
+~~~sh
+npm install -g https://github.com/Borq1000/dovetail-cli/releases/latest/download/dovetail-code.tgz
 ~~~
 
-On Windows, use `npm.cmd` and `dovetail.cmd` if PowerShell blocks scripts. Try the [offline demo](#demo) in an empty directory first. For real projects, set `OPENAI_API_KEY` outside the repository. Open a terminal in your project and run `dovetail`. Check `/status`, use `/permissions read-only` and grant trust with `/trust on` only for a project you trust. Use `/connect openai --options` to configure the environment variable name, model ID and [tool support](docs/model50.md). Verify your profile and pricing before sending code to the provider. Start with `/plan Explain how to run this project's tests`. Use `dovetail resume --last` to return to a session.
+Check the installation with `dovetail --help`. On Windows, use `npm.cmd` and `dovetail.cmd` if PowerShell blocks scripts. Try the [offline demo](#demo) in an empty directory first. For real projects, set `OPENAI_API_KEY` outside the repository. Open a terminal in your project and run `dovetail`. Check `/status`, use `/permissions read-only` and grant trust with `/trust on` only for a project you trust. Use `/connect openai --options` to configure the environment variable name, model ID and [tool support](docs/model50.md). Verify your profile and pricing before sending code to the provider. Start with `/plan Explain how to run this project's tests`. Use `dovetail resume --last` to return to a session.
 
-To update, run `git pull --ff-only` in the clone and repeat the install steps after `cd dovetail-cli`. To uninstall, run `npm uninstall --global dovetail-code`. Local session history is retained.
+Repeat the install command to update to the latest release. To uninstall, run `npm uninstall --global dovetail-code`. Local session history is retained.

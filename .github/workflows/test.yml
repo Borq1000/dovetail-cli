@@ -22,10 +22,16 @@ jobs:
         with:
           go-version: '1.25'
           cache: false
+      - name: Use a canonical temporary directory for Windows workspace checks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tempPath = node -p "require('node:fs').realpathSync.native(process.env.RUNNER_TEMP)"
+          "TEMP=$tempPath" >> $env:GITHUB_ENV
+          "TMP=$tempPath" >> $env:GITHUB_ENV
       - run: npm ci
-      - run: npm run build
+      - run: npm run test:package
       - run: npm test
       - run: npm run test:e2e
       - run: npm run eval:offline
-      - run: npm run test:package
       - run: npm run check:licenses

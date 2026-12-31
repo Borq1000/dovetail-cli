@@ -21,7 +21,7 @@ test("long Responses run retains complete native exchanges through repeated pres
   );
   const home = join(base, "home"),
     root = join(base, "root");
-  mkdirSync(home);
+  mkdirSync(home, { mode: 0o700 });
   mkdirSync(root);
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
   const count = 45;
